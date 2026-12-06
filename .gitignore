@@ -95,6 +95,7 @@ Temporary Items
 bin/
 build/
 build-uwp/
+build-*/
 .task/
 .task/checksum/
 .vscode/

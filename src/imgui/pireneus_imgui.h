@@ -21,6 +21,8 @@
 //         end_frame();
 //     }
 
+#include <stdint.h>
+
 #include "imgui.h"
 
 struct Texture;

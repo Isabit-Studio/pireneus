@@ -94,6 +94,48 @@ static int is_absolute(const char* path)
     return path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':');
 }
 
+// On case-sensitive file systems (Linux), finds the file whose name only differs from PATH's by case,
+// as models made on Windows or macOS often reference "wood.PNG" for "Wood.png" ; PATH is fixed in place.
+// Only the file name is looked up, not each directory of the path. Nothing to do if it exists as is.
+static void resolve_file_case(char* path, size_t size)
+{
+    if (SDL_GetPathInfo(path, NULL))
+    {
+        return;
+    }
+
+    char* separator = SDL_strrchr(path, '/');
+    char directory[512];
+    const char* name = path;
+
+    if (separator)
+    {
+        SDL_snprintf(directory, sizeof(directory), "%.*s", (int)(separator - path + 1), path);
+        name = separator + 1;
+    }
+    else
+    {
+        SDL_strlcpy(directory, ".", sizeof(directory));
+    }
+
+    // The name as a glob pattern : only '*', '?' and '[' are special to SDL_GlobDirectory, and a model's
+    // file name containing one of them wouldn't be found case-insensitively, simply.
+    if (!name[0] || SDL_strpbrk(name, "*?["))
+    {
+        return;
+    }
+
+    int count = 0;
+    char** matches = SDL_GlobDirectory(directory, name, SDL_GLOB_CASEINSENSITIVE, &count);
+
+    if (matches && count > 0)
+    {
+        SDL_strlcpy(path + (name - path), matches[0], size - (size_t)(name - path));
+    }
+
+    SDL_free(matches);
+}
+
 // Adds an external image, given its path as written in the model file ; reuses an existing entry.
 static int add_external_texture(Builder* builder, const char* directory, const char* relative)
 {
@@ -112,6 +154,18 @@ static int add_external_texture(Builder* builder, const char* directory, const c
     {
         SDL_snprintf(path, sizeof(path), "%s%s", directory, relative);
     }
+
+    // Models authored on Windows write their paths with backslashes ("Textures\Wood.dds"), which are
+    // ordinary file name characters elsewhere. Forward slashes work on every platform, Windows included.
+    for (char* c = path; *c; c++)
+    {
+        if (*c == '\\')
+        {
+            *c = '/';
+        }
+    }
+
+    resolve_file_case(path, sizeof(path));
 
     for (int i = 0; i < builder->texture_count; i++)
     {

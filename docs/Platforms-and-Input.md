@@ -6,7 +6,8 @@
 | --- | --- |
 | Windows (Win32) | Supported: SDL3, Vulkan and DirectX 12 |
 | Windows (UWP) | Supported: custom CoreWindow backend, DirectX 12 (see [UWP](UWP)) |
-| Linux, macOS | Planned by the architecture (SDL3, Vulkan). They don't build yet: shader compilation is only wired up on Windows |
+| Linux, SteamOS | Supported: SDL3, Vulkan, native or in the Steam Linux Runtime 4.0 (see [Linux and SteamOS](Linux)) |
+| macOS | Planned by the architecture (SDL3, Vulkan through MoltenVK). Doesn't build yet: Slang isn't downloaded for macOS |
 | Android, iOS, consoles | Future |
 
 Graphics APIs planned in the long run: Metal, DirectX 11, OpenGL, and the consoles' APIs.
@@ -68,7 +69,7 @@ used, straight from the operating system:
 - Linux: `/proc/self/statm` and `getrusage`;
 - macOS: `task_info` and `getrusage`.
 
-The editor's profiler uses it. The Linux and macOS paths are written but not tested yet.
+The editor's profiler uses it. The macOS path is written but not tested yet.
 
 ## Resizing
 

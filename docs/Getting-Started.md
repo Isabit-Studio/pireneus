@@ -2,10 +2,12 @@
 
 ## Requirements
 
-For now the engine builds on **Windows** (see [Platforms and input](Platforms-and-Input) about Linux
-and macOS).
+The engine builds on **Windows** (below) and **Linux**, natively or for SteamOS / the Steam Deck:
+see [Linux and SteamOS](Linux). macOS isn't supported yet.
 
-- **CMake 4.0** or later.
+On Windows:
+
+- **CMake 3.25** or later.
 - **Visual Studio** with the "Desktop development with C++" workload (tested with Visual Studio 2026).
   MSVC compiles both the C and the C++.
 - A recent **Windows SDK** (tested with 10.0.26100), for the Direct3D 12 headers and `dxc.exe`, which
@@ -79,8 +81,12 @@ Files the executable writes:
 
 - Each example saves its window layout to `imgui_<id>.ini`, next to the executable.
 - Recent projects are saved to `recent_projects.json`, in the user's data folder
-  (`%APPDATA%\Pireneus\Engine\` on Windows).
+  (`%APPDATA%\Pireneus\Engine\` on Windows, `~/.local/share/Pireneus/Engine/` on Linux).
 
 ## UWP build
 
 See [UWP](UWP).
+
+## Linux and SteamOS builds
+
+See [Linux and SteamOS](Linux).

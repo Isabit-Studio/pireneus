@@ -1,4 +1,5 @@
-cmake_minimum_required(VERSION 4.0)
+# 3.25 : the Steam Linux Runtime 4.0 SDK (Debian 13) ships CMake 3.31, see docs/Linux.md. Policies up to 4.0.
+cmake_minimum_required(VERSION 3.25...4.0)
 
 # C++ is only needed for VulkanMemoryAllocator's implementation (vk_mem_alloc.h is a C++ library
 # with a C API, see src/renderer/vulkan/vulkan_memory_allocator.cpp) ; the engine itself stays C.

@@ -4,7 +4,7 @@
 #
 # Each entry point of each source is compiled twice, from the same .slang file :
 # - SPIR-V (Vulkan) : Slang's own backend, generated directly from its IR, no extra dependency.
-# - DXIL (DX12) : Slang transpiles to HLSL text (its own backend, no dxc/dxcompiler.dll involved at
+# - DXIL (DX12, Windows only) : Slang transpiles to HLSL text (its own backend, no dxc/dxcompiler.dll involved at
 #   this step), then dxc.exe (located from the Windows SDK) compiles that generated HLSL to DXIL —
 #   Slang's release doesn't bundle dxcompiler.dll, so its own DXIL backend isn't used.
 
@@ -56,27 +56,28 @@ function(pireneus_compile_shaders)
     set(generated_dir ${CMAKE_BINARY_DIR}/generated_shaders)
     set(outputs "")
 
-    # Slang is only fetched on Windows for now (see third-parties/CMakeLists.txt). This means Vulkan
-    # builds on other platforms currently get no compiled shaders at all ; a warning makes that
-    # limitation visible rather than silently producing a binary with no shaders.
-    if(NOT WIN32)
-        message(WARNING "Shader compilation (Slang) is only wired up on Windows for now ; Vulkan builds on this platform will have no compiled shaders.")
-        add_custom_target(pireneus_shaders)
+    # Slang is fetched for Windows and Linux (see third-parties/CMakeLists.txt). SPIR-V is compiled
+    # everywhere ; DXIL only on Windows, the one platform with DX12 (and dxc).
+    if(NOT PIRENEUS_SLANGC_EXECUTABLE)
+        message(WARNING "No Slang compiler for this platform (see third-parties/CMakeLists.txt) : the build will have no compiled shaders.")
+        add_custom_target(pireneus_shaders COMMAND ${CMAKE_COMMAND} -E make_directory ${shader_binary_dir})
         return()
     endif()
 
     set(slangc_executable ${PIRENEUS_SLANGC_EXECUTABLE})
 
-    file(GLOB dxc_candidates "$ENV{WindowsSdkDir}bin/*/x64/dxc.exe")
-    if(NOT dxc_candidates)
-        file(GLOB dxc_candidates "C:/Program Files (x86)/Windows Kits/10/bin/*/x64/dxc.exe")
+    if(WIN32)
+        file(GLOB dxc_candidates "$ENV{WindowsSdkDir}bin/*/x64/dxc.exe")
+        if(NOT dxc_candidates)
+            file(GLOB dxc_candidates "C:/Program Files (x86)/Windows Kits/10/bin/*/x64/dxc.exe")
+        endif()
+        if(NOT dxc_candidates)
+            message(FATAL_ERROR "Could not find dxc.exe (DirectX Shader Compiler) from the Windows SDK.")
+        endif()
+        list(SORT dxc_candidates)
+        list(GET dxc_candidates -1 dxc_executable)
+        message(STATUS "Using dxc: ${dxc_executable}")
     endif()
-    if(NOT dxc_candidates)
-        message(FATAL_ERROR "Could not find dxc.exe (DirectX Shader Compiler) from the Windows SDK.")
-    endif()
-    list(SORT dxc_candidates)
-    list(GET dxc_candidates -1 dxc_executable)
-    message(STATUS "Using dxc: ${dxc_executable}")
 
     foreach(entry ${PIRENEUS_SHADER_ENTRY_POINTS})
         string(REPLACE "," ";" entry "${entry}")
@@ -100,7 +101,13 @@ function(pireneus_compile_shaders)
             VERBATIM
         )
 
-        # HLSL text (Slang), then DXIL (dxc)
+        list(APPEND outputs ${spv_output})
+
+        # HLSL text (Slang), then DXIL (dxc) : DX12, Windows only.
+        if(NOT WIN32)
+            continue()
+        endif()
+
         get_filename_component(cso_base ${cso_name} NAME_WE)
         set(generated_hlsl ${generated_dir}/${cso_base}.gen.hlsl)
         set(cso_output ${shader_binary_dir}/${cso_name})
@@ -121,7 +128,7 @@ function(pireneus_compile_shaders)
             VERBATIM
         )
 
-        list(APPEND outputs ${spv_output} ${cso_output})
+        list(APPEND outputs ${cso_output})
     endforeach()
 
     add_custom_target(pireneus_shaders DEPENDS ${outputs})

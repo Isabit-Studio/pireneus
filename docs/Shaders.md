@@ -18,7 +18,7 @@ both backends:
 `<build>/shaders`:
 
 - **SPIR-V (Vulkan)**: `slangc -target spirv`, directly.
-- **DXIL (DX12)**:
+- **DXIL (DX12, Windows only)**:
   1. `slangc -target hlsl` writes HLSL to `<build>/generated_shaders`;
   2. the Windows SDK's `dxc.exe` compiles that HLSL.
 
@@ -37,8 +37,9 @@ To add an entry point, add a line to `PIRENEUS_SHADER_ENTRY_POINTS`:
 
 The backends load the files by those output names.
 
-Slang is downloaded as a prebuilt binary, and only on Windows for now. On other platforms, configuring
-warns that no shader gets compiled.
+Slang is downloaded as a prebuilt binary, for Windows and Linux (x86_64 and arm64; the glibc 2.27/2.28
+builds, which also run in the Steam Linux Runtime SDK). Elsewhere (macOS for now), configuring warns
+that no shader gets compiled.
 
 ## Conventions
 

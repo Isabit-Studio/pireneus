@@ -42,8 +42,9 @@ What it includes:
 - **Baked lighting**: lightmaps (path traced, several bounces), an adaptive probe volume, occlusion
   culling, reflection probes.
 - **Shaders**: a single [Slang](https://shader-slang.org/) source for both backends (SPIR-V and DXIL).
-- **Platforms**: Windows (Win32 through SDL3, and UWP with a custom CoreWindow backend). The
-  architecture is ready for Linux and macOS (see [platform status](docs/Platforms-and-Input.md)).
+- **Platforms**: Windows (Win32 through SDL3, and UWP with a custom CoreWindow backend), Linux and
+  SteamOS / Steam Deck (SDL3, Vulkan, Steam Linux Runtime 4.0). The architecture is ready for macOS
+  (see [platform status](docs/Platforms-and-Input.md)).
 - **Content**:
 
   | Kind | Formats |
@@ -67,7 +68,7 @@ The full documentation lives in [`docs/`](docs/Home.md), in GitHub Wiki format.
 
 | Tool | Version | Purpose |
 | --- | --- | --- |
-| [CMake](https://cmake.org/) | 4.0 or later | Project generation |
+| [CMake](https://cmake.org/) | 3.25 or later | Project generation |
 | Visual Studio (MSVC) | 2026 (tested), with the "Desktop development with C++" workload | C/C++ compiler |
 | Windows SDK | Windows 11 SDK (tested with 10.0.26100) | DirectX 12 and `dxc.exe` (DX12 shader compilation) |
 | Git | recent | `FetchContent` downloads the dependencies |
@@ -145,10 +146,39 @@ Add-AppxPackage -Register build-uwp\uwp_layout\AppxManifest.xml
 
 Details and limitations: [docs/UWP.md](docs/UWP.md).
 
+### Linux build
+
+With GCC or Clang, CMake 3.25+ and Git (plus the Wayland/X11/audio development headers SDL3 uses, see
+[docs/Linux.md](docs/Linux.md)):
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+```
+
+```bash
+cmake --build build -j
+```
+
+```bash
+build/examples/pireneus-examples
+```
+
+### SteamOS / Steam Deck build (Steam Linux Runtime 4.0)
+
+For anything shipped through Steam, build inside Valve's Steam Linux Runtime 4.0 SDK (needs Docker or
+Podman):
+
+```bash
+cmake/steamrt/build-steamrt4.sh Release
+```
+
+The result, in `build-steamrt4/examples/`, is the Linux depot. Select "Steam Linux Runtime 4.0" as
+the app's Linux runtime in Steamworks. Details: [docs/Linux.md](docs/Linux.md).
+
 ## Repository layout
 
 ```
-cmake/            Shader compilation, resource copy, UWP manifest and logos
+cmake/            Shader compilation, resource copy, UWP manifest and logos, Steam Linux Runtime build
 demos/            Demo projects (their large assets are downloaded separately)
 docs/             Documentation (GitHub Wiki format)
 examples/         The single executable: menu, examples and editor (scene-editor)

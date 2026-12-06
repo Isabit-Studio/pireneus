@@ -13,6 +13,7 @@
 - [Shaders](Shaders)
 - [Platforms and input](Platforms-and-Input)
 - [UWP](UWP)
+- [Linux and SteamOS](Linux)
 - [Projects, assets, scenes](Projects-Assets-and-Scenes)
 - [Physics and play mode](Physics-and-Play-Mode)
 - [Audio](Audio)

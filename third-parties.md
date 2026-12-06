@@ -46,7 +46,7 @@ Bundled inside those libraries, and therefore in the binary:
 
 | Tool | Version | License | Purpose |
 | --- | --- | --- | --- |
-| [Slang](https://github.com/shader-slang/slang) (`slangc`) | 2026.18 | Apache 2.0 with LLVM exception | Compiles shaders to SPIR-V and HLSL |
+| [Slang](https://github.com/shader-slang/slang) (`slangc`) | 2026.18 | Apache 2.0 with LLVM exception | Compiles shaders to SPIR-V and HLSL (prebuilt release: Windows, Linux glibc 2.27/2.28 builds) |
 | DirectX Shader Compiler (`dxc`, part of the Windows SDK) | the SDK's | Windows SDK license | Compiles HLSL to DXIL |
 | Windows SDK (Direct3D 12, DXGI, XAudio2, C++/WinRT) | the installed one | Windows SDK license | System APIs on Windows and UWP |
 

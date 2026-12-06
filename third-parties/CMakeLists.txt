@@ -324,21 +324,40 @@ set(PIRENEUS_LUCIDE_LICENSE ${lucide_SOURCE_DIR}/LICENSE PARENT_SCOPE)
 # for Vulkan, and to HLSL text for DX12, that dxc then compiles (see cmake/pireneus_shaders.cmake ;
 # Slang's own DXIL backend needs dxcompiler.dll, which its release archives don't bundle).
 # Fetched as a prebuilt binary release : building Slang needs Python and several submodules, for
-# only its CLI. Windows-only for now, like dxc : Linux/macOS releases exist, but their URLs aren't
-# wired up until those platforms are brought up on a machine where that's verifiable.
+# only its CLI. Windows and Linux (x86_64, aarch64). On Linux, the glibc 2.27 build is used : it runs
+# on any distribution recent enough, and inside the Steam Linux Runtime SDK containers too (see
+# docs/Linux.md), whereas the default build needs a newer glibc than theirs.
 if(WIN32)
     FetchContent_Declare(
         slang
         URL https://github.com/shader-slang/slang/releases/download/v2026.18/slang-2026.18-windows-x86_64.zip
         URL_HASH SHA256=6ffa4827b519fd0a85b38407049d87ab0c1f045fe2289cb1e6831f965169f8a1
     )
+    set(slangc_name slangc.exe)
+elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    FetchContent_Declare(
+        slang
+        URL https://github.com/shader-slang/slang/releases/download/v2026.18/slang-2026.18-linux-aarch64-glibc-2.28.tar.gz
+        URL_HASH SHA256=5ab662d24241a963ccf7433198d8b89483721407398f035102a8dad5fc6dd501
+    )
+    set(slangc_name slangc)
+elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    FetchContent_Declare(
+        slang
+        URL https://github.com/shader-slang/slang/releases/download/v2026.18/slang-2026.18-linux-x86_64-glibc-2.27.tar.gz
+        URL_HASH SHA256=e45ea4f117d51b8c1e84fa49f562081e73a9f29d02bd4f7fad20678603282829
+    )
+    set(slangc_name slangc)
+endif()
+
+if(slangc_name)
     FetchContent_MakeAvailable(slang)
 
     # slang_SOURCE_DIR (set above by FetchContent_MakeAvailable) is scoped to this subdirectory :
     # it doesn't have a CMakeLists.txt for add_subdirectory() to pick up as a target, so unlike
     # SDL3/Vulkan-Headers (visible everywhere as CMake targets) it needs to be propagated to the
     # root scope explicitly for cmake/pireneus_shaders.cmake to use it.
-    set(PIRENEUS_SLANGC_EXECUTABLE ${slang_SOURCE_DIR}/bin/slangc.exe PARENT_SCOPE)
+    set(PIRENEUS_SLANGC_EXECUTABLE ${slang_SOURCE_DIR}/bin/${slangc_name} PARENT_SCOPE)
 endif()
 
 # DirectX 12 needs no third-party fetch: d3d12.h/dxgi1_6.h, the d3d12/dxgi/dxguid import
