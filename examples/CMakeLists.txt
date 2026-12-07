@@ -18,6 +18,13 @@ target_include_directories(pireneus-examples PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(pireneus-examples PRIVATE pireneus_imgui imguizmo)
 pireneus_copy_shaders(pireneus-examples)
 
+# On macOS : an Info.plist embedded in the executable, mostly so that SDL_GetBasePath() is its folder (see
+# cmake/macos/Info.plist).
+if(APPLE)
+    target_link_options(pireneus-examples PRIVATE -sectcreate __TEXT __info_plist ${CMAKE_SOURCE_DIR}/cmake/macos/Info.plist)
+    set_property(TARGET pireneus-examples APPEND PROPERTY LINK_DEPENDS ${CMAKE_SOURCE_DIR}/cmake/macos/Info.plist)
+endif()
+
 # The demo projects (demos/) are opened where they are, in the source tree : their assets are large.
 if(NOT PIRENEUS_UWP)
     target_compile_definitions(pireneus-examples PRIVATE PIRENEUS_DEMOS_DIRECTORY="${CMAKE_SOURCE_DIR}/demos/")

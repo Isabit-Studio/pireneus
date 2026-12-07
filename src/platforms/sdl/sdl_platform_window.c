@@ -62,7 +62,18 @@ int create_window(const char* title, int width, int height)
         return 0;
     }
 
-    window = SDL_CreateWindow(title, width, height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
+    // On macOS, a Metal window (src/renderer/metal), unless Vulkan (MoltenVK) is asked for : a Vulkan window
+    // makes SDL load the Vulkan loader, which a Mac doesn't have unless MoltenVK is installed. The window
+    // exists before the renderer picks its backend, hence the same choice made here.
+    SDL_WindowFlags graphics_flag = SDL_WINDOW_VULKAN;
+
+#ifdef __APPLE__
+    const char* requested = SDL_getenv("PIRENEUS_RENDERER");
+    int vulkan = requested ? SDL_strcmp(requested, "vulkan") == 0 : SDL_strcmp(PIRENEUS_DEFAULT_RENDERER, "vulkan") == 0;
+    graphics_flag = vulkan ? SDL_WINDOW_VULKAN : SDL_WINDOW_METAL;
+#endif
+
+    window = SDL_CreateWindow(title, width, height, SDL_WINDOW_RESIZABLE | graphics_flag);
 
     if (window == NULL)
     {

@@ -5,7 +5,7 @@
 ```
 pireneus (static library, C)         pireneus_imgui (C++)          pireneus-examples (executable)
   src/platforms   window, input        src/imgui                     examples/launcher      menu
-  src/renderer    Vulkan / DX12 RHI    Dear ImGui on the RHI         examples/*             examples
+  src/renderer    Vulkan/DX12/Metal    Dear ImGui on the RHI         examples/*             examples
   src/assets      asset database                                     examples/scene-editor  editor
   src/scene       scenes, runtime
   src/physics     Box2D / Box3D
@@ -27,8 +27,8 @@ pireneus (static library, C)         pireneus_imgui (C++)          pireneus-exam
 
 | Module | Role |
 | --- | --- |
-| `src/platforms` | Platform abstraction. Window and event loop (`platforms_window.h`), keyboard by scancode (`platforms_input.h`), user folders (`platforms_paths.h`). SDL3 (`sdl/`) and UWP (`uwp/`) implementations. |
-| `src/renderer` | The RHI (`renderer.h`) and its dispatch to the backends (`renderer.c`, `renderer_backend.h`). The `vulkan/` and `dx12/` backends, the bindless GPU layer (`gpu.h`), the sprite batch, the Slang shaders, the 2D renderer (`render2d/`) and the 3D renderer, Forward+ and Deferred+ (`render3d/`). |
+| `src/platforms` | Platform abstraction. Window and event loop (`platforms_window.h`), keyboard by scancode (`platforms_input.h`), user folders (`platforms_paths.h`). SDL3 (`sdl/`) and UWP (`uwp/`) implementations, and what macOS needs beyond SDL (`apple/`). |
+| `src/renderer` | The RHI (`renderer.h`) and its dispatch to the backends (`renderer.c`, `renderer_backend.h`). The `vulkan/`, `dx12/` and `metal/` backends, the bindless GPU layer (`gpu.h`), the sprite batch, the Slang shaders, the 2D renderer (`render2d/`) and the 3D renderer, Forward+ and Deferred+ (`render3d/`). |
 | `src/bake` | Baked lighting: lightmaps, the probe volume, occlusion culling, on the CPU. |
 | `src/math` | Header-only 3D math (`math3d.h`): `Vec3`, row-major `Mat4`, projections. |
 | `src/json` | Hand-written JSON reader. |
@@ -46,7 +46,7 @@ pireneus (static library, C)         pireneus_imgui (C++)          pireneus-exam
 ## Principles
 
 - **Public headers expose no third-party library.** `renderer.h` and `platforms_window.h` use opaque
-  types (`Texture`, `Window`...). Only the implementation `.c` files include SDL, Vulkan or D3D12, and
+  types (`Texture`, `Window`...). Only the implementation `.c` (and `.m`) files include SDL, Vulkan, D3D12 or Metal, and
   they convert at the boundary.
 - **Headers callable from C++ have `extern "C"` guards.**
 - **Data modules don't depend on rendering.** `tiled_map.c`, `model.c` and `edit_mesh.c` only load or

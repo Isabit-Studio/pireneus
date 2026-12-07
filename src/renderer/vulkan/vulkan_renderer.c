@@ -259,6 +259,34 @@ static int create_instance(void)
         .ppEnabledExtensionNames = sdl_extensions
     };
 
+#ifdef __APPLE__
+    // MoltenVK, the only Vulkan there is on macOS, is a "portability" implementation : the loader only
+    // lists it to an instance that asks for those, through VK_KHR_portability_enumeration.
+    const char* apple_extensions[32];
+    uint32_t available_count = 0;
+    vkEnumerateInstanceExtensionProperties(NULL, &available_count, NULL);
+    VkExtensionProperties* available = SDL_malloc(sizeof(VkExtensionProperties) * SDL_max(1, available_count));
+    vkEnumerateInstanceExtensionProperties(NULL, &available_count, available);
+
+    for (uint32_t i = 0; i < extension_count && i < 31; i++)
+    {
+        apple_extensions[i] = sdl_extensions[i];
+    }
+
+    for (uint32_t i = 0; i < available_count && extension_count < 31; i++)
+    {
+        if (SDL_strcmp(available[i].extensionName, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == 0)
+        {
+            apple_extensions[extension_count++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+            instance_create_info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+        }
+    }
+
+    SDL_free(available);
+    instance_create_info.enabledExtensionCount = extension_count;
+    instance_create_info.ppEnabledExtensionNames = apple_extensions;
+#endif
+
     if (vkCreateInstance(&instance_create_info, NULL, &instance) != VK_SUCCESS)
     {
         printf("Could not create the Vulkan instance.\n");
@@ -552,6 +580,26 @@ static int create_logical_device(void)
 
         SDL_free(extensions);
     }
+
+#ifdef __APPLE__
+    // A portability implementation (MoltenVK) must have VK_KHR_portability_subset enabled.
+    {
+        uint32_t extension_count = 0;
+        vkEnumerateDeviceExtensionProperties(physical_device, NULL, &extension_count, NULL);
+        VkExtensionProperties* extensions = SDL_malloc(sizeof(VkExtensionProperties) * SDL_max(1, extension_count));
+        vkEnumerateDeviceExtensionProperties(physical_device, NULL, &extension_count, extensions);
+
+        for (uint32_t i = 0; i < extension_count; i++)
+        {
+            if (SDL_strcmp(extensions[i].extensionName, "VK_KHR_portability_subset") == 0)
+            {
+                device_extensions[device_extension_count++] = "VK_KHR_portability_subset";
+            }
+        }
+
+        SDL_free(extensions);
+    }
+#endif
 
     VkDeviceCreateInfo device_create_info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,

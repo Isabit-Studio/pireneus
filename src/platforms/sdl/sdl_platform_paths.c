@@ -364,7 +364,7 @@ int platform_move_to_trash(const char* path)
     return move_to_trash_directory(trash, absolute);
 }
 
-#else
+#elif !defined(__APPLE__) // macOS : src/platforms/apple/apple_platform.m (NSFileManager)
 
 int platform_move_to_trash(const char* path)
 {

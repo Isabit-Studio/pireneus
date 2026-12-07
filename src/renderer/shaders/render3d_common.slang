@@ -11,14 +11,52 @@
 #ifndef RENDER3D_COMMON_SLANG
 #define RENDER3D_COMMON_SLANG
 
+#ifdef PIRENEUS_METAL
+// Metal (metal_renderer.m) : each table is an argument buffer of its own, filled by the CPU with the
+// resources' gpuResourceID / gpuAddress (Metal 3 bindless). Slang only lays an unbounded array out in an
+// argument buffer inside a ParameterBlock, hence one block per table ; and the Metal compiler refuses
+// unsized arrays there, hence a fixed capacity (METAL_BINDLESS_CAPACITY in metal_renderer.m). Bound at
+// buffer indices 0, 1 and 2, the push constants at 3 (Slang assigns them in declaration order).
+#define METAL_BINDLESS_CAPACITY 8192
+struct MetalTextureTable { Texture2D<float4> table[METAL_BINDLESS_CAPACITY]; };
+struct MetalBufferTable { ByteAddressBuffer table[METAL_BINDLESS_CAPACITY]; };
+struct MetalTextureMsTable { Texture2DMS<float4> table[METAL_BINDLESS_CAPACITY]; };
+ParameterBlock<MetalTextureTable> g_metal_textures;
+ParameterBlock<MetalBufferTable> g_metal_buffers;
+ParameterBlock<MetalTextureMsTable> g_metal_textures_ms;
+#define g_textures g_metal_textures.table
+#define g_buffers g_metal_buffers.table
+#define g_textures_ms g_metal_textures_ms.table
+// Any index into an argument buffer may diverge in Metal : there's nothing to mark.
+#define NonUniformResourceIndex(index) (index)
+#else
 [[vk::binding(0, 0)]] Texture2D<float4> g_textures[] : register(t0, space1);
 [[vk::binding(1, 0)]] ByteAddressBuffer g_buffers[] : register(t0, space2);
 [[vk::binding(7, 0)]] Texture2DMS<float4> g_textures_ms[] : register(t0, space4); // multisampled targets
+#endif
 // Separate variables, not an array : D3D12's static samplers can't back a shader array.
 [[vk::binding(2, 0)]] SamplerState g_sampler_point : register(s0, space1);
 [[vk::binding(3, 0)]] SamplerState g_sampler_linear : register(s1, space1);
 [[vk::binding(4, 0)]] SamplerState g_sampler_anisotropic : register(s2, space1);
 [[vk::binding(5, 0)]] SamplerState g_sampler_panorama : register(s3, space1);
+
+// A sample of a multisampled texture of the table. Metal's texture2d_ms::read() only takes unsigned
+// coordinates, and Slang's Metal output passes Load()'s signed ones as they are : spelled out there.
+#ifdef PIRENEUS_METAL
+float4 metal_texture_ms_read(Texture2DMS<float4> texture, uint2 pixel, uint s)
+{
+    __intrinsic_asm "$0.read($1, $2)";
+}
+#endif
+
+float4 texture_ms_load(uint texture, int2 pixel, int s)
+{
+#ifdef PIRENEUS_METAL
+    return metal_texture_ms_read(g_textures_ms[texture], uint2(pixel), uint(s));
+#else
+    return g_textures_ms[texture].Load(pixel, s);
+#endif
+}
 
 static const float PI = 3.14159265359;
 static const uint NO_TEXTURE = 0xFFFFFFFFu;
@@ -101,6 +139,18 @@ float2 load_lightmap_uv(Instance instance, uint index)
 Frame load_frame()
 {
     return g_buffers[ids.x].Load<Frame>(ids.y);
+}
+
+// Where Frame.shadow_view_projection starts in the frame's buffer (render3d.c checks it against R3Frame).
+static const uint FRAME_SHADOW_MATRICES_OFFSET = 528u;
+
+// Row `row` of the sun's shadow matrices (four rows per cascade), read straight from the frame's buffer.
+// Indexing the array of a loaded Frame with a value only known at run time makes Metal's compiler copy the
+// whole Frame (about 1.5 KB) to memory first, for every vertex or pixel : the sun's shadow passes took
+// 180 ms a frame on the Bistro (Apple M1), against 5 ms for the whole visibility buffer.
+float4 frame_shadow_row(uint row)
+{
+    return asfloat(g_buffers[ids.x].Load4(ids.y + FRAME_SHADOW_MATRICES_OFFSET + row * 16u));
 }
 
 Instance load_instance(uint index)
@@ -258,8 +308,8 @@ float sun_shadow(Frame frame, float3 world, float3 normal, float view_distance, 
     float3 offset_world = world + normal * (texel_world * frame.shadow_params.x);
     float4 p = float4(offset_world, 1.0);
     uint c = uint(cascade) * 4u;
-    float4 clip = float4(dot(frame.shadow_view_projection[c], p), dot(frame.shadow_view_projection[c + 1u], p),
-        dot(frame.shadow_view_projection[c + 2u], p), dot(frame.shadow_view_projection[c + 3u], p));
+    float4 clip = float4(dot(frame_shadow_row(c), p), dot(frame_shadow_row(c + 1u), p),
+        dot(frame_shadow_row(c + 2u), p), dot(frame_shadow_row(c + 3u), p));
     float3 ndc = clip.xyz / clip.w;
     float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 

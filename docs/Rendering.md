@@ -7,16 +7,18 @@ deliberately minimal RHI:
 
 - `renderer_backend.h` defines `RendererBackend`, a struct of function pointers, one per public
   function. Each backend fills it in and exposes it through a single entry point
-  (`vulkan_get_backend()`, `dx12_get_backend()`).
+  (`vulkan_get_backend()`, `dx12_get_backend()`, `metal_get_backend()`).
 - `renderer.c` picks the backend **at runtime**, on the first `create_renderer()`, then forwards every
   call to it. Selection order:
-  1. the `PIRENEUS_RENDERER` environment variable (`vulkan` or `dx12`), with no dialog;
+  1. the `PIRENEUS_RENDERER` environment variable (`vulkan`, `dx12` or `metal`), with no dialog;
   2. otherwise, on Windows, a native dialog. Enter, Escape or a failure pick the compiled-in default
      (the `PIRENEUS_RENDERER` CMake option);
-  3. elsewhere, the only backend compiled (Vulkan).
-- On Windows, Vulkan and DirectX 12 are compiled into the same binary. UWP only has DX12.
+  3. on macOS, Metal (Vulkan if the CMake option says `vulkan`), without asking;
+  4. elsewhere, the only backend compiled (Vulkan).
+- On Windows, Vulkan and DirectX 12 are compiled into the same binary, on macOS Vulkan and Metal. UWP
+  only has DX12.
 
-Adding a backend (Metal, DirectX 11, OpenGL...) means filling in a new `RendererBackend`. Neither
+Adding a backend (DirectX 11, OpenGL...) means filling in a new `RendererBackend`. Neither
 `renderer.c` nor the examples need to change.
 
 ### Vulkan (`src/renderer/vulkan`)
@@ -38,6 +40,14 @@ Adding a backend (Metal, DirectX 11, OpenGL...) means filling in a new `Renderer
   reached is never signaled again.
 - **Descriptors**: texture descriptors live in a shader-visible heap with a free list, because render
   targets may be recreated on every resize.
+
+### Metal (`src/renderer/metal`)
+
+- **Objective-C without ARC**, Metal 3: the bindless tables are argument buffers written by the CPU
+  (`gpuResourceID`, `gpuAddress`), made resident by a residency set (macOS 15) or `useResources:`.
+- **Ordering**: every pass waits on a fence for the previous one, in place of transition barriers.
+- **Shaders**: Slang's Metal Shading Language output, compiled by the driver at runtime.
+- Details: [macOS](macOS).
 
 ## 2D
 
@@ -104,16 +114,18 @@ The 3D renderer (`render3d`, see [3D rendering](3D-Rendering)) doesn't use `draw
 - **Readback**: `gpu_read_texture`, outside a frame (captures, baking).
 - **Compressed textures**: `GPU_FORMAT_BC1`, `BC3` (and their sRGB variants) and `BC5`, uploaded as
   rows of 4 x 4 blocks (`gpu_format_level_size()`). `gpu_format_supported()` says whether the GPU
-  samples them (Vulkan's `textureCompressionBC`; always on Direct3D 12).
+  samples them (Vulkan's `textureCompressionBC`; always on Direct3D 12; Metal's
+  `supportsBCTextureCompression`, every Apple silicon Mac).
 - **Frame memory is write-combined**: write it, never read it back. Build anything that needs reading
   while it's filled (lists, counters) in ordinary memory, then copy it over.
-- **Ray tracing**: `gpu_raytracing_supported` and `gpu_build_ray_scene`, on DXR 1.1 or
-  `VK_KHR_ray_query`. Shaders trace with inline ray queries: realtime GI uses them.
+- **Ray tracing**: `gpu_raytracing_supported` and `gpu_build_ray_scene`, on DXR 1.1,
+  `VK_KHR_ray_query` or Metal ray tracing from render pipelines. Shaders trace with inline ray queries: realtime GI uses them.
 
 `gpu_supported()` returns 0 without the requirements:
 
 - on Vulkan: Vulkan 1.3, with dynamic rendering and descriptor indexing;
-- on DX12: resource binding tier 2.
+- on DX12: resource binding tier 2;
+- on Metal: Metal 3, argument buffers tier 2.
 
 ## Statistics
 

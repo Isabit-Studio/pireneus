@@ -10,7 +10,7 @@
 
 <p align="center">
   A 2D / 3D game engine written in <b>Orthodox C++</b>, by <b>Isabit Studio</b>.<br>
-  Vulkan and DirectX 12 · Forward+ and Deferred+ · baked lighting · scene and level editor · Box2D / Box3D physics.
+  Vulkan, DirectX 12 and Metal · Forward+ and Deferred+ · baked lighting · scene and level editor · Box2D / Box3D physics.
 </p>
 
 <p align="center">
@@ -30,8 +30,8 @@ VMA, C++/WinRT) and for the tools.
 
 What it includes:
 
-- **Rendering**: a minimal RHI with two backends, **Vulkan** and **DirectX 12**. Both are compiled into
-  the same binary, and one is picked at startup. On top of it:
+- **Rendering**: a minimal RHI with three backends, **Vulkan**, **DirectX 12** and **Metal**. Those
+  available on the platform are compiled into the same binary, and one is picked at startup. On top of it:
   - batched 2D rendering, with an API inspired by XNA / MonoGame, and a 2D renderer with a pixel-perfect
     mode;
   - two 3D pipelines sharing physically based materials, lighting and post-processing:
@@ -41,10 +41,11 @@ What it includes:
       procedural clouds, volumetric fog, reflection probes, bloom, tone mapping, FXAA, sharpening.
 - **Baked lighting**: lightmaps (path traced, several bounces), an adaptive probe volume, occlusion
   culling, reflection probes.
-- **Shaders**: a single [Slang](https://shader-slang.org/) source for both backends (SPIR-V and DXIL).
+- **Shaders**: a single [Slang](https://shader-slang.org/) source for every backend (SPIR-V, DXIL and
+  Metal Shading Language).
 - **Platforms**: Windows (Win32 through SDL3, and UWP with a custom CoreWindow backend), Linux and
-  SteamOS / Steam Deck (SDL3, Vulkan, Steam Linux Runtime 4.0). The architecture is ready for macOS
-  (see [platform status](docs/Platforms-and-Input.md)).
+  SteamOS / Steam Deck (SDL3, Vulkan, Steam Linux Runtime 4.0), macOS on Apple silicon and Intel (SDL3,
+  Metal). See [platform status](docs/Platforms-and-Input.md).
 - **Content**:
 
   | Kind | Formats |
@@ -101,7 +102,7 @@ CMake options:
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `PIRENEUS_RENDERER` | `dx12` | Backend selected by default at startup (`vulkan` or `dx12`) |
+| `PIRENEUS_RENDERER` | `dx12` | Backend selected by default at startup (`vulkan` or `dx12`; on macOS, Metal unless `vulkan`) |
 | `PIRENEUS_UWP` | `OFF` | Universal Windows Platform build (see below) |
 
 ### Running
@@ -122,7 +123,7 @@ Options:
 - `--project <folder>` opens a project in the editor directly.
 - `--example <id>` starts an example: `hello-triangle`, `2d-test`, `pixel-perfect`,
   `tilemap-editor`, `forward-plus` or `deferred-plus`.
-- The `PIRENEUS_RENDERER=vulkan|dx12` environment variable picks the backend without the dialog.
+- The `PIRENEUS_RENDERER=vulkan|dx12|metal` environment variable picks the backend without the dialog.
 - The `PIRENEUS_EXAMPLE` environment variable works like `--example`.
 
 ### UWP build
@@ -174,6 +175,25 @@ cmake/steamrt/build-steamrt4.sh Release
 
 The result, in `build-steamrt4/examples/`, is the Linux depot. Select "Steam Linux Runtime 4.0" as
 the app's Linux runtime in Steamworks. Details: [docs/Linux.md](docs/Linux.md).
+
+### macOS build
+
+With Xcode or its Command Line Tools (`xcode-select --install`), CMake 3.25+ and Git, on macOS 13 or
+later (Apple silicon or Intel):
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+```
+
+```bash
+cmake --build build -j
+```
+
+```bash
+build/examples/pireneus-examples
+```
+
+The Metal backend is used, with no dialog. Details and limitations: [docs/macOS.md](docs/macOS.md).
 
 ## Repository layout
 

@@ -1,5 +1,5 @@
 // The backend dispatcher : picks the rendering backend once, on the first create_renderer() (the
-// PIRENEUS_RENDERER environment variable, else a dialog on Windows, else the only one compiled), then
+// PIRENEUS_RENDERER environment variable, else a dialog on Windows, else Metal on macOS, else Vulkan), then
 // forwards every renderer.h and gpu.h call to it. Checks shared by all backends live here too.
 
 #include "renderer/renderer.h"
@@ -10,6 +10,9 @@
 #endif
 #ifdef _WIN32
 #include "renderer/dx12/dx12_renderer.h"
+#endif
+#ifdef __APPLE__
+#include "renderer/metal/metal_renderer.h"
 #endif
 
 #include <SDL3/SDL.h>
@@ -82,9 +85,10 @@ static const RendererBackend* prompt_backend_choice(void)
 // Picks the backend to use, once, the first time create_renderer() is called. PIRENEUS_RENDERER
 // (an environment variable, same name/values as the PIRENEUS_RENDERER CMake variable which only
 // sets the compiled-in default via PIRENEUS_DEFAULT_RENDERER) lets scripts/automation skip the
-// prompt entirely ; interactive runs without it get a small dialog box instead (Windows only,
-// the one platform where more than one backend is ever compiled in). Vulkan is always the eventual
-// fallback : it's the one backend guaranteed compiled on every platform this binary could target.
+// prompt entirely ; interactive runs without it get a small dialog box instead (Windows only). On
+// macOS, Metal is the default without asking : Vulkan there is only MoltenVK, a translation to Metal that
+// isn't even installed by default. Elsewhere, Vulkan is the eventual fallback : the one backend compiled
+// on every platform but UWP.
 static const RendererBackend* select_backend(void)
 {
 #ifdef PIRENEUS_UWP
@@ -106,12 +110,24 @@ static const RendererBackend* select_backend(void)
         }
 #endif
 
+#ifdef __APPLE__
+        if (SDL_strcmp(requested, "metal") == 0)
+        {
+            return metal_get_backend();
+        }
+
+        printf("Unknown or unavailable PIRENEUS_RENDERER backend '%s', falling back to Metal.\n", requested);
+        return metal_get_backend();
+#else
         printf("Unknown or unavailable PIRENEUS_RENDERER backend '%s', falling back to Vulkan.\n", requested);
         return vulkan_get_backend();
+#endif
     }
 
-#ifdef _WIN32
+#if defined(_WIN32)
     return prompt_backend_choice();
+#elif defined(__APPLE__)
+    return SDL_strcmp(PIRENEUS_DEFAULT_RENDERER, "vulkan") == 0 ? vulkan_get_backend() : metal_get_backend();
 #else
     return vulkan_get_backend();
 #endif

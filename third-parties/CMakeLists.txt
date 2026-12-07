@@ -43,6 +43,8 @@ set(SDLIMAGE_INSTALL OFF CACHE BOOL "" FORCE)
 set(SDLIMAGE_SAMPLES OFF CACHE BOOL "" FORCE)
 set(SDLIMAGE_TESTS OFF CACHE BOOL "" FORCE)
 set(SDLIMAGE_PNG_LIBPNG OFF CACHE BOOL "" FORCE)
+# Not macOS's ImageIO either : the same decoder on every platform.
+set(SDLIMAGE_BACKEND_IMAGEIO OFF CACHE BOOL "" FORCE)
 set(SDLIMAGE_ANI OFF CACHE BOOL "" FORCE)
 set(SDLIMAGE_AVIF OFF CACHE BOOL "" FORCE)
 set(SDLIMAGE_BMP ON CACHE BOOL "" FORCE)
@@ -176,9 +178,11 @@ add_library(box2d STATIC ${box2d_sources})
 target_include_directories(box2d PUBLIC ${box2d_SOURCE_DIR}/include PRIVATE ${box2d_SOURCE_DIR}/src)
 set_target_properties(box2d PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES C_EXTENSIONS YES)
 # The 8-wide contact solver (chosen at runtime on CPUs that have AVX2) is the one file built for AVX2.
+# x86 only : on ARM (Apple silicon, aarch64 Linux), Box2D uses NEON and those flags don't exist. The
+# target's processor, not the host's : CMAKE_OSX_ARCHITECTURES picks it on macOS.
 if(MSVC)
     set_source_files_properties(${box2d_SOURCE_DIR}/src/contact_solver_w8.c PROPERTIES COMPILE_OPTIONS /arch:AVX2)
-else()
+elseif(NOT (CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" OR CMAKE_OSX_ARCHITECTURES MATCHES "arm64"))
     set_source_files_properties(${box2d_SOURCE_DIR}/src/contact_solver_w8.c PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
 endif()
 
@@ -324,7 +328,7 @@ set(PIRENEUS_LUCIDE_LICENSE ${lucide_SOURCE_DIR}/LICENSE PARENT_SCOPE)
 # for Vulkan, and to HLSL text for DX12, that dxc then compiles (see cmake/pireneus_shaders.cmake ;
 # Slang's own DXIL backend needs dxcompiler.dll, which its release archives don't bundle).
 # Fetched as a prebuilt binary release : building Slang needs Python and several submodules, for
-# only its CLI. Windows and Linux (x86_64, aarch64). On Linux, the glibc 2.27 build is used : it runs
+# only its CLI. Windows, Linux and macOS (x86_64, aarch64 : Apple silicon). On Linux, the glibc 2.27 build is used : it runs
 # on any distribution recent enough, and inside the Steam Linux Runtime SDK containers too (see
 # docs/Linux.md), whereas the default build needs a newer glibc than theirs.
 if(WIN32)
@@ -334,6 +338,20 @@ if(WIN32)
         URL_HASH SHA256=6ffa4827b519fd0a85b38407049d87ab0c1f045fe2289cb1e6831f965169f8a1
     )
     set(slangc_name slangc.exe)
+elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    FetchContent_Declare(
+        slang
+        URL https://github.com/shader-slang/slang/releases/download/v2026.18/slang-2026.18-macos-aarch64.zip
+        URL_HASH SHA256=83d4c3320d5ed87c10123e8253282bd68c3ab742561b1c71b8629a7679731c0c
+    )
+    set(slangc_name slangc)
+elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    FetchContent_Declare(
+        slang
+        URL https://github.com/shader-slang/slang/releases/download/v2026.18/slang-2026.18-macos-x86_64.zip
+        URL_HASH SHA256=dfccf84d1d6000fefb916b3f10a2452c0312af327c92bc2fb6fce47258e89d80
+    )
+    set(slangc_name slangc)
 elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
     FetchContent_Declare(
         slang

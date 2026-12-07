@@ -24,6 +24,9 @@ both backends:
 
   Slang's own DXIL backend isn't used, because it needs `dxcompiler.dll`, which Slang's release
   archives don't ship.
+- **Metal Shading Language (Metal, macOS only)**: `slangc -target metal -D PIRENEUS_METAL`, written as
+  `<SPIR-V name without .spv>.metal`. The Metal backend compiles that source at runtime, so Xcode's
+  optional Metal Toolchain (which the offline `metal` compiler needs) isn't required.
 
 `pireneus_copy_shaders(<target>)` copies the result next to an executable, on every build (a change to
 shaders alone is deployed too). Every entry point depends on every `.slang` file, since they include
@@ -37,11 +40,25 @@ To add an entry point, add a line to `PIRENEUS_SHADER_ENTRY_POINTS`:
 
 The backends load the files by those output names.
 
-Slang is downloaded as a prebuilt binary, for Windows and Linux (x86_64 and arm64; the glibc 2.27/2.28
-builds, which also run in the Steam Linux Runtime SDK). Elsewhere (macOS for now), configuring warns
-that no shader gets compiled.
+Slang is downloaded as a prebuilt binary, for Windows, Linux (x86_64 and arm64; the glibc 2.27/2.28
+builds, which also run in the Steam Linux Runtime SDK) and macOS (arm64 and x86_64). Elsewhere,
+configuring warns that no shader gets compiled.
 
 ## Conventions
+
+- **Metal** (`PIRENEUS_METAL`): the bindless tables are argument buffers. Slang lays an array out in an
+  argument buffer only inside a `ParameterBlock`, and the Metal compiler refuses unsized arrays there:
+  so each table is a `ParameterBlock` of its own, holding a fixed-size array (`METAL_BINDLESS_CAPACITY`,
+  8192), and `g_textures`, `g_buffers`, `g_textures_ms` and `g_tlas` are macros to them. Slang gives them
+  buffer indices 0, 1, 2 and 4, the push constants 3; `metal_renderer.m` binds them there.
+  `NonUniformResourceIndex()` doesn't exist on Metal and becomes nothing. Two Slang shortcomings are
+  worked around: `Texture2DMS.Load()` passes signed coordinates to MSL's `read()`, which only takes
+  unsigned ones (`texture_ms_load()` spells the call out), and a `RaytracingAccelerationStructure` array
+  gets no binding outside a `ParameterBlock`.
+- **No runtime index into an array of a loaded struct**: `frame.shadow_view_projection[cascade * 4]`
+  made Metal's compiler copy the whole `Frame` to memory for every vertex or pixel (the Bistro's shadow
+  passes went from 180 ms to 14 ms on an M1 without it). Read such rows straight from the buffer, as
+  `frame_shadow_row()` does; constant indices are fine.
 
 - **Constants** go in a `cbuffer` marked `[vk::push_constant]`: push constants on Vulkan, root
   constants (register `b0`) on DX12.

@@ -5,7 +5,7 @@
 #include "renderer/gpu.h"
 
 // One function pointer per renderer.h entry point : the explicit, compiler-checked contract every
-// backend (vulkan_renderer.c, dx12_renderer.c, and any future one) must fill in entirely to expose
+// backend (vulkan_renderer.c, dx12_renderer.c, metal_renderer.m, and any future one) must fill in entirely to expose
 // itself via <backend>_get_backend(). renderer.c holds the currently selected instance of this and
 // forwards every renderer.h call to it, which is what lets multiple backends coexist in the same
 // binary and be chosen at runtime instead of at CMake-configure time.

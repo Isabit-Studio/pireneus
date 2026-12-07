@@ -7,9 +7,14 @@
 # - DXIL (DX12, Windows only) : Slang transpiles to HLSL text (its own backend, no dxc/dxcompiler.dll involved at
 #   this step), then dxc.exe (located from the Windows SDK) compiles that generated HLSL to DXIL —
 #   Slang's release doesn't bundle dxcompiler.dll, so its own DXIL backend isn't used.
+# - Metal Shading Language (Metal, macOS only) : Slang's own backend, with PIRENEUS_METAL defined (the
+#   bindless tables become argument buffers, see render3d_common.slang). Shipped as source and compiled by
+#   the driver at runtime (src/renderer/metal/metal_renderer.m), which caches the result : no dependency on
+#   Xcode's optional Metal Toolchain, which the offline `metal` compiler needs.
 
 # One shader entry point : "<source>,<entry point>,<stage>,<spv output name>,<dxc profile>,<cso output name>".
-# The output names are what vulkan_renderer.c / dx12_renderer.c load at runtime.
+# The output names are what vulkan_renderer.c / dx12_renderer.c load at runtime ; metal_renderer.m loads
+# <spv output name without .spv>.metal.
 set(PIRENEUS_SHADER_ENTRY_POINTS
     "sprite.slang,vertexMain,vertex,sprite.vert.spv,vs_6_0,sprite_vs.cso"
     "sprite.slang,fragmentMain,fragment,sprite.frag.spv,ps_6_0,sprite_ps.cso"
@@ -56,8 +61,8 @@ function(pireneus_compile_shaders)
     set(generated_dir ${CMAKE_BINARY_DIR}/generated_shaders)
     set(outputs "")
 
-    # Slang is fetched for Windows and Linux (see third-parties/CMakeLists.txt). SPIR-V is compiled
-    # everywhere ; DXIL only on Windows, the one platform with DX12 (and dxc).
+    # Slang is fetched for Windows, Linux and macOS (see third-parties/CMakeLists.txt). SPIR-V is compiled
+    # everywhere ; DXIL only on Windows, the one platform with DX12 (and dxc) ; MSL only on macOS.
     if(NOT PIRENEUS_SLANGC_EXECUTABLE)
         message(WARNING "No Slang compiler for this platform (see third-parties/CMakeLists.txt) : the build will have no compiled shaders.")
         add_custom_target(pireneus_shaders COMMAND ${CMAKE_COMMAND} -E make_directory ${shader_binary_dir})
@@ -102,6 +107,22 @@ function(pireneus_compile_shaders)
         )
 
         list(APPEND outputs ${spv_output})
+
+        # Metal Shading Language source : Metal, macOS only.
+        if(APPLE)
+            string(REGEX REPLACE "\\.spv$" ".metal" metal_name ${spv_name})
+            set(metal_output ${shader_binary_dir}/${metal_name})
+
+            add_custom_command(
+                OUTPUT ${metal_output}
+                COMMAND ${CMAKE_COMMAND} -E make_directory ${shader_binary_dir}
+                COMMAND ${slangc_executable} ${shader_source} -D PIRENEUS_METAL -entry ${entry_point} -stage ${stage} -target metal -o ${metal_output}
+                DEPENDS ${shader_sources}
+                VERBATIM
+            )
+
+            list(APPEND outputs ${metal_output})
+        endif()
 
         # HLSL text (Slang), then DXIL (dxc) : DX12, Windows only.
         if(NOT WIN32)

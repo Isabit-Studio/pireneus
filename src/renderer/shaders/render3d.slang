@@ -8,13 +8,12 @@
 [shader("vertex")]
 float4 r3ShadowVs(uint vertex_id : SV_VertexID) : SV_Position
 {
-    Frame frame = load_frame();
     Instance instance = load_instance(ids.w);
     float4 world = float4(to_world(instance, load_vertex(instance.geometry.x, vertex_id).position), 1.0);
     uint c = inputs.x * 4u;
 
-    return float4(dot(frame.shadow_view_projection[c], world), dot(frame.shadow_view_projection[c + 1u], world),
-        dot(frame.shadow_view_projection[c + 2u], world), dot(frame.shadow_view_projection[c + 3u], world));
+    return float4(dot(frame_shadow_row(c), world), dot(frame_shadow_row(c + 1u), world),
+        dot(frame_shadow_row(c + 2u), world), dot(frame_shadow_row(c + 3u), world));
 }
 
 // Alpha-masked surfaces cast a shadow with their holes in it.
@@ -27,15 +26,14 @@ struct ShadowVaryings
 [shader("vertex")]
 ShadowVaryings r3ShadowMaskedVs(uint vertex_id : SV_VertexID)
 {
-    Frame frame = load_frame();
     Instance instance = load_instance(ids.w);
     VertexData vertex = load_vertex(instance.geometry.x, vertex_id);
     float4 world = float4(to_world(instance, vertex.position), 1.0);
     uint c = inputs.x * 4u;
 
     ShadowVaryings output;
-    output.position = float4(dot(frame.shadow_view_projection[c], world), dot(frame.shadow_view_projection[c + 1u], world),
-        dot(frame.shadow_view_projection[c + 2u], world), dot(frame.shadow_view_projection[c + 3u], world));
+    output.position = float4(dot(frame_shadow_row(c), world), dot(frame_shadow_row(c + 1u), world),
+        dot(frame_shadow_row(c + 2u), world), dot(frame_shadow_row(c + 3u), world));
     output.uv = vertex.uv * instance.uv_transform.xy + instance.uv_transform.zw;
     return output;
 }
@@ -168,8 +166,8 @@ float sun_visibility(Frame frame, float3 world, float view_distance)
 
     uint c = uint(cascade) * 4u;
     float4 p = float4(world, 1.0);
-    float4 clip = float4(dot(frame.shadow_view_projection[c], p), dot(frame.shadow_view_projection[c + 1u], p),
-        dot(frame.shadow_view_projection[c + 2u], p), dot(frame.shadow_view_projection[c + 3u], p));
+    float4 clip = float4(dot(frame_shadow_row(c), p), dot(frame_shadow_row(c + 1u), p),
+        dot(frame_shadow_row(c + 2u), p), dot(frame_shadow_row(c + 3u), p));
     float3 ndc = clip.xyz / clip.w;
     float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 
@@ -476,7 +474,7 @@ float4 r3ResolveDepthPs(ScreenVaryings input) : SV_Target
 
     for (int s = 0; s < samples; s++)
     {
-        depth = min(depth, g_textures_ms[inputs.x].Load(pixel, s).r);
+        depth = min(depth, texture_ms_load(inputs.x, pixel, s).r);
     }
 
     return float4(depth, 0.0, 0.0, 1.0);
@@ -494,7 +492,7 @@ float4 r3ResolveColorPs(ScreenVaryings input) : SV_Target
 
     for (int s = 0; s < samples; s++)
     {
-        float3 c = g_textures_ms[inputs.x].Load(pixel, s).rgb;
+        float3 c = texture_ms_load(inputs.x, pixel, s).rgb;
         float weight = 1.0 / (1.0 + max(c.r, max(c.g, c.b)));
         sum += c * weight;
         weight_sum += weight;

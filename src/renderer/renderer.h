@@ -1,6 +1,6 @@
 // The engine's rendering API (RHI), the same on every backend : frames, textures, render targets,
 // the 2D primitive draw_vertices() and static meshes. The calls are forwarded by renderer.c to the
-// backend chosen at runtime (Vulkan or DirectX 12, see renderer_backend.h). 3D rendering is built on
+// backend chosen at runtime (Vulkan, DirectX 12 or Metal, see renderer_backend.h). 3D rendering is built on
 // the bindless layer of gpu.h, by renderer/render3d (Forward+ and Deferred+).
 
 #ifndef _RENDERER_H_
@@ -93,7 +93,7 @@ void set_scissor(int x, int y, int width, int height);
 // passes), a frame or two late, since the GPU runs behind the CPU.
 typedef struct
 {
-    const char* backend;        // "Vulkan", "DirectX 12"
+    const char* backend;        // "Vulkan", "DirectX 12", "Metal"
     char gpu_name[128];
     float gpu_frame_ms;         // GPU time of the frame's command list ; < 0 if it can't be measured
     unsigned long long vram_used;   // bytes of video memory this process uses ; 0 if unknown

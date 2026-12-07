@@ -10,7 +10,14 @@
 
 #include "render3d_common.slang"
 
+#ifdef PIRENEUS_METAL
+// An argument buffer of its own, bound at buffer index 4 (see render3d_common.slang).
+struct MetalTlasTable { RaytracingAccelerationStructure table[2]; };
+ParameterBlock<MetalTlasTable> g_metal_tlas;
+#define g_tlas g_metal_tlas.table
+#else
 [[vk::binding(6, 0)]] RaytracingAccelerationStructure g_tlas[2] : register(t0, space3);
+#endif
 
 // The same rotation for a frame's two passes, a different one every frame : params.x counts frames.
 float3x3 frame_rotation(uint frame)

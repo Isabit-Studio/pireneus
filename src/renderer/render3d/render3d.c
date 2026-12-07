@@ -19,6 +19,8 @@
 R3State r3;
 
 SDL_COMPILE_TIME_ASSERT(instance_size, sizeof(R3Instance) == 240);
+// FRAME_SHADOW_MATRICES_OFFSET in render3d_common.slang.
+SDL_COMPILE_TIME_ASSERT(frame_shadow_matrices, offsetof(R3Frame, shadow_view_projection) == 528);
 
 static int created;
 static Render3DPipeline pipeline = RENDER3D_DEFERRED_PLUS;

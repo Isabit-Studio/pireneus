@@ -2,8 +2,8 @@
 
 ## Requirements
 
-The engine builds on **Windows** (below) and **Linux**, natively or for SteamOS / the Steam Deck:
-see [Linux and SteamOS](Linux). macOS isn't supported yet.
+The engine builds on **Windows** (below), on **Linux**, natively or for SteamOS / the Steam Deck (see
+[Linux and SteamOS](Linux)), and on **macOS** with Metal (see [macOS](macOS)).
 
 On Windows:
 
@@ -54,7 +54,7 @@ The configuration works differently depending on the generator:
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `PIRENEUS_RENDERER` | `dx12` | Backend selected by default at startup (`vulkan` or `dx12`). Both are always compiled on Windows. |
+| `PIRENEUS_RENDERER` | `dx12` | Backend selected by default at startup (`vulkan` or `dx12`). Both are always compiled on Windows. On macOS, Metal unless this is `vulkan`. |
 | `PIRENEUS_UWP` | `OFF` | UWP build, see [UWP](UWP). |
 
 In Debug, the `DEBUG` macro is defined for the whole engine, which turns `DEBUG_LOG()` on
@@ -75,7 +75,7 @@ build/examples/pireneus-examples.exe
 | --- | --- |
 | `--project <folder>` | Opens this project in the editor |
 | `--example <id>` or `PIRENEUS_EXAMPLE=<id>` | Starts an example directly |
-| `PIRENEUS_RENDERER=vulkan` or `dx12` | Picks the backend without the dialog (handy for scripts) |
+| `PIRENEUS_RENDERER=vulkan`, `dx12` or `metal` | Picks the backend without the dialog (handy for scripts) |
 
 Files the executable writes:
 

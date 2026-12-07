@@ -7,10 +7,10 @@
 | Windows (Win32) | Supported: SDL3, Vulkan and DirectX 12 |
 | Windows (UWP) | Supported: custom CoreWindow backend, DirectX 12 (see [UWP](UWP)) |
 | Linux, SteamOS | Supported: SDL3, Vulkan, native or in the Steam Linux Runtime 4.0 (see [Linux and SteamOS](Linux)) |
-| macOS | Planned by the architecture (SDL3, Vulkan through MoltenVK). Doesn't build yet: Slang isn't downloaded for macOS |
+| macOS | Supported: SDL3, Metal (Vulkan through MoltenVK too, untested), Apple silicon and Intel (see [macOS](macOS)) |
 | Android, iOS, consoles | Future |
 
-Graphics APIs planned in the long run: Metal, DirectX 11, OpenGL, and the consoles' APIs.
+Graphics APIs planned in the long run: DirectX 11, OpenGL, and the consoles' APIs.
 
 ## SDL3
 
