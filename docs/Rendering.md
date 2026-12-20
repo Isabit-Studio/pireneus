@@ -120,12 +120,21 @@ The 3D renderer (`render3d`, see [3D rendering](3D-Rendering)) doesn't use `draw
   while it's filled (lists, counters) in ordinary memory, then copy it over.
 - **Ray tracing**: `gpu_raytracing_supported` and `gpu_build_ray_scene`, on DXR 1.1,
   `VK_KHR_ray_query` or Metal ray tracing from render pipelines. Shaders trace with inline ray queries: realtime GI uses them.
+- **GPU-driven rendering**, where `gpu_driven_supported()` (Vulkan and Direct3D 12):
+  - `gpu_create_compute_pipeline` and `gpu_dispatch`, outside passes;
+  - `gpu_create_storage_buffer`: buffers shaders write (`g_rw_buffers[gpu_storage_index()]`) and read
+    (`g_buffers`). `gpu_buffer_barrier` declares each change of use;
+  - `gpu_draw_indexed_indirect`: many draws of one mesh in one call, their arguments (`GpuIndirectDraw`)
+    read from a storage buffer. Each draw's `first_instance` tells its shaders which object it is;
+  - `gpu_request_readback` and `gpu_readback`: a few bytes back on the CPU, late but without waiting.
 
 `gpu_supported()` returns 0 without the requirements:
 
 - on Vulkan: Vulkan 1.3, with dynamic rendering and descriptor indexing;
 - on DX12: resource binding tier 2;
 - on Metal: Metal 3, argument buffers tier 2.
+
+Metal doesn't have the GPU-driven part yet: its backend leaves those functions out.
 
 ## Statistics
 
@@ -136,7 +145,7 @@ The 3D renderer (`render3d`, see [3D rendering](3D-Rendering)) doesn't use `draw
 | `backend`, `gpu_name` | The backend in use and the GPU's name |
 | `gpu_frame_ms` | GPU time of the last measured frame's command list, from timestamp queries; < 0 if unavailable |
 | `vram_used`, `vram_budget` | Video memory used by the process and its budget, in bytes; 0 if unknown |
-| `draw_calls`, `mesh_draws`, `vertices_2d` | Counts for the last frame (`mesh_draws` : `gpu_draw_indexed()` calls) |
+| `draw_calls`, `mesh_draws`, `indirect_draws`, `vertices_2d` | Counts for the last frame (`mesh_draws` : `gpu_draw_indexed()` calls ; `indirect_draws` : `gpu_draw_indexed_indirect()` calls, each counted once) |
 
 - **Draw counts** cover everything between two `end_frame()` calls, including the synchronous passes
   (render targets).

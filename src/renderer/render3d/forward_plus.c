@@ -135,12 +135,19 @@ void forward_plus_destroy_targets(void)
     destroy_pipelines(&multisampled);
 }
 
-// Opaque surfaces first, then alpha-masked ones : each pipeline is bound once.
-static void draw_visible(R3PassConstants* constants, GpuPipeline* opaque, GpuPipeline* masked)
+// Opaque surfaces first, then alpha-masked ones : each pipeline is bound once. `view` : which part of the
+// camera's, for the GPU-driven path.
+static void draw_visible(R3PassConstants* constants, R3View view, GpuPipeline* opaque, GpuPipeline* masked)
 {
     for (int pass = 0; pass < 2; pass++)
     {
         gpu_bind_pipeline(pass == 0 ? opaque : masked);
+
+        if (r3.gpu_driven)
+        {
+            r3_culling_draw(constants, view, pass);
+            continue;
+        }
 
         for (int i = 0; i < r3.draw_count; i++)
         {
@@ -166,8 +173,18 @@ void forward_plus_geometry(R3PassConstants* constants)
     pass.depth_clear = 1.0f;
 
     gpu_begin_pass(&pass);
-    draw_visible(constants, pipelines->depth, pipelines->depth_masked);
+    draw_visible(constants, R3_VIEW_CAMERA, pipelines->depth, pipelines->depth_masked);
     gpu_end_pass();
+
+    // Then what that depth doesn't hide, of what wasn't visible last frame.
+    if (r3_culling_occlusion(constants, pass.depth, r3.msaa_samples))
+    {
+        pass.depth_load = GPU_LOAD_KEEP;
+
+        gpu_begin_pass(&pass);
+        draw_visible(constants, R3_VIEW_CAMERA_LATE, pipelines->depth, pipelines->depth_masked);
+        gpu_end_pass();
+    }
 
     if (msaa)
     {
@@ -193,7 +210,12 @@ void forward_plus_lighting(R3PassConstants* constants)
     pass.depth_load = GPU_LOAD_KEEP;
 
     gpu_begin_pass(&pass);
-    draw_visible(constants, pipelines->forward, pipelines->forward);
+    draw_visible(constants, R3_VIEW_CAMERA, pipelines->forward, pipelines->forward);
+
+    if (r3_culling_two_phases())
+    {
+        draw_visible(constants, R3_VIEW_CAMERA_LATE, pipelines->forward, pipelines->forward);
+    }
 
     gpu_bind_pipeline(pipelines->sky);
     gpu_push_constants(constants, sizeof(*constants));

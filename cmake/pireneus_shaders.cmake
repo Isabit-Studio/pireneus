@@ -40,6 +40,11 @@ set(PIRENEUS_SHADER_ENTRY_POINTS
     "render3d.slang,r3VolumetricsPs,fragment,r3_volumetrics_ps.spv,ps_6_0,r3_volumetrics_ps.cso"
     "render3d.slang,r3VolumetricsCompositePs,fragment,r3_volumetrics_composite_ps.spv,ps_6_0,r3_volumetrics_composite_ps.cso"
     "render3d.slang,r3SharpenPs,fragment,r3_sharpen_ps.spv,ps_6_0,r3_sharpen_ps.cso"
+    "gpu_culling.slang,r3CullCs,compute,r3_cull_cs.spv,cs_6_0,r3_cull_cs.cso"
+    "gpu_culling.slang,r3CullResetCs,compute,r3_cull_reset_cs.spv,cs_6_0,r3_cull_reset_cs.cso"
+    "gpu_culling.slang,r3PyramidDepthCs,compute,r3_pyramid_depth_cs.spv,cs_6_0,r3_pyramid_depth_cs.cso"
+    "gpu_culling.slang,r3PyramidDepthMsCs,compute,r3_pyramid_depth_ms_cs.spv,cs_6_0,r3_pyramid_depth_ms_cs.cso"
+    "gpu_culling.slang,r3PyramidReduceCs,compute,r3_pyramid_reduce_cs.spv,cs_6_0,r3_pyramid_reduce_cs.cso"
     "realtime_gi.slang,r3GiTracePs,fragment,r3_gi_trace_ps.spv,ps_6_5,r3_gi_trace_ps.cso"
     "realtime_gi.slang,r3GiUpdatePs,fragment,r3_gi_update_ps.spv,ps_6_5,r3_gi_update_ps.cso"
     "forward_plus.slang,fpForwardVs,vertex,fp_forward_vs.spv,vs_6_0,fp_forward_vs.cso"
@@ -108,8 +113,8 @@ function(pireneus_compile_shaders)
 
         list(APPEND outputs ${spv_output})
 
-        # Metal Shading Language source : Metal, macOS only.
-        if(APPLE)
+        # Metal Shading Language source : Metal, macOS only. Its backend has no compute yet (gpu_driven_supported()).
+        if(APPLE AND NOT stage STREQUAL "compute")
             string(REGEX REPLACE "\\.spv$" ".metal" metal_name ${spv_name})
             set(metal_output ${shader_binary_dir}/${metal_name})
 
@@ -136,7 +141,7 @@ function(pireneus_compile_shaders)
         add_custom_command(
             OUTPUT ${generated_hlsl}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${generated_dir}
-            COMMAND ${slangc_executable} ${shader_source} -entry ${entry_point} -stage ${stage} -target hlsl -o ${generated_hlsl}
+            COMMAND ${slangc_executable} ${shader_source} -D PIRENEUS_HLSL -entry ${entry_point} -stage ${stage} -target hlsl -o ${generated_hlsl}
             DEPENDS ${shader_sources}
             VERBATIM
         )

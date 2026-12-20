@@ -20,13 +20,14 @@ struct ForwardVaryings
     centroid float4 color : TEXCOORD3;
     centroid float2 uv : TEXCOORD4;
     centroid float2 lightmap_uv : TEXCOORD5;
+    nointerpolation uint draw : TEXCOORD6;
 };
 
 [shader("vertex")]
-ForwardVaryings fpForwardVs(uint vertex_id : SV_VertexID)
+ForwardVaryings fpForwardVs(uint vertex_id : SV_VertexID, uint instance_id : SV_DrawInstance)
 {
     Frame frame = load_frame();
-    Instance instance = load_instance(ids.w);
+    Instance instance = load_instance(draw_index(instance_id));
     VertexData vertex = load_vertex(instance.geometry.x, vertex_id);
 
     ForwardVaryings output;
@@ -37,6 +38,7 @@ ForwardVaryings fpForwardVs(uint vertex_id : SV_VertexID)
     output.color = vertex.color;
     output.uv = vertex.uv * instance.uv_transform.xy + instance.uv_transform.zw;
     output.lightmap_uv = instance.lightmap.z != 0u ? load_lightmap_uv(instance, vertex_id) : float2(0.0, 0.0);
+    output.draw = draw_index(instance_id);
     return output;
 }
 
@@ -55,7 +57,7 @@ bool masked_out(Instance instance, float2 uv)
 [shader("fragment")]
 void fpDepthMaskedPs(ForwardVaryings input)
 {
-    if (masked_out(load_instance(ids.w), input.uv))
+    if (masked_out(load_instance(input.draw), input.uv))
     {
         discard;
     }
@@ -65,7 +67,7 @@ void fpDepthMaskedPs(ForwardVaryings input)
 float4 fpForwardPs(ForwardVaryings input) : SV_Target
 {
     Frame frame = load_frame();
-    Instance instance = load_instance(ids.w);
+    Instance instance = load_instance(input.draw);
 
     // Alpha-masked surfaces cut the same holes as in the prepass, or they'd draw over what's behind them.
     if (masked_out(instance, input.uv))

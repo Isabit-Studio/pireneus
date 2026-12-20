@@ -219,6 +219,60 @@ int gpu_raytracing_supported(void);
 // InstanceID i. Returns which entry of g_tlas[] holds it.
 uint32_t gpu_build_ray_scene(const GpuRayInstance* instances, int count);
 
+// --- GPU-driven rendering ------------------------------------------------------------------------
+//
+// Compute shaders, buffers they write, and draws whose arguments come from such a buffer : what lets the
+// GPU itself decide what to draw (render3d_culling.c). Only where gpu_driven_supported() says so.
+
+int gpu_driven_supported(void);
+
+#define GPU_MAX_STORAGE_BUFFERS 16 // alive at once (Direct3D 12's binding tier 2 allows 64 writable views)
+
+// A zero-filled buffer in device memory, written by compute shaders : g_rw_buffers[gpu_storage_index()]
+// (gpu_culling.slang), and read by any shader as g_buffers[gpu_buffer_index()]. Every use of it must be
+// announced with gpu_buffer_barrier(). gpu_destroy_buffer() releases it.
+GpuBuffer* gpu_create_storage_buffer(size_t size); // NULL on failure
+uint32_t gpu_storage_index(GpuBuffer* buffer);
+
+typedef enum
+{
+    GPU_BUFFER_COMPUTE_WRITE, // g_rw_buffers, read or written. Again after itself : waits for the first writes
+    GPU_BUFFER_SHADER_READ,   // g_buffers
+    GPU_BUFFER_INDIRECT       // gpu_draw_indexed_indirect()
+} GpuBufferUse;
+
+// What the buffer is used for from now on, waiting for its previous use to be done. Outside passes.
+void gpu_buffer_barrier(GpuBuffer* buffer, GpuBufferUse use);
+
+GpuPipeline* gpu_create_compute_pipeline(const char* compute_shader); // NULL on failure
+
+// Runs a compute pipeline over that many thread groups, with its push constants. Outside passes, between
+// begin_frame() and the first draw into the window.
+void gpu_dispatch(GpuPipeline* pipeline, const void* constants, int size, int groups_x, int groups_y);
+
+// One draw of gpu_draw_indexed_indirect(), as compute shaders write it : what Vulkan and Direct3D 12 both
+// expect. `first_instance` is how a draw tells its shaders which object it is : SV_DrawInstance, then
+// draw_index() (render3d_common.slang), which adds the push constants' ids.w. Below GPU_MAX_INSTANCE_INDEX.
+#define GPU_MAX_INSTANCE_INDEX 65536
+typedef struct
+{
+    uint32_t index_count;
+    uint32_t instance_count; // 0 : nothing drawn
+    uint32_t first_index;
+    int32_t vertex_offset;
+    uint32_t first_instance;
+} GpuIndirectDraw;
+
+// `count` draws of ranges of one mesh, their arguments (GpuIndirectDraw) read from `commands` at byte `offset`.
+void gpu_draw_indexed_indirect(Mesh* mesh, GpuBuffer* commands, size_t offset, int count);
+
+// Copies the start of a storage buffer back to the CPU, without waiting : once per frame at most, outside
+// passes ; the buffer then needs a gpu_buffer_barrier() again. gpu_readback() is the last copy that
+// arrived, a frame or two late ; NULL before the first one.
+#define GPU_MAX_READBACK 256 // bytes
+void gpu_request_readback(GpuBuffer* buffer, size_t size);
+const void* gpu_readback(void);
+
 #ifdef __cplusplus
 }
 #endif

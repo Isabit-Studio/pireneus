@@ -1312,6 +1312,23 @@ void editor_draw_project_settings(void)
             quality_changed |= ImGui::SliderFloat("Sharpening", &q->sharpness, 0.0f, 1.0f, "%.2f");
             ImGui::SetItemTooltip("Contrast adaptive sharpening of the final image (0 = off)");
 
+            if (s->render_path != RENDER_PATH_2D)
+            {
+                ImGui::SeparatorText("Culling");
+                bool gpu_driven = q->gpu_driven != 0;
+                bool gpu_occlusion = q->gpu_occlusion_culling != 0;
+                bool gpu_driven_supported = render3d_gpu_driven_supported() != 0;
+
+                ImGui::BeginDisabled(!gpu_driven_supported);
+                if (ImGui::Checkbox("GPU-driven rendering", &gpu_driven)) { q->gpu_driven = gpu_driven; quality_changed = true; }
+                ImGui::SetItemTooltip(gpu_driven_supported ? "The GPU culls the objects and issues their draws" : "Not available with this GPU or backend");
+                ImGui::BeginDisabled(!gpu_driven);
+                if (ImGui::Checkbox("GPU occlusion culling", &gpu_occlusion)) { q->gpu_occlusion_culling = gpu_occlusion; quality_changed = true; }
+                ImGui::EndDisabled();
+                ImGui::SetItemTooltip("Skips what's hidden behind the rest of the scene, moving objects included : nothing to bake");
+                ImGui::EndDisabled();
+            }
+
             if (s->render_path == RENDER_PATH_FORWARD_PLUS)
             {
                 ImGui::SeparatorText("Forward+");

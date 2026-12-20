@@ -64,6 +64,8 @@ typedef struct
     int volumetrics_enabled; // light scattered by the fog (shafts, halos), in place of the analytic fog
     int volumetric_steps;
     int volumetric_local_lights; // the point and spot lights scatter too, not only the sun
+    int gpu_driven;          // the GPU culls the objects and issues their draws (where it can, else the CPU)
+    int gpu_occlusion_culling; // with gpu_driven : skips what's hidden behind the rest, with no baking
     int gi_enabled;          // realtime global illumination (ray tracing GPUs) : replaces the baked lighting
     int gi_rays;             // per probe and frame
     float gi_spacing;        // meters between probes (coarser for big scenes)
@@ -232,6 +234,20 @@ void render3d_add_light(const Render3DLight* light);
 
 void render3d_render(int width, int height);
 void render3d_present(void);
+
+// What culling did. With the GPU-driven path, the GPU's counts come a frame or two late.
+typedef struct
+{
+    int gpu_driven;          // whether the last frame was
+    int objects;             // added by render3d_add()
+    int drawn;               // from the camera
+    int occluded;            // in the camera's view, but hidden : skipped by the GPU occlusion culling
+    int triangles;           // of the drawn ones
+    int shadow_casters;      // drawn into the sun's cascades, one count per cascade
+} Render3DStats;
+
+void render3d_get_stats(Render3DStats* out_stats);
+int render3d_gpu_driven_supported(void);
 
 #ifdef __cplusplus
 }

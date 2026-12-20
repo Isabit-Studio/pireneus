@@ -101,6 +101,7 @@ typedef struct
     int draw_calls;             // every draw of the last frame : 2D batches and GPU layer draws
     int vertices_2d;            // vertices sent through draw_vertices() (sprites, UI)
     int mesh_draws;             // gpu_draw_indexed() calls : meshes, shadow casters included
+    int indirect_draws;         // gpu_draw_indexed_indirect() calls : each draws many meshes, chosen by the GPU
 } RendererStats;
 
 void renderer_get_stats(RendererStats* out_stats);

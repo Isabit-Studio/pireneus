@@ -381,6 +381,20 @@ static void draw_details(void)
 
         stat_row("Draw calls", "%d", renderer_stats.draw_calls);
         stat_row("Mesh draws", "%d", renderer_stats.mesh_draws);
+        stat_row("Indirect draws", "%d", renderer_stats.indirect_draws);
+
+        if (editor_project.settings.render_path != RENDER_PATH_2D)
+        {
+            Render3DStats stats_3d;
+            render3d_get_stats(&stats_3d);
+
+            stat_row("Culling", "%s", stats_3d.gpu_driven ? "GPU" : "CPU");
+            stat_row("Objects drawn", "%d / %d", stats_3d.drawn, stats_3d.objects);
+            stat_row("Objects occluded", "%d", stats_3d.occluded);
+            stat_row("Triangles", "%d", stats_3d.triangles);
+            stat_row("Sun shadow casters", "%d", stats_3d.shadow_casters);
+        }
+
         stat_row("2D / UI vertices", "%d", renderer_stats.vertices_2d);
         stat_row("Scene objects", "%d", editor_scene.count);
         stat_row("Resolution", "%d x %d", width, height);

@@ -48,6 +48,13 @@ struct GpuBuffer
 {
     ID3D12Resource* resource;
     UINT srv_index;
+
+    // Storage buffers only : their slot in g_rw_buffers, and the state they're in. Buffers go back to
+    // COMMON when a command list is done : `state` only holds for the frame it was set in.
+    int is_storage;
+    UINT storage_index;
+    D3D12_RESOURCE_STATES state;
+    UINT64 state_frame;
 };
 
 struct GpuPipeline
@@ -169,6 +176,21 @@ static ID3D12Resource* gpu_frame_buffers[FRAME_COUNT];
 static void* gpu_frame_mapped[FRAME_COUNT];
 static UINT gpu_frame_srv[FRAME_COUNT];
 static UINT gpu_frame_offset;
+
+// 0, 1, 2... read once per instance : HLSL's SV_InstanceID leaves the draw's first instance out, an
+// instance-rate vertex attribute doesn't (SV_DrawInstance in render3d_common.slang).
+static ID3D12Resource* instance_indices;
+
+// GPU-driven rendering : compute, storage buffers, indirect draws (the end of gpu.h).
+static int driven_available;
+static UINT storage_uav_base;                   // GPU_MAX_STORAGE_BUFFERS consecutive descriptors
+static int storage_used[GPU_MAX_STORAGE_BUFFERS];
+static ID3D12CommandSignature* draw_signature;  // GpuIndirectDraw
+static UINT64 recorded_frames;
+static ID3D12Resource* readback_buffer;         // GPU_MAX_READBACK bytes per frame in flight
+static size_t readback_pending[FRAME_COUNT];
+static uint8_t readback_data[GPU_MAX_READBACK]; // the last copy that arrived
+static int readback_arrived;
 
 // Hardware ray tracing : one top-level structure per frame in flight, of a fixed capacity.
 #define MAX_RAY_INSTANCES 4096
@@ -580,7 +602,9 @@ static int create_gpu_root_signature(void)
     D3D12_DESCRIPTOR_RANGE tlas_range = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, FRAME_COUNT, 0, 3, 0 };
     D3D12_DESCRIPTOR_RANGE ms_texture_range = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 4, 0 };
 
-    D3D12_ROOT_PARAMETER parameters[5] = { 0 };
+    D3D12_DESCRIPTOR_RANGE storage_range = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, GPU_MAX_STORAGE_BUFFERS, 0, 5, 0 };
+
+    D3D12_ROOT_PARAMETER parameters[6] = { 0 };
 
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     parameters[0].Constants.Num32BitValues = GPU_MAX_PUSH_CONSTANTS / 4;
@@ -606,6 +630,12 @@ static int create_gpu_root_signature(void)
     parameters[4].DescriptorTable.NumDescriptorRanges = 1;
     parameters[4].DescriptorTable.pDescriptorRanges = &ms_texture_range;
     parameters[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    // The storage buffers compute shaders write (gpu_culling.slang).
+    parameters[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[5].DescriptorTable.NumDescriptorRanges = 1;
+    parameters[5].DescriptorTable.pDescriptorRanges = &storage_range;
+    parameters[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_STATIC_SAMPLER_DESC samplers[GPU_SAMPLER_COUNT];
 
@@ -636,10 +666,11 @@ static int create_gpu_root_signature(void)
     samplers[GPU_SAMPLER_PANORAMA].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
 
     D3D12_ROOT_SIGNATURE_DESC desc = {
-        .NumParameters = 5,
+        .NumParameters = 6,
         .pParameters = parameters,
         .NumStaticSamplers = GPU_SAMPLER_COUNT,
-        .pStaticSamplers = samplers
+        .pStaticSamplers = samplers,
+        .Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
     };
 
     ID3DBlob* signature_blob = NULL;
@@ -1177,6 +1208,23 @@ static int record_commands(void)
 
     active_command_list = command_list;
     gpu_frame_offset = 0;
+    recorded_frames++;
+
+    if (readback_pending[frame_index])
+    {
+        D3D12_RANGE range = { GPU_MAX_READBACK * frame_index, GPU_MAX_READBACK * frame_index + readback_pending[frame_index] };
+        D3D12_RANGE nothing_written = { 0, 0 };
+        void* mapped = NULL;
+
+        if (SUCCEEDED(ID3D12Resource_Map(readback_buffer, 0, &range, &mapped)))
+        {
+            SDL_memcpy(readback_data, (const uint8_t*)mapped + range.Begin, readback_pending[frame_index]);
+            ID3D12Resource_Unmap(readback_buffer, 0, &nothing_written);
+            readback_arrived = 1;
+        }
+
+        readback_pending[frame_index] = 0;
+    }
 
     if (timestamp_heap)
     {
@@ -1317,6 +1365,87 @@ static ID3D12Resource* create_uav_buffer(UINT64 size, D3D12_RESOURCE_STATES stat
     }
 
     return buffer;
+}
+
+// Writes a slot of g_rw_buffers. A NULL resource makes an empty view : binding tier 2 wants a valid
+// descriptor in every slot of the table, used or not.
+static void write_storage_uav(UINT slot, ID3D12Resource* resource, UINT64 size)
+{
+    D3D12_UNORDERED_ACCESS_VIEW_DESC uav_desc = {
+        .Format = DXGI_FORMAT_R32_TYPELESS,
+        .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+        .Buffer = { .NumElements = (UINT)(size / 4), .Flags = D3D12_BUFFER_UAV_FLAG_RAW }
+    };
+
+    ID3D12Device_CreateUnorderedAccessView(device, resource, NULL, &uav_desc, srv_cpu_handle(storage_uav_base + slot));
+}
+
+static ID3D12Resource* create_device_buffer(const void* data, UINT64 size);
+
+// Without it, the attribute reads 0 : enough for everything but indirect draws.
+static int create_instance_indices(void)
+{
+    uint32_t* indices = SDL_malloc(sizeof(uint32_t) * GPU_MAX_INSTANCE_INDEX);
+
+    if (!indices)
+    {
+        return 0;
+    }
+
+    for (uint32_t i = 0; i < GPU_MAX_INSTANCE_INDEX; i++)
+    {
+        indices[i] = i;
+    }
+
+    instance_indices = create_device_buffer(indices, sizeof(uint32_t) * GPU_MAX_INSTANCE_INDEX);
+    SDL_free(indices);
+
+    return instance_indices != NULL;
+}
+
+static void create_driven_resources(void)
+{
+    // A contiguous block of the heap, reserved for good.
+    storage_uav_base = next_srv_index;
+    next_srv_index += GPU_MAX_STORAGE_BUFFERS;
+
+    for (UINT i = 0; i < GPU_MAX_STORAGE_BUFFERS; i++)
+    {
+        write_storage_uav(i, NULL, 4);
+    }
+
+    // GpuIndirectDraw : a draw and nothing else. Drivers hand such a signature to the GPU's own multi-draw ;
+    // a root constant written before each draw costs several times more, even for the draws of no instance.
+    D3D12_INDIRECT_ARGUMENT_DESC argument = { .Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED };
+
+    D3D12_COMMAND_SIGNATURE_DESC signature_desc = {
+        .ByteStride = sizeof(GpuIndirectDraw),
+        .NumArgumentDescs = 1,
+        .pArgumentDescs = &argument
+    };
+
+    D3D12_HEAP_PROPERTIES readback_heap = { .Type = D3D12_HEAP_TYPE_READBACK };
+
+    D3D12_RESOURCE_DESC readback_desc = {
+        .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+        .Width = GPU_MAX_READBACK * FRAME_COUNT,
+        .Height = 1,
+        .DepthOrArraySize = 1,
+        .MipLevels = 1,
+        .SampleDesc.Count = 1,
+        .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR
+    };
+
+    driven_available =
+        create_instance_indices() &&
+        SUCCEEDED(ID3D12Device_CreateCommandSignature(device, &signature_desc, NULL, &IID_ID3D12CommandSignature, (void**)&draw_signature)) &&
+        SUCCEEDED(ID3D12Device_CreateCommittedResource(device, &readback_heap, D3D12_HEAP_FLAG_NONE, &readback_desc,
+            D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&readback_buffer));
+
+    if (!driven_available)
+    {
+        printf("Could not create the Direct3D 12 indirect drawing objects : GPU-driven rendering is unavailable.\n");
+    }
 }
 
 static void create_ray_tracing_resources(void)
@@ -1480,6 +1609,7 @@ int dx12_create_renderer(Window* target_window)
         return 0;
     }
 
+    create_driven_resources();
     create_ray_tracing_resources();
     create_timestamp_queries();
 
@@ -1926,6 +2056,24 @@ void dx12_destroy_renderer(void)
     if (pipeline_state)
     {
         ID3D12PipelineState_Release(pipeline_state);
+    }
+
+    if (instance_indices)
+    {
+        ID3D12Resource_Release(instance_indices);
+        instance_indices = NULL;
+    }
+
+    if (draw_signature)
+    {
+        ID3D12CommandSignature_Release(draw_signature);
+        draw_signature = NULL;
+    }
+
+    if (readback_buffer)
+    {
+        ID3D12Resource_Release(readback_buffer);
+        readback_buffer = NULL;
     }
 
     if (gpu_root_signature)
@@ -2517,6 +2665,12 @@ GpuBuffer* dx12_gpu_create_buffer(const void* data, size_t size)
 
 void dx12_gpu_destroy_buffer(GpuBuffer* buffer)
 {
+    if (buffer->is_storage)
+    {
+        storage_used[buffer->storage_index] = 0;
+        write_storage_uav(buffer->storage_index, NULL, 4);
+    }
+
     release_srv_index(buffer->srv_index);
     ID3D12Resource_Release(buffer->resource);
     SDL_free(buffer);
@@ -2603,8 +2757,13 @@ GpuPipeline* dx12_gpu_create_pipeline(const GpuPipelineDesc* desc)
         return NULL;
     }
 
+    // Shaders that don't read it ignore it.
+    D3D12_INPUT_ELEMENT_DESC instance_index = { "DRAW_INSTANCE", 0, DXGI_FORMAT_R32_UINT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 };
+
     D3D12_GRAPHICS_PIPELINE_STATE_DESC state = { 0 };
     state.pRootSignature = gpu_root_signature;
+    state.InputLayout.pInputElementDescs = &instance_index;
+    state.InputLayout.NumElements = 1;
     state.VS.pShaderBytecode = vs_code;
     state.VS.BytecodeLength = vs_size;
     state.PS.pShaderBytecode = ps_code;
@@ -2735,6 +2894,18 @@ void dx12_gpu_begin_pass(const GpuPassDesc* pass)
     }
 
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(command_list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+    // The 2D quads bind their own over it before each draw.
+    D3D12_VERTEX_BUFFER_VIEW instance_view = { 0 };
+
+    if (instance_indices)
+    {
+        instance_view.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(instance_indices);
+        instance_view.SizeInBytes = sizeof(uint32_t) * GPU_MAX_INSTANCE_INDEX;
+        instance_view.StrideInBytes = sizeof(uint32_t);
+    }
+
+    ID3D12GraphicsCommandList_IASetVertexBuffers(command_list, 0, 1, &instance_view);
 }
 
 void dx12_gpu_end_pass(void)
@@ -2800,17 +2971,157 @@ void dx12_gpu_draw_indexed(Mesh* mesh, int first_index, int index_count)
     ID3D12GraphicsCommandList_DrawIndexedInstanced(command_list, (UINT)index_count, 1, (UINT)first_index, 0, 0);
 }
 
-int dx12_gpu_raytracing_supported(void)
-{
-    return rt_device != NULL;
-}
-
 static void uav_barrier(ID3D12GraphicsCommandList* list, ID3D12Resource* resource)
 {
     D3D12_RESOURCE_BARRIER barrier = { 0 };
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
     barrier.UAV.pResource = resource;
     ID3D12GraphicsCommandList_ResourceBarrier(list, 1, &barrier);
+}
+
+// --- GPU-driven rendering (the end of gpu.h) ---
+
+int dx12_gpu_driven_supported(void)
+{
+    return driven_available && dx12_gpu_supported();
+}
+
+GpuBuffer* dx12_gpu_create_storage_buffer(size_t size)
+{
+    UINT slot = 0;
+
+    while (slot < GPU_MAX_STORAGE_BUFFERS && storage_used[slot])
+    {
+        slot++;
+    }
+
+    // Committed resources are created zero-filled.
+    ID3D12Resource* resource = slot < GPU_MAX_STORAGE_BUFFERS ? create_uav_buffer(size, D3D12_RESOURCE_STATE_COMMON) : NULL;
+
+    if (!resource)
+    {
+        printf("Could not create a Direct3D 12 storage buffer : no slot left, or out of memory.\n");
+        return NULL;
+    }
+
+    GpuBuffer* buffer = SDL_calloc(1, sizeof(GpuBuffer));
+    buffer->resource = resource;
+    buffer->srv_index = create_raw_buffer_srv(resource, size);
+    buffer->is_storage = 1;
+    buffer->storage_index = slot;
+    buffer->state = D3D12_RESOURCE_STATE_COMMON;
+
+    storage_used[slot] = 1;
+    write_storage_uav(slot, resource, size);
+
+    return buffer;
+}
+
+uint32_t dx12_gpu_storage_index(GpuBuffer* buffer)
+{
+    return buffer->storage_index;
+}
+
+static void transition_storage(GpuBuffer* buffer, D3D12_RESOURCE_STATES state)
+{
+    D3D12_RESOURCE_STATES before = buffer->state_frame == recorded_frames ? buffer->state : D3D12_RESOURCE_STATE_COMMON;
+
+    buffer->state = state;
+    buffer->state_frame = recorded_frames;
+
+    if (before == state)
+    {
+        if (state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+        {
+            uav_barrier(command_list, buffer->resource);
+        }
+
+        return;
+    }
+
+    D3D12_RESOURCE_BARRIER barrier = { 0 };
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = buffer->resource;
+    barrier.Transition.StateBefore = before;
+    barrier.Transition.StateAfter = state;
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    ID3D12GraphicsCommandList_ResourceBarrier(command_list, 1, &barrier);
+}
+
+void dx12_gpu_buffer_barrier(GpuBuffer* buffer, GpuBufferUse use)
+{
+    transition_storage(buffer, use == GPU_BUFFER_COMPUTE_WRITE ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS :
+        use == GPU_BUFFER_INDIRECT ? D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT : SHADER_READ_STATE);
+}
+
+GpuPipeline* dx12_gpu_create_compute_pipeline(const char* compute_shader)
+{
+    size_t size = 0;
+    uint8_t* code = load_shader(compute_shader, &size);
+
+    if (!code)
+    {
+        printf("Could not load the '%s' shader.\n", compute_shader);
+        return NULL;
+    }
+
+    D3D12_COMPUTE_PIPELINE_STATE_DESC state = {
+        .pRootSignature = gpu_root_signature,
+        .CS = { code, size }
+    };
+
+    GpuPipeline* pipeline = SDL_calloc(1, sizeof(GpuPipeline));
+    HRESULT hr = ID3D12Device_CreateComputePipelineState(device, &state, &IID_ID3D12PipelineState, (void**)&pipeline->state);
+    SDL_free(code);
+
+    if (FAILED(hr))
+    {
+        print_debug_messages();
+        printf("Could not create the Direct3D 12 '%s' pipeline (0x%08lx).\n", compute_shader, (unsigned long)hr);
+        SDL_free(pipeline);
+        return NULL;
+    }
+
+    return pipeline;
+}
+
+void dx12_gpu_dispatch(GpuPipeline* pipeline, const void* constants, int size, int groups_x, int groups_y)
+{
+    // Compute has a root signature and root arguments of its own : the graphics ones are left as they are.
+    ID3D12GraphicsCommandList_SetPipelineState(command_list, pipeline->state);
+    ID3D12GraphicsCommandList_SetComputeRootSignature(command_list, gpu_root_signature);
+    ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(command_list, 0, (UINT)size / 4, constants, 0);
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(command_list, 1, srv_gpu_handle(0));
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(command_list, 2, srv_gpu_handle(0));
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(command_list, 4, srv_gpu_handle(0));
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(command_list, 5, srv_gpu_handle(storage_uav_base));
+    ID3D12GraphicsCommandList_Dispatch(command_list, (UINT)groups_x, (UINT)groups_y, 1);
+
+    // Back to the window's 2D pipeline, as gpu_end_pass() leaves it.
+    ID3D12GraphicsCommandList_SetPipelineState(command_list, pipeline_state);
+}
+
+void dx12_gpu_draw_indexed_indirect(Mesh* mesh, GpuBuffer* commands, size_t offset, int count)
+{
+    ID3D12GraphicsCommandList_IASetIndexBuffer(command_list, &mesh->index_view);
+    ID3D12GraphicsCommandList_ExecuteIndirect(command_list, draw_signature, (UINT)count, commands->resource, offset, NULL, 0);
+}
+
+void dx12_gpu_request_readback(GpuBuffer* buffer, size_t size)
+{
+    transition_storage(buffer, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    ID3D12GraphicsCommandList_CopyBufferRegion(command_list, readback_buffer, GPU_MAX_READBACK * (UINT64)frame_index, buffer->resource, 0, size);
+    readback_pending[frame_index] = size;
+}
+
+const void* dx12_gpu_readback(void)
+{
+    return readback_arrived ? readback_data : NULL;
+}
+
+int dx12_gpu_raytracing_supported(void)
+{
+    return rt_device != NULL;
 }
 
 // The structure for this range of the mesh's triangles, built the first time it's needed.
@@ -2992,7 +3303,16 @@ static const RendererBackend dx12_backend = {
     .gpu_draw_indexed = dx12_gpu_draw_indexed,
     .gpu_raytracing_supported = dx12_gpu_raytracing_supported,
     .gpu_format_supported = dx12_gpu_format_supported,
-    .gpu_build_ray_scene = dx12_gpu_build_ray_scene
+    .gpu_build_ray_scene = dx12_gpu_build_ray_scene,
+    .gpu_driven_supported = dx12_gpu_driven_supported,
+    .gpu_create_storage_buffer = dx12_gpu_create_storage_buffer,
+    .gpu_storage_index = dx12_gpu_storage_index,
+    .gpu_buffer_barrier = dx12_gpu_buffer_barrier,
+    .gpu_create_compute_pipeline = dx12_gpu_create_compute_pipeline,
+    .gpu_dispatch = dx12_gpu_dispatch,
+    .gpu_draw_indexed_indirect = dx12_gpu_draw_indexed_indirect,
+    .gpu_request_readback = dx12_gpu_request_readback,
+    .gpu_readback = dx12_gpu_readback
 };
 
 const RendererBackend* dx12_get_backend(void)

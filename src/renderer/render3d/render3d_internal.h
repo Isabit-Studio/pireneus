@@ -126,7 +126,8 @@ typedef struct
 
     R3Instance instances[R3_MAX_DRAWS];
     R3Draw draws[R3_MAX_DRAWS];
-    uint8_t in_view[R3_MAX_DRAWS]; // inside the camera's frustum this frame
+    uint8_t in_view[R3_MAX_DRAWS]; // inside the camera's frustum this frame (CPU culling only)
+    int gpu_driven;                // this frame : drawn by r3_culling_draw(), not object by object
     int draw_count;
 
     Render3DLight lights[R3_MAX_LIGHTS];
@@ -176,6 +177,35 @@ void r3_gi_destroy(void);
 int r3_gi_available(void);
 int r3_gi_prepare(R3Frame* frame);
 void r3_gi_update(R3PassConstants* constants);
+
+// GPU-driven rendering (render3d_culling.c). The views objects are culled for, each with its own draws :
+// the camera's in two parts with occlusion culling, what was visible last frame, then the rest.
+typedef enum
+{
+    R3_VIEW_CAMERA,
+    R3_VIEW_CAMERA_LATE,
+    R3_VIEW_CASCADE_0,
+    R3_VIEW_COUNT = R3_VIEW_CASCADE_0 + R3_MAX_CASCADES
+} R3View;
+
+int r3_culling_create(void);
+void r3_culling_destroy(void);
+int r3_culling_available(void);
+int r3_culling_create_targets(void);
+void r3_culling_destroy_targets(void);
+
+// Before any pass : uploads the frame's objects ; 0 if this frame is to be drawn from the CPU. Cascades'
+// planes : as r3_frustum_planes(), then the far one.
+int r3_culling_prepare(const Mat4* view_projection, const float cascade_planes[][6][4], int cascades);
+void r3_culling_begin(const R3PassConstants* constants); // culls every view, the camera's first phase
+
+// Between two passes over the same depth target, the second one drawing R3_VIEW_CAMERA_LATE : tells what that
+// depth leaves visible. 0 without occlusion culling : R3_VIEW_CAMERA was everything.
+int r3_culling_occlusion(const R3PassConstants* constants, Texture* depth, int samples);
+int r3_culling_two_phases(void); // whether R3_VIEW_CAMERA_LATE holds draws this frame
+void r3_culling_end(void);       // after the last of them
+void r3_culling_draw(R3PassConstants* constants, R3View view, int masked); // inside a pass, its pipeline bound
+void r3_culling_stats(Render3DStats* out_stats);
 
 // Each pipeline : its GPU objects, its own targets, then two stages of a frame. `geometry` writes
 // r3.scene_depth (the shared ambient occlusion runs on it next), `lighting` writes r3.hdr_target.

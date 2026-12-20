@@ -70,6 +70,21 @@ cbuffer Push
     float4 params2;
 };
 
+// Which object a vertex belongs to. Drawn from the CPU : ids.w. Drawn indirectly (GpuIndirectDraw in gpu.h) :
+// ids.w is 0 and the index comes as the first instance, which SV_VulkanInstanceID includes. HLSL's
+// SV_InstanceID leaves it out : Direct3D 12 feeds a vertex attribute that counts the instances instead.
+// Vertex shaders pass it on to the pixel shaders, which can't compute it.
+#ifdef PIRENEUS_HLSL
+#define SV_DrawInstance DRAW_INSTANCE
+#else
+#define SV_DrawInstance SV_VulkanInstanceID
+#endif
+
+uint draw_index(uint instance)
+{
+    return ids.w + instance;
+}
+
 // Mirrors Render3DFrame in render3d_internal.h, field for field.
 struct Frame
 {

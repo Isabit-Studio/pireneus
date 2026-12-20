@@ -61,6 +61,17 @@ typedef struct
     int (*gpu_format_supported)(GpuFormat format);
     uint32_t (*gpu_build_ray_scene)(const GpuRayInstance*, int);
 
+    // gpu.h, GPU-driven rendering : optional, all of these or none (NULL, as on Metal so far).
+    int (*gpu_driven_supported)(void);
+    GpuBuffer* (*gpu_create_storage_buffer)(size_t);
+    uint32_t (*gpu_storage_index)(GpuBuffer*);
+    void (*gpu_buffer_barrier)(GpuBuffer*, GpuBufferUse);
+    GpuPipeline* (*gpu_create_compute_pipeline)(const char*);
+    void (*gpu_dispatch)(GpuPipeline*, const void*, int, int, int);
+    void (*gpu_draw_indexed_indirect)(Mesh*, GpuBuffer*, size_t, int);
+    void (*gpu_request_readback)(GpuBuffer*, size_t);
+    const void* (*gpu_readback)(void);
+
     // Statistics : fills only what the backend knows (backend, gpu_name, gpu_frame_ms, vram_*).
     void (*get_stats)(RendererStats*);
 } RendererBackend;

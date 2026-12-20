@@ -91,6 +91,29 @@ void deferred_plus_destroy_targets(void)
     r3_destroy_target(&reflections_target);
 }
 
+// `view` : which part of the camera's, for the GPU-driven path.
+static void draw_visible(R3PassConstants* constants, R3View view)
+{
+    gpu_bind_pipeline(visibility_pipeline);
+
+    if (r3.gpu_driven)
+    {
+        r3_culling_draw(constants, view, 0);
+        r3_culling_draw(constants, view, 1);
+        return;
+    }
+
+    for (int i = 0; i < r3.draw_count; i++)
+    {
+        if (r3.in_view[i])
+        {
+            constants->ids[3] = (uint32_t)i;
+            gpu_push_constants(constants, sizeof(*constants));
+            gpu_draw_indexed(r3.draws[i].mesh, r3.draws[i].first_index, r3.draws[i].index_count);
+        }
+    }
+}
+
 void deferred_plus_geometry(R3PassConstants* constants)
 {
     GpuPassDesc pass;
@@ -104,19 +127,19 @@ void deferred_plus_geometry(R3PassConstants* constants)
     pass.depth_clear = 1.0f;
 
     gpu_begin_pass(&pass);
-    gpu_bind_pipeline(visibility_pipeline);
-
-    for (int i = 0; i < r3.draw_count; i++)
-    {
-        if (r3.in_view[i])
-        {
-            constants->ids[3] = (uint32_t)i;
-            gpu_push_constants(constants, sizeof(*constants));
-            gpu_draw_indexed(r3.draws[i].mesh, r3.draws[i].first_index, r3.draws[i].index_count);
-        }
-    }
-
+    draw_visible(constants, R3_VIEW_CAMERA);
     gpu_end_pass();
+
+    // Then what that depth doesn't hide, of what wasn't visible last frame.
+    if (r3_culling_occlusion(constants, r3.depth_target, 1))
+    {
+        pass.colors[0].load = GPU_LOAD_KEEP;
+        pass.depth_load = GPU_LOAD_KEEP;
+
+        gpu_begin_pass(&pass);
+        draw_visible(constants, R3_VIEW_CAMERA_LATE);
+        gpu_end_pass();
+    }
 }
 
 void deferred_plus_lighting(R3PassConstants* constants)

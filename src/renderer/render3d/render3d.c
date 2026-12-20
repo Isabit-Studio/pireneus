@@ -65,6 +65,7 @@ static float sun_direction[3];
 static float sun_color[3];
 static Render3DProbeVolume probe_volume;
 static int has_probe_volume;
+static Render3DStats stats; // the GPU-driven path's come from the GPU
 
 void render3d_default_quality(Render3DQuality* out_quality)
 {
@@ -88,6 +89,8 @@ void render3d_default_quality(Render3DQuality* out_quality)
     out_quality->volumetrics_enabled = 1;
     out_quality->volumetric_steps = 24;
     out_quality->volumetric_local_lights = 1;
+    out_quality->gpu_driven = 1;
+    out_quality->gpu_occlusion_culling = 1;
     out_quality->gi_enabled = 0;
     out_quality->gi_rays = 64;
     out_quality->gi_spacing = 1.5f;
@@ -282,7 +285,7 @@ int render3d_create(void)
         !bloom_up_pipeline || !tonemap_pipeline || !fxaa_pipeline || !taa_pipeline || !sharpen_pipeline || !volumetrics_pipeline ||
         !volumetrics_composite_pipeline || !brdf_lut ||
         !forward_plus_create() || !deferred_plus_create() ||
-        !r3_lights_create() || !r3_gi_create())
+        !r3_lights_create() || !r3_gi_create() || !r3_culling_create())
     {
         printf("Could not create the 3D renderer's GPU objects.\n");
         render3d_destroy();
@@ -322,6 +325,7 @@ static void destroy_targets(void)
 {
     forward_plus_destroy_targets();
     deferred_plus_destroy_targets();
+    r3_culling_destroy_targets();
 
     r3_destroy_target(&r3.depth_target);
     r3_destroy_target(&r3.hdr_target);
@@ -383,6 +387,7 @@ void render3d_destroy(void)
     deferred_plus_destroy();
     r3_lights_destroy();
     r3_gi_destroy();
+    r3_culling_destroy();
 
     destroy_pipeline(&shadow_pipeline);
     destroy_pipeline(&shadow_masked_pipeline);
@@ -460,6 +465,21 @@ Texture* render3d_hdr_image(void)
 int render3d_realtime_gi_supported(void)
 {
     return created && r3_gi_available();
+}
+
+int render3d_gpu_driven_supported(void)
+{
+    return created && r3_culling_available();
+}
+
+void render3d_get_stats(Render3DStats* out_stats)
+{
+    *out_stats = stats;
+
+    if (stats.gpu_driven)
+    {
+        r3_culling_stats(out_stats);
+    }
 }
 
 void render3d_add_light(const Render3DLight* light)
@@ -641,7 +661,7 @@ static int ensure_targets(int width, int height, int window_width, int window_he
     int pipeline_targets = pipeline == RENDER3D_FORWARD_PLUS ? forward_plus_create_targets() : deferred_plus_create_targets();
 
     if (!r3.depth_target || !r3.hdr_target || !ao_target || !ao_blur_target || !ldr_target || !sharpen_source || !volumetrics_target || !taa_targets[0] ||
-        !taa_targets[1] || !final_target || !pipeline_targets)
+        !taa_targets[1] || !final_target || !pipeline_targets || !r3_culling_create_targets())
     {
         destroy_targets();
         return 0;
@@ -794,6 +814,17 @@ static int draw_in_cascade(const R3Draw* draw, const Cascade* cascade)
     Vec3 across = vec3_sub(offset, vec3_scale(cascade->forward, along));
 
     return vec3_length(across) <= cascade->radius * 1.42f + draw->radius && along <= cascade->radius + draw->radius;
+}
+
+// The same for the GPU : the box of the cascade's map, open toward the sun (its near plane is beyond every
+// caster), and the far end of the sphere.
+static void cascade_planes(const Cascade* cascade, float planes[6][4])
+{
+    r3_frustum_planes(&cascade->view_projection, planes);
+    planes[5][0] = -cascade->forward.x;
+    planes[5][1] = -cascade->forward.y;
+    planes[5][2] = -cascade->forward.z;
+    planes[5][3] = vec3_dot(cascade->center, cascade->forward) + cascade->radius;
 }
 
 // Against a frustum, its planes extracted from the view-projection (Gribb & Hartmann).
@@ -1007,6 +1038,12 @@ static void render_shadows(R3PassConstants* constants, const Cascade* cascades)
         {
             gpu_bind_pipeline(masked ? shadow_masked_pipeline : shadow_pipeline);
 
+            if (r3.gpu_driven)
+            {
+                r3_culling_draw(constants, (R3View)(R3_VIEW_CASCADE_0 + c), masked);
+                continue;
+            }
+
             for (int i = 0; i < r3.draw_count; i++)
             {
                 if (r3_is_masked(i) == masked && draw_in_cascade(&r3.draws[i], &cascades[c]))
@@ -1014,6 +1051,7 @@ static void render_shadows(R3PassConstants* constants, const Cascade* cascades)
                     constants->ids[3] = (uint32_t)i;
                     gpu_push_constants(constants, sizeof(*constants));
                     gpu_draw_indexed(r3.draws[i].mesh, r3.draws[i].first_index, r3.draws[i].index_count);
+                    stats.shadow_casters++;
                 }
             }
         }
@@ -1285,9 +1323,24 @@ void render3d_render(int width, int height)
         }
     }
 
-    for (int i = 0; i < r3.draw_count; i++)
+    float planes[R3_MAX_CASCADES][6][4];
+
+    for (int c = 0; c < r3.quality.shadow_cascades; c++)
+    {
+        cascade_planes(&cascades[c], planes[c]);
+    }
+
+    r3.gpu_driven = r3_culling_prepare(&view_projection, planes, r3.quality.shadow_cascades);
+
+    SDL_zero(stats);
+    stats.gpu_driven = r3.gpu_driven;
+    stats.objects = r3.draw_count;
+
+    for (int i = 0; i < r3.draw_count && !r3.gpu_driven; i++)
     {
         r3.in_view[i] = (uint8_t)(!r3.draws[i].hidden && draw_in_view(&r3.draws[i], &view_projection));
+        stats.drawn += r3.in_view[i];
+        stats.triangles += r3.in_view[i] ? r3.draws[i].index_count / 3 : 0;
     }
 
     R3PassConstants constants;
@@ -1295,6 +1348,11 @@ void render3d_render(int width, int height)
     constants.ids[0] = frame_memory.buffer_index;
     constants.ids[1] = frame_memory.offset;
     constants.ids[2] = instance_memory.offset;
+
+    if (r3.gpu_driven)
+    {
+        r3_culling_begin(&constants);
+    }
 
     render_shadows(&constants, cascades);
     r3_lights_render_shadows(&constants);
@@ -1311,6 +1369,11 @@ void render3d_render(int width, int height)
     else
     {
         deferred_plus_geometry(&constants);
+    }
+
+    if (r3.gpu_driven)
+    {
+        r3_culling_end();
     }
 
     if (r3.quality.ao_enabled)

@@ -10,6 +10,7 @@ both backends:
 | `render3d.slang` | The passes both 3D pipelines share: shadows, sky, AO, MSAA resolves, volumetrics, TAA, bloom, tone mapping, FXAA, sharpening. |
 | `forward_plus.slang` | Forward+: the prepass and shading pass. |
 | `deferred_plus.slang` | Deferred+: the visibility buffer, its shading, screen-space reflections. |
+| `gpu_culling.slang` | GPU-driven rendering (compute): culling, indirect draw arguments, the depth pyramid. Not compiled for Metal. |
 | `realtime_gi.slang` | Realtime GI's probes, with ray queries (`ps_6_5`). |
 
 ## Compilation
@@ -19,7 +20,7 @@ both backends:
 
 - **SPIR-V (Vulkan)**: `slangc -target spirv`, directly.
 - **DXIL (DX12, Windows only)**:
-  1. `slangc -target hlsl` writes HLSL to `<build>/generated_shaders`;
+  1. `slangc -target hlsl -D PIRENEUS_HLSL` writes HLSL to `<build>/generated_shaders`;
   2. the Windows SDK's `dxc.exe` compiles that HLSL.
 
   Slang's own DXIL backend isn't used, because it needs `dxcompiler.dll`, which Slang's release
@@ -60,6 +61,10 @@ configuring warns that no shader gets compiled.
   passes went from 180 ms to 14 ms on an M1 without it). Read such rows straight from the buffer, as
   `frame_shadow_row()` does; constant indices are fine.
 
+- **Which object is drawn**: vertex shaders take `SV_DrawInstance` and call `draw_index()`, then pass the
+  index on to the pixel shader (`nointerpolation`). `ids.w` alone isn't enough: in an indirect draw, the
+  index is the first instance. HLSL's `SV_InstanceID` leaves it out, so on DX12 `SV_DrawInstance` is an
+  instance-rate vertex attribute.
 - **Constants** go in a `cbuffer` marked `[vk::push_constant]`: push constants on Vulkan, root
   constants (register `b0`) on DX12.
 - **Matrices** arrive as four **row** `float4`s, applied with explicit `dot()`s. Their memory layout

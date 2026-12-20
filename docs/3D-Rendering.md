@@ -6,7 +6,7 @@
 
 The engine has two 3D pipelines. They share almost everything: materials and lighting (one shading
 function, `shade_surface()` in `render3d_common.slang`), lights, shadows, the sky and clouds, fog and
-volumetrics, probes, lightmaps, occlusion culling, ambient occlusion and the whole post-processing chain.
+volumetrics, probes, lightmaps, GPU-driven culling, ambient occlusion and the whole post-processing chain.
 Only the way they draw the scene differs:
 
 | | Forward+ | Deferred+ |
@@ -41,7 +41,7 @@ render3d_present();                                   // draws the result into t
 
 - `render3d_default_quality`, `render3d_default_look`, `render3d_default_material` and
   `render3d_default_light` give starting values.
-- `Render3DDrawOptions` carries an object's lightmap and its occlusion culling state; `NULL` means none.
+- `Render3DDrawOptions` carries an object's lightmap and its baked occlusion culling state; `NULL` means none.
 - The shader structs (`Frame`, `Instance`, `Light`...) mirror those of `render3d_internal.h` exactly: they
   must change together.
 
@@ -67,13 +67,49 @@ render3d_present();                                   // draws the result into t
      the most important lights in view get tiles. A tile is only drawn again when its light, or a
      caster within its reach, has changed: a static scene costs no shadow rendering at all.
 2. **Realtime GI**, if it's on: see below.
-3. **The scene's geometry**: Forward+'s depth prepass, or Deferred+'s visibility buffer.
+3. **The scene's geometry**: Forward+'s depth prepass, or Deferred+'s visibility buffer, in two phases
+   with GPU occlusion culling.
 4. **Ambient occlusion** (GTAO), from the depth, blurred.
 5. **Lighting**: Forward+'s shading pass (with its MSAA resolve), or Deferred+'s full-screen pass (then
    its screen-space reflections).
 6. **Volumetric fog**, blended over the image.
 7. **Post-processing**: TAA, bloom, tone mapping (ACES, Khronos Neutral or Reinhard), S-curve, saturation,
    vignette, FXAA, then contrast adaptive sharpening. Auto exposure is `0.22 / average luminance × 2^EV`.
+
+## GPU-driven rendering and occlusion culling
+
+Code: `render3d_culling.c` and `gpu_culling.slang`. Both pipelines use it, through
+`Render3DQuality.gpu_driven` and `gpu_occlusion_culling` (on by default; `"gpu_driven"` and
+`"gpu_occlusion"` in a project's quality settings, **Culling** in the editor).
+
+- **The CPU uploads the list of objects and never goes through it again.** A compute shader culls them
+  for the camera and for each of the sun's cascades, and writes the arguments of their draws. The CPU
+  records one indirect draw per pass for each *bucket*: the objects sharing a mesh, opaque or alpha
+  tested. A scene made of one mesh takes as many calls with one object as with thousands.
+- **Culled objects keep their draw, with no instance.** The list isn't compacted: objects keep their
+  order from frame to frame, so surfaces at the same depth don't flicker.
+- **Occlusion culling has two phases** (after Haar and Aaltonen), to never miss an object that appears:
+  1. what was visible in the last frame is drawn;
+  2. a depth pyramid is built from that depth: each texel keeps the farthest depth it covers (of all
+     samples with MSAA);
+  3. every object's box is tested against the pyramid. Those visible that the first phase didn't draw
+     are drawn now, over the same depth.
+
+  The image is the same as without it, except where two surfaces have exactly the same depth: the one
+  drawn last wins, and phases change the order.
+- **Objects without bounds** (`bounds` is `NULL`) are never culled. Tight bounds cull better: give each
+  submesh its own.
+- **Point and spot light shadows are still culled on the CPU**: cached tiles need to know their casters.
+- **Where the GPU can't do it** (`render3d_gpu_driven_supported()` is 0, on Metal for now), the CPU
+  culls against the view and records each draw, without occlusion culling.
+
+`render3d_get_stats()` gives the objects submitted, drawn and occluded, and the triangles (the editor's
+[profiler](Editor#profiler) shows them). With GPU culling they arrive a frame or two late.
+
+It saves CPU time above all. On a Radeon RX 6900 XT, recording the Bistro (1028 objects) at 1920 x 1080
+takes 0.1 ms instead of 0.4 to 0.5 ms, with 26 draw calls instead of about 4000; GPU time barely moves.
+Occlusion culling pays when what it hides costs more than the pyramid and the second phase: many
+triangles, behind walls.
 
 ## Lights
 

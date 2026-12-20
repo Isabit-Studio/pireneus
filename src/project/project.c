@@ -271,6 +271,7 @@ int project_save(const Project* project)
     write_text(&w, "\"taa\": %d, \"sharpness\": %g, \"ssr\": %d, \"ssr_steps\": %d, ", q->taa_enabled, q->sharpness, q->ssr_enabled, q->ssr_steps);
     write_text(&w, "\"volumetrics\": %d, \"volumetric_steps\": %d, \"volumetric_lights\": %d, ",
         q->volumetrics_enabled, q->volumetric_steps, q->volumetric_local_lights);
+    write_text(&w, "\"gpu_driven\": %d, \"gpu_occlusion\": %d, ", q->gpu_driven, q->gpu_occlusion_culling);
     write_text(&w, "\"gi\": %d, \"gi_rays\": %d, \"gi_spacing\": %g, \"gi_lights\": %d },\n", q->gi_enabled, q->gi_rays, q->gi_spacing, q->gi_lights);
 
     const BakeSettings* b = &s->bake;
@@ -504,6 +505,8 @@ int project_open(const char* path, Project* out_project)
     q->volumetrics_enabled = read_int(quality, "volumetrics", q->volumetrics_enabled);
     q->volumetric_steps = SDL_clamp(read_int(quality, "volumetric_steps", q->volumetric_steps), 4, 128);
     q->volumetric_local_lights = read_int(quality, "volumetric_lights", q->volumetric_local_lights);
+    q->gpu_driven = read_int(quality, "gpu_driven", q->gpu_driven);
+    q->gpu_occlusion_culling = read_int(quality, "gpu_occlusion", q->gpu_occlusion_culling);
     q->gi_enabled = read_int(quality, "gi", q->gi_enabled);
     q->gi_rays = SDL_clamp(read_int(quality, "gi_rays", q->gi_rays), 16, 256);
     q->gi_spacing = SDL_clamp(read_float(quality, "gi_spacing", q->gi_spacing), 0.25f, 16.0f);

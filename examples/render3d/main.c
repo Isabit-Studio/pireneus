@@ -187,7 +187,6 @@ static void render(void)
     render3d_begin(&camera);
 
     Mat4 identity = mat4_identity();
-    float bounds[6] = { model.bounds_min[0], model.bounds_min[1], model.bounds_min[2], model.bounds_max[0], model.bounds_max[1], model.bounds_max[2] };
 
     for (int i = 0; i < model.submesh_count; i++)
     {
@@ -199,7 +198,7 @@ static void render(void)
         material.roughness = source->roughness;
         SDL_memcpy(material.emissive, source->emissive, sizeof(material.emissive));
 
-        render3d_add(scene_mesh, model.submeshes[i].first_index, model.submeshes[i].index_count, identity.m, bounds, &material, NULL);
+        render3d_add(scene_mesh, model.submeshes[i].first_index, model.submeshes[i].index_count, identity.m, model.submeshes[i].bounds, &material, NULL);
     }
 
     if (night)

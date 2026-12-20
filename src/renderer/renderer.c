@@ -26,6 +26,7 @@ typedef struct
     int draw_calls;
     int vertices_2d;
     int mesh_draws;
+    int indirect_draws;
 } DrawCounts;
 
 static DrawCounts counting;
@@ -175,6 +176,7 @@ void renderer_get_stats(RendererStats* out_stats)
     out_stats->draw_calls = counted.draw_calls;
     out_stats->vertices_2d = counted.vertices_2d;
     out_stats->mesh_draws = counted.mesh_draws;
+    out_stats->indirect_draws = counted.indirect_draws;
 }
 
 Texture* create_texture(const char* file_path, int* out_width, int* out_height)
@@ -385,6 +387,62 @@ void gpu_draw_indexed(Mesh* mesh, int first_index, int index_count)
         counting.mesh_draws++;
         backend->gpu_draw_indexed(mesh, first_index, index_count);
     }
+}
+
+int gpu_driven_supported(void)
+{
+    return backend->gpu_driven_supported && backend->gpu_driven_supported();
+}
+
+GpuBuffer* gpu_create_storage_buffer(size_t size)
+{
+    return size > 0 && gpu_driven_supported() ? backend->gpu_create_storage_buffer((size + 3) & ~(size_t)3) : NULL;
+}
+
+uint32_t gpu_storage_index(GpuBuffer* buffer)
+{
+    return backend->gpu_storage_index(buffer);
+}
+
+void gpu_buffer_barrier(GpuBuffer* buffer, GpuBufferUse use)
+{
+    backend->gpu_buffer_barrier(buffer, use);
+}
+
+GpuPipeline* gpu_create_compute_pipeline(const char* compute_shader)
+{
+    return gpu_driven_supported() ? backend->gpu_create_compute_pipeline(compute_shader) : NULL;
+}
+
+void gpu_dispatch(GpuPipeline* pipeline, const void* constants, int size, int groups_x, int groups_y)
+{
+    if (groups_x > 0 && groups_y > 0)
+    {
+        backend->gpu_dispatch(pipeline, constants, size, groups_x, groups_y);
+    }
+}
+
+void gpu_draw_indexed_indirect(Mesh* mesh, GpuBuffer* commands, size_t offset, int count)
+{
+    if (mesh && count > 0)
+    {
+        counting.draw_calls++;
+        counting.indirect_draws++;
+        backend->gpu_draw_indexed_indirect(mesh, commands, offset, count);
+    }
+}
+
+void gpu_request_readback(GpuBuffer* buffer, size_t size)
+{
+    if (size > 0 && size <= GPU_MAX_READBACK)
+    {
+        backend->gpu_request_readback(buffer, size);
+    }
+}
+
+const void* gpu_readback(void)
+{
+    return gpu_driven_supported() ? backend->gpu_readback() : NULL;
 }
 
 // Clamped once here for every backend : Vulkan requires a non-negative scissor offset, and an

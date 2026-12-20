@@ -75,7 +75,7 @@ The **Profiler** menu of the menu bar toggles two displays, independently:
   | CPU | Update time (logic, physics, UI), render time (recording GPU commands), the rest of the frame (UI drawing, events, waiting for vsync), the process' CPU usage, graph |
   | GPU | Device, backend, GPU time of the frame, graph |
   | Memory | Process RAM (in use and committed), system RAM, VRAM used and budget |
-  | Rendering | Draw calls, mesh draws, 2D / UI vertices, scene objects, resolution |
+  | Rendering | Draw calls, mesh draws, indirect draws, who culls (GPU or CPU), objects drawn and occluded, triangles, sun shadow casters, 2D / UI vertices, scene objects, resolution |
 
 Displayed values are averaged over half a second, so they can be read.
 

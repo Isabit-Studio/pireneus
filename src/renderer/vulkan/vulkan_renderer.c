@@ -33,6 +33,7 @@ static int memory_budget_enabled;
 #define MAX_TEXTURES 4096
 #define BINDLESS_CAPACITY 8192
 #define BINDLESS_MS_BINDING 7 // g_textures_ms
+#define BINDLESS_RW_BINDING 8 // g_rw_buffers (gpu_culling.slang)
 #define GPU_FRAME_BUFFER_SIZE (32 * 1024 * 1024)
 #define NO_BINDLESS_INDEX UINT32_MAX
 
@@ -75,6 +76,12 @@ typedef struct
 struct GpuBuffer
 {
     DeviceBuffer device;
+
+    // Storage buffers only : their slot in g_rw_buffers, and what used them last (gpu_buffer_barrier()).
+    int is_storage;
+    uint32_t storage_index;
+    VkPipelineStageFlags last_stage;
+    VkAccessFlags last_access;
 };
 
 struct GpuPipeline
@@ -187,6 +194,14 @@ static uint32_t free_bindless_count;
 static MappedBuffer gpu_frame_buffers[MAX_FRAMES_IN_FLIGHT];
 static uint32_t gpu_frame_buffer_indices[MAX_FRAMES_IN_FLIGHT];
 static uint32_t gpu_frame_offset;
+
+// GPU-driven rendering : compute, storage buffers, indirect draws (the end of gpu.h).
+static int driven_available;
+static int storage_used[GPU_MAX_STORAGE_BUFFERS]; // slots of g_rw_buffers
+static MappedBuffer readback_buffer;              // GPU_MAX_READBACK bytes per frame in flight
+static size_t readback_pending[MAX_FRAMES_IN_FLIGHT];
+static uint8_t readback_data[GPU_MAX_READBACK];   // the last copy that arrived
+static int readback_arrived;
 
 // Hardware ray tracing : one top-level structure per frame in flight, of a fixed capacity.
 #define MAX_RAY_INSTANCES 4096
@@ -465,13 +480,15 @@ static int create_logical_device(void)
     // The GPU layer's needs (gpu.h), enabled only if the device has all of them : without them, the
     // engine still runs, on its simple renderer only.
     VkPhysicalDeviceVulkan13Features features13 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
-    VkPhysicalDeviceVulkan12Features features12 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &features13 };
+    VkPhysicalDeviceVulkan11Features features11 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &features13 };
+    VkPhysicalDeviceVulkan12Features features12 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &features11 };
     VkPhysicalDeviceFeatures2 features2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &features12 };
 
     VkPhysicalDeviceProperties device_properties;
     vkGetPhysicalDeviceProperties(physical_device, &device_properties);
 
     gpu_available = 0;
+    driven_available = 0;
 
     if (instance_api_version >= VK_API_VERSION_1_3 && device_properties.apiVersion >= VK_API_VERSION_1_3)
     {
@@ -483,6 +500,8 @@ static int create_logical_device(void)
             features12.shaderSampledImageArrayNonUniformIndexing && features12.shaderStorageBufferArrayNonUniformIndexing &&
             features2.features.geometryShader && features2.features.samplerAnisotropy;
         bc_available = features2.features.textureCompressionBC;
+        driven_available = gpu_available && features2.features.multiDrawIndirect && features2.features.drawIndirectFirstInstance &&
+            features2.features.shaderStorageBufferArrayDynamicIndexing;
     }
 
     // Ray tracing, on top of that, if the device has it.
@@ -541,9 +560,16 @@ static int create_logical_device(void)
         .dynamicRendering = VK_TRUE
     };
 
+    // Slang's SV_VertexID is the vertex index minus the draw's base vertex : a draw parameter.
+    VkPhysicalDeviceVulkan11Features enable11 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
+        .pNext = &enable13,
+        .shaderDrawParameters = features11.shaderDrawParameters
+    };
+
     VkPhysicalDeviceVulkan12Features enable12 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-        .pNext = &enable13,
+        .pNext = &enable11,
         .runtimeDescriptorArray = VK_TRUE,
         .descriptorBindingPartiallyBound = VK_TRUE,
         .descriptorBindingSampledImageUpdateAfterBind = VK_TRUE,
@@ -558,7 +584,14 @@ static int create_logical_device(void)
     VkPhysicalDeviceFeatures2 enable2 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
         .pNext = &enable12,
-        .features = { .geometryShader = VK_TRUE, .samplerAnisotropy = VK_TRUE, .textureCompressionBC = bc_available ? VK_TRUE : VK_FALSE }
+        .features = {
+            .geometryShader = VK_TRUE,
+            .samplerAnisotropy = VK_TRUE,
+            .textureCompressionBC = bc_available ? VK_TRUE : VK_FALSE,
+            .multiDrawIndirect = driven_available ? VK_TRUE : VK_FALSE,
+            .drawIndirectFirstInstance = driven_available ? VK_TRUE : VK_FALSE,
+            .shaderStorageBufferArrayDynamicIndexing = driven_available ? VK_TRUE : VK_FALSE
+        }
     };
 
     // Video memory usage and budget for the profiler (VMA reads them through this extension).
@@ -1103,12 +1136,12 @@ static int create_bindless(void)
 
     // The table's two arrays, then one immutable sampler per binding (shaders declare them as separate
     // variables, see render3d_common.slang).
-    VkDescriptorSetLayoutBinding bindings[4 + GPU_SAMPLER_COUNT] = {
+    VkDescriptorSetLayoutBinding bindings[5 + GPU_SAMPLER_COUNT] = {
         { .binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .descriptorCount = BINDLESS_CAPACITY, .stageFlags = VK_SHADER_STAGE_ALL },
         { .binding = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = BINDLESS_CAPACITY, .stageFlags = VK_SHADER_STAGE_ALL }
     };
 
-    VkDescriptorBindingFlags binding_flags[4 + GPU_SAMPLER_COUNT] = {
+    VkDescriptorBindingFlags binding_flags[5 + GPU_SAMPLER_COUNT] = {
         VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT,
         VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT
     };
@@ -1153,6 +1186,17 @@ static int create_bindless(void)
     binding_flags[binding_count] = binding_flags[0];
     binding_count++;
 
+    VkDescriptorSetLayoutBinding rw_binding = {
+        .binding = BINDLESS_RW_BINDING,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .descriptorCount = GPU_MAX_STORAGE_BUFFERS,
+        .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT
+    };
+
+    bindings[binding_count] = rw_binding;
+    binding_flags[binding_count] = binding_flags[0];
+    binding_count++;
+
     VkDescriptorSetLayoutBindingFlagsCreateInfo flags_info = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
         .bindingCount = binding_count,
@@ -1175,7 +1219,7 @@ static int create_bindless(void)
 
     VkDescriptorPoolSize pool_sizes[4] = {
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, BINDLESS_CAPACITY * 2 },
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, BINDLESS_CAPACITY },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, BINDLESS_CAPACITY + GPU_MAX_STORAGE_BUFFERS },
         { VK_DESCRIPTOR_TYPE_SAMPLER, GPU_SAMPLER_COUNT },
         { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, MAX_FRAMES_IN_FLIGHT }
     };
@@ -1678,6 +1722,36 @@ static int create_mapped_buffer(VkDeviceSize size, VkBufferUsageFlags usage, Map
     }
 
     out_buffer->mapped = allocation_info.pMappedData;
+
+    return 1;
+}
+
+// What the GPU sends back (gpu_request_readback()) : read by the CPU, so cached memory, unlike the
+// write-combined kind create_mapped_buffer() makes.
+static int create_readback_buffer(void)
+{
+    VkBufferCreateInfo buffer_create_info = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = GPU_MAX_READBACK * MAX_FRAMES_IN_FLIGHT,
+        .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE
+    };
+
+    VmaAllocationCreateInfo allocation_create_info = {
+        .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+        .usage = VMA_MEMORY_USAGE_AUTO,
+        .requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    };
+
+    VmaAllocationInfo allocation_info;
+
+    if (vmaCreateBuffer(allocator, &buffer_create_info, &allocation_create_info,
+        &readback_buffer.buffer, &readback_buffer.allocation, &allocation_info) != VK_SUCCESS)
+    {
+        return 0;
+    }
+
+    readback_buffer.mapped = allocation_info.pMappedData;
 
     return 1;
 }
@@ -2218,6 +2292,12 @@ int vulkan_create_renderer(Window* target_window)
         }
     }
 
+    if (driven_available && !create_readback_buffer())
+    {
+        printf("Could not create the Vulkan readback buffer : GPU-driven rendering is unavailable.\n");
+        driven_available = 0;
+    }
+
     if (rt_available && !create_ray_tracing_resources())
     {
         printf("Could not create the ray tracing resources : ray tracing is unavailable.\n");
@@ -2565,6 +2645,13 @@ int vulkan_begin_frame(void)
         vkCmdWriteTimestamp(current_command_buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestamp_pool, first);
     }
 
+    if (readback_pending[current_frame])
+    {
+        SDL_memcpy(readback_data, (const uint8_t*)readback_buffer.mapped + GPU_MAX_READBACK * current_frame, readback_pending[current_frame]);
+        readback_pending[current_frame] = 0;
+        readback_arrived = 1;
+    }
+
     vertex_write_offset = 0;
     vertex_buffer_full_reported = 0;
     gpu_frame_offset = 0;
@@ -2772,6 +2859,13 @@ void vulkan_destroy_renderer(void)
         }
 
         vmaDestroyBuffer(allocator, tlas_scratch, tlas_scratch_allocation);
+    }
+
+    if (readback_buffer.buffer)
+    {
+        destroy_mapped_buffer(&readback_buffer);
+        SDL_zeroa(readback_pending);
+        readback_arrived = 0;
     }
 
     if (gpu_available)
@@ -3177,6 +3271,11 @@ GpuBuffer* vulkan_gpu_create_buffer(const void* data, size_t size)
 
 void vulkan_gpu_destroy_buffer(GpuBuffer* buffer)
 {
+    if (buffer->is_storage)
+    {
+        storage_used[buffer->storage_index] = 0;
+    }
+
     destroy_device_buffer(&buffer->device);
     SDL_free(buffer);
 }
@@ -3389,7 +3488,7 @@ void vulkan_gpu_begin_pass(const GpuPassDesc* pass)
         image_barrier(current_command_buffer, texture, 1,
             source->load == GPU_LOAD_KEEP ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT);
 
         VkRenderingAttachmentInfo attachment = {
@@ -3415,7 +3514,7 @@ void vulkan_gpu_begin_pass(const GpuPassDesc* pass)
         image_barrier(current_command_buffer, pass->depth, 1,
             pass->depth_load == GPU_LOAD_KEEP ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-            VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
@@ -3460,7 +3559,7 @@ void vulkan_gpu_end_pass(void)
     {
         image_barrier(current_command_buffer, gpu_pass_colors[i], 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
 
     }
 
@@ -3468,7 +3567,7 @@ void vulkan_gpu_end_pass(void)
     {
         image_barrier(current_command_buffer, gpu_pass_depth, 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     }
 
     gpu_pass_color_count = 0;
@@ -3504,6 +3603,188 @@ void vulkan_gpu_draw_indexed(Mesh* mesh, int first_index, int index_count)
 {
     vkCmdBindIndexBuffer(current_command_buffer, mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexed(current_command_buffer, (uint32_t)index_count, 1, (uint32_t)first_index, 0, 0);
+}
+
+// --- GPU-driven rendering (the end of gpu.h) ---
+
+int vulkan_gpu_driven_supported(void)
+{
+    return driven_available;
+}
+
+GpuBuffer* vulkan_gpu_create_storage_buffer(size_t size)
+{
+    uint32_t slot = 0;
+
+    while (slot < GPU_MAX_STORAGE_BUFFERS && storage_used[slot])
+    {
+        slot++;
+    }
+
+    void* zeros = slot < GPU_MAX_STORAGE_BUFFERS ? SDL_calloc(1, size) : NULL;
+
+    if (!zeros)
+    {
+        printf("Could not create a Vulkan storage buffer : no slot left, or out of memory.\n");
+        return NULL;
+    }
+
+    GpuBuffer* buffer = SDL_calloc(1, sizeof(GpuBuffer));
+    int uploaded = create_device_buffer(zeros, size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &buffer->device);
+    SDL_free(zeros);
+
+    if (!uploaded)
+    {
+        printf("Could not create a Vulkan storage buffer.\n");
+        SDL_free(buffer);
+        return NULL;
+    }
+
+    VkDescriptorBufferInfo buffer_info = { buffer->device.buffer, 0, VK_WHOLE_SIZE };
+
+    VkWriteDescriptorSet write = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = bindless_set,
+        .dstBinding = BINDLESS_RW_BINDING,
+        .dstArrayElement = slot,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .pBufferInfo = &buffer_info
+    };
+
+    vkUpdateDescriptorSets(device, 1, &write, 0, NULL);
+
+    storage_used[slot] = 1;
+    buffer->is_storage = 1;
+    buffer->storage_index = slot;
+    buffer->last_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    buffer->last_access = VK_ACCESS_TRANSFER_WRITE_BIT;
+
+    return buffer;
+}
+
+uint32_t vulkan_gpu_storage_index(GpuBuffer* buffer)
+{
+    return buffer->storage_index;
+}
+
+// From the buffer's last use, even the previous frame's : frames go to the same queue, in order.
+static void storage_barrier(GpuBuffer* buffer, VkPipelineStageFlags stage, VkAccessFlags access)
+{
+    VkBufferMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = buffer->last_access,
+        .dstAccessMask = access,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = buffer->device.buffer,
+        .size = VK_WHOLE_SIZE
+    };
+
+    vkCmdPipelineBarrier(current_command_buffer, buffer->last_stage, stage, 0, 0, NULL, 1, &barrier, 0, NULL);
+    buffer->last_stage = stage;
+    buffer->last_access = access;
+}
+
+void vulkan_gpu_buffer_barrier(GpuBuffer* buffer, GpuBufferUse use)
+{
+    switch (use)
+    {
+    case GPU_BUFFER_COMPUTE_WRITE:
+        storage_barrier(buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        break;
+
+    case GPU_BUFFER_SHADER_READ:
+        storage_barrier(buffer, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_ACCESS_SHADER_READ_BIT);
+        break;
+
+    case GPU_BUFFER_INDIRECT:
+        storage_barrier(buffer, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+        break;
+    }
+}
+
+GpuPipeline* vulkan_gpu_create_compute_pipeline(const char* compute_shader)
+{
+    size_t size = 0;
+    uint8_t* code = load_shader(compute_shader, &size);
+
+    if (!code)
+    {
+        printf("Could not load the '%s' shader.\n", compute_shader);
+        return NULL;
+    }
+
+    VkShaderModule shader_module = create_shader_module(code, size);
+    SDL_free(code);
+
+    VkComputePipelineCreateInfo pipeline_create_info = {
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+            .module = shader_module,
+            .pName = "main"
+        },
+        .layout = gpu_pipeline_layout
+    };
+
+    GpuPipeline* compute = SDL_calloc(1, sizeof(GpuPipeline));
+    VkResult result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline_create_info, NULL, &compute->pipeline);
+
+    vkDestroyShaderModule(device, shader_module, NULL);
+
+    if (result != VK_SUCCESS)
+    {
+        printf("Could not create the Vulkan '%s' pipeline (%d).\n", compute_shader, (int)result);
+        SDL_free(compute);
+        return NULL;
+    }
+
+    return compute;
+}
+
+void vulkan_gpu_dispatch(GpuPipeline* compute, const void* constants, int size, int groups_x, int groups_y)
+{
+    vkCmdBindDescriptorSets(current_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, gpu_pipeline_layout, 0, 1, &bindless_set, 0, NULL);
+    vkCmdBindPipeline(current_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, compute->pipeline);
+    vkCmdPushConstants(current_command_buffer, gpu_pipeline_layout, VK_SHADER_STAGE_ALL, 0, (uint32_t)size, constants);
+    vkCmdDispatch(current_command_buffer, (uint32_t)groups_x, (uint32_t)groups_y, 1);
+}
+
+void vulkan_gpu_draw_indexed_indirect(Mesh* mesh, GpuBuffer* commands, size_t offset, int count)
+{
+    vkCmdBindIndexBuffer(current_command_buffer, mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+    vkCmdDrawIndexedIndirect(current_command_buffer, commands->device.buffer, offset, (uint32_t)count, sizeof(GpuIndirectDraw));
+}
+
+void vulkan_gpu_request_readback(GpuBuffer* buffer, size_t size)
+{
+    storage_barrier(buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+
+    VkBufferCopy region = { 0, GPU_MAX_READBACK * (VkDeviceSize)current_frame, size };
+    vkCmdCopyBuffer(current_command_buffer, buffer->device.buffer, readback_buffer.buffer, 1, &region);
+
+    VkBufferMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = readback_buffer.buffer,
+        .offset = region.dstOffset,
+        .size = size
+    };
+
+    vkCmdPipelineBarrier(current_command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &barrier, 0, NULL);
+    readback_pending[current_frame] = size;
+}
+
+const void* vulkan_gpu_readback(void)
+{
+    return readback_arrived ? readback_data : NULL;
 }
 
 int vulkan_gpu_raytracing_supported(void)
@@ -3722,7 +4003,16 @@ static const RendererBackend vulkan_backend = {
     .gpu_draw_indexed = vulkan_gpu_draw_indexed,
     .gpu_raytracing_supported = vulkan_gpu_raytracing_supported,
     .gpu_format_supported = vulkan_gpu_format_supported,
-    .gpu_build_ray_scene = vulkan_gpu_build_ray_scene
+    .gpu_build_ray_scene = vulkan_gpu_build_ray_scene,
+    .gpu_driven_supported = vulkan_gpu_driven_supported,
+    .gpu_create_storage_buffer = vulkan_gpu_create_storage_buffer,
+    .gpu_storage_index = vulkan_gpu_storage_index,
+    .gpu_buffer_barrier = vulkan_gpu_buffer_barrier,
+    .gpu_create_compute_pipeline = vulkan_gpu_create_compute_pipeline,
+    .gpu_dispatch = vulkan_gpu_dispatch,
+    .gpu_draw_indexed_indirect = vulkan_gpu_draw_indexed_indirect,
+    .gpu_request_readback = vulkan_gpu_request_readback,
+    .gpu_readback = vulkan_gpu_readback
 };
 
 const RendererBackend* vulkan_get_backend(void)

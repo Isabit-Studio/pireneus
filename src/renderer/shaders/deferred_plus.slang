@@ -13,12 +13,13 @@ struct GeometryVaryings
 {
     float4 position : SV_Position;
     float2 uv : TEXCOORD0;
+    nointerpolation uint draw : TEXCOORD1;
 };
 
 [shader("fragment")]
 float4 dpVisibilityPs(GeometryVaryings input, uint primitive : SV_PrimitiveID) : SV_Target
 {
-    Instance instance = load_instance(ids.w);
+    Instance instance = load_instance(input.draw);
 
     if ((instance.geometry.w & 1u) != 0u && instance.textures.x != NO_TEXTURE)
     {
@@ -31,7 +32,7 @@ float4 dpVisibilityPs(GeometryVaryings input, uint primitive : SV_PrimitiveID) :
     }
 
     // An RGBA8 target holds the 32 bits exactly, as in The Forge.
-    uint id = (ids.w << PRIMITIVE_BITS) | (primitive & ((1u << PRIMITIVE_BITS) - 1u));
+    uint id = (input.draw << PRIMITIVE_BITS) | (primitive & ((1u << PRIMITIVE_BITS) - 1u));
     return float4(float(id & 255u), float((id >> 8u) & 255u), float((id >> 16u) & 255u), float((id >> 24u) & 255u)) / 255.0;
 }
 

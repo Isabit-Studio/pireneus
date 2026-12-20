@@ -37,7 +37,8 @@ What it includes:
   - two 3D pipelines sharing physically based materials, lighting and post-processing:
     - **Forward+**, built to rely on baked lighting: depth prepass, MSAA;
     - **Deferred+**: visibility buffer, sharp TAA, screen-space reflections, realtime ray-traced GI;
-    - and in both: unlimited clustered lights with cached shadows, cascaded soft shadows, GTAO,
+    - and in both: GPU-driven rendering with two-phase occlusion culling (Vulkan and DirectX 12),
+      unlimited clustered lights with cached shadows, cascaded soft shadows, GTAO,
       procedural clouds, volumetric fog, reflection probes, bloom, tone mapping, FXAA, sharpening.
 - **Baked lighting**: lightmaps (path traced, several bounces), an adaptive probe volume, occlusion
   culling, reflection probes.

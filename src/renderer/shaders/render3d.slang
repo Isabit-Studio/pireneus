@@ -6,9 +6,9 @@
 // --- Shadow and visibility passes -----------------------------------------------------------------
 
 [shader("vertex")]
-float4 r3ShadowVs(uint vertex_id : SV_VertexID) : SV_Position
+float4 r3ShadowVs(uint vertex_id : SV_VertexID, uint instance_id : SV_DrawInstance) : SV_Position
 {
-    Instance instance = load_instance(ids.w);
+    Instance instance = load_instance(draw_index(instance_id));
     float4 world = float4(to_world(instance, load_vertex(instance.geometry.x, vertex_id).position), 1.0);
     uint c = inputs.x * 4u;
 
@@ -21,12 +21,13 @@ struct ShadowVaryings
 {
     float4 position : SV_Position;
     float2 uv : TEXCOORD0;
+    nointerpolation uint draw : TEXCOORD1;
 };
 
 [shader("vertex")]
-ShadowVaryings r3ShadowMaskedVs(uint vertex_id : SV_VertexID)
+ShadowVaryings r3ShadowMaskedVs(uint vertex_id : SV_VertexID, uint instance_id : SV_DrawInstance)
 {
-    Instance instance = load_instance(ids.w);
+    Instance instance = load_instance(draw_index(instance_id));
     VertexData vertex = load_vertex(instance.geometry.x, vertex_id);
     float4 world = float4(to_world(instance, vertex.position), 1.0);
     uint c = inputs.x * 4u;
@@ -35,13 +36,14 @@ ShadowVaryings r3ShadowMaskedVs(uint vertex_id : SV_VertexID)
     output.position = float4(dot(frame_shadow_row(c), world), dot(frame_shadow_row(c + 1u), world),
         dot(frame_shadow_row(c + 2u), world), dot(frame_shadow_row(c + 3u), world));
     output.uv = vertex.uv * instance.uv_transform.xy + instance.uv_transform.zw;
+    output.draw = draw_index(instance_id);
     return output;
 }
 
 [shader("fragment")]
 void r3ShadowMaskedPs(ShadowVaryings input)
 {
-    Instance instance = load_instance(ids.w);
+    Instance instance = load_instance(input.draw);
     float alpha = g_textures[NonUniformResourceIndex(instance.textures.x)].SampleLevel(g_sampler_anisotropic, input.uv, 0.0).a * instance.base_color.a;
 
     if (alpha < instance.surface.w)
@@ -53,25 +55,26 @@ void r3ShadowMaskedPs(ShadowVaryings input)
 // Point and spot lights' shadow maps : one tile of the atlas each (six for a point light), its matrix
 // in the frame's shadow tiles. inputs.x : the tile.
 [shader("vertex")]
-float4 r3LocalShadowVs(uint vertex_id : SV_VertexID) : SV_Position
+float4 r3LocalShadowVs(uint vertex_id : SV_VertexID, uint instance_id : SV_DrawInstance) : SV_Position
 {
     Frame frame = load_frame();
-    Instance instance = load_instance(ids.w);
+    Instance instance = load_instance(draw_index(instance_id));
     ShadowTile tile = load_shadow_tile(frame, inputs.x);
     return mul_rows(tile.view_projection, float4(to_world(instance, load_vertex(instance.geometry.x, vertex_id).position), 1.0));
 }
 
 [shader("vertex")]
-ShadowVaryings r3LocalShadowMaskedVs(uint vertex_id : SV_VertexID)
+ShadowVaryings r3LocalShadowMaskedVs(uint vertex_id : SV_VertexID, uint instance_id : SV_DrawInstance)
 {
     Frame frame = load_frame();
-    Instance instance = load_instance(ids.w);
+    Instance instance = load_instance(draw_index(instance_id));
     ShadowTile tile = load_shadow_tile(frame, inputs.x);
     VertexData vertex = load_vertex(instance.geometry.x, vertex_id);
 
     ShadowVaryings output;
     output.position = mul_rows(tile.view_projection, float4(to_world(instance, vertex.position), 1.0));
     output.uv = vertex.uv * instance.uv_transform.xy + instance.uv_transform.zw;
+    output.draw = draw_index(instance_id);
     return output;
 }
 
@@ -89,18 +92,20 @@ struct GeometryVaryings
 {
     float4 position : SV_Position;
     float2 uv : TEXCOORD0;
+    nointerpolation uint draw : TEXCOORD1;
 };
 
 [shader("vertex")]
-GeometryVaryings r3GeometryVs(uint vertex_id : SV_VertexID)
+GeometryVaryings r3GeometryVs(uint vertex_id : SV_VertexID, uint instance_id : SV_DrawInstance)
 {
     Frame frame = load_frame();
-    Instance instance = load_instance(ids.w);
+    Instance instance = load_instance(draw_index(instance_id));
     VertexData vertex = load_vertex(instance.geometry.x, vertex_id);
 
     GeometryVaryings output;
     output.position = clip_position(frame, instance, vertex.position);
     output.uv = vertex.uv * instance.uv_transform.xy + instance.uv_transform.zw;
+    output.draw = draw_index(instance_id);
     return output;
 }
 

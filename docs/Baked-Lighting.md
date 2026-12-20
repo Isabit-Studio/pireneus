@@ -45,7 +45,8 @@ The sun is always mixed: its direct light stays realtime, and its bounces are ba
 
 - An object's baked data is found by its name's hash (`bake_key()`).
 - A lightmap only applies if the mesh still has the same vertex count. After editing a mesh, bake again.
-- Occlusion culling only hides objects from the camera: their shadows are still drawn.
+- Occlusion culling only hides objects from the camera: their shadows are still drawn. It adds to the
+  [GPU's own](3D-Rendering#gpu-driven-rendering-and-occlusion-culling), which needs no bake.
 
 ## API
 
