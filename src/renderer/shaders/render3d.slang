@@ -153,6 +153,8 @@ float4 r3SkyPs(ScreenVaryings input) : SV_Target
 // The sun's shadow at a point of the medium : one tap of the right cascade.
 float sun_visibility(Frame frame, float3 world, float view_distance)
 {
+    // The static geometry's shadows, when they're baked rather than in the cascades.
+    float baked = probe_sun_visibility(frame, world, float3(0.0, 1.0, 0.0));
     int cascade_count = int(frame.shadow_params.z);
     int cascade = 0;
 
@@ -166,7 +168,7 @@ float sun_visibility(Frame frame, float3 world, float view_distance)
 
     if (cascade_count == 0 || view_distance > frame.cascade_far[cascade_count - 1])
     {
-        return 1.0;
+        return baked;
     }
 
     uint c = uint(cascade) * 4u;
@@ -178,11 +180,11 @@ float sun_visibility(Frame frame, float3 world, float view_distance)
 
     if (any(uv < 0.0) || any(uv > 1.0) || ndc.z > 1.0)
     {
-        return 1.0;
+        return baked;
     }
 
     float occluder = g_textures[NonUniformResourceIndex(frame.shadow_textures[cascade])].SampleLevel(g_sampler_point, uv, 0.0).r;
-    return ndc.z <= occluder + 1e-4 ? 1.0 : 0.0;
+    return ndc.z <= occluder + 1e-4 ? baked : 0.0;
 }
 
 // inputs.x : the scene's depth. params.x : steps ; y : the farthest distance, in meters ; z : 1 to add the

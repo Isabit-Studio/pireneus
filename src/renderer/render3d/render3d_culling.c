@@ -44,7 +44,7 @@ typedef struct
     float center[3];
     float radius;
     float extent[3];
-    uint32_t hidden;
+    uint32_t hidden;      // 1 : not from the camera ; 2 : not into the sun's cascades
     uint32_t first_index;
     uint32_t index_count;
     uint32_t draw;
@@ -258,7 +258,7 @@ int r3_culling_prepare(const Mat4* view_projection, const float cascade_planes[]
         SDL_memcpy(built.center, draw->center, sizeof(built.center));
         SDL_memcpy(built.extent, draw->extent, sizeof(built.extent));
         built.radius = draw->radius;
-        built.hidden = draw->hidden ? 1u : 0u;
+        built.hidden = (draw->hidden ? 1u : 0u) | (r3_sun_caster(draw) ? 0u : 2u);
         built.first_index = (uint32_t)draw->first_index;
         built.index_count = (uint32_t)draw->index_count;
         built.draw = (uint32_t)i;

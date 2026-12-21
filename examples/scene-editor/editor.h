@@ -138,7 +138,8 @@ void lighting_update(void);         // a running bake : polled, its progress sho
 void lighting_draw_menu(void);
 void lighting_prepare_frame(Vec3 eye);
 int lighting_light_baked_out(const SceneObject* object); // a baked light, already in the lightmaps : not drawn live
-Render3DDrawOptions lighting_draw_options(const SceneObject* object, int vertex_count);
+// The options of a part of a baked object : a model's submesh (an editable mesh : 0) ; `alpha_tested` : its shadows stay live.
+Render3DDrawOptions lighting_draw_options(const SceneObject* object, int vertex_count, int part, bool alpha_tested);
 int lighting_is_baking(void);
 void lighting_shutdown(void);
 void lighting_add_reflection_probes(void); // the baked ones, to this frame's render

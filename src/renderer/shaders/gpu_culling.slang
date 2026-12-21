@@ -44,7 +44,7 @@ struct CullDraw
     float3 center;     // world space : bounding sphere, and box (center +- extent)
     float radius;      // < 0 : no bounds, never culled
     float3 extent;
-    uint hidden;       // not from the camera
+    uint hidden;       // 1 : not from the camera ; 2 : not into the sun's cascades (its shadows are baked)
     uint first_index;
     uint index_count;
     uint draw;
@@ -175,7 +175,7 @@ void r3CullCs(uint3 id : SV_DispatchThreadID)
 
     CullDraw object = g_buffers[ids.x].Load<CullDraw>(draws_offset + slot * CULL_DRAW_SIZE);
     bool camera = (cull_mode & CULL_CAMERA) != 0u;
-    bool drawn = !(camera && object.hidden != 0u) && in_planes(object);
+    bool drawn = (object.hidden & (camera ? 1u : 2u)) == 0u && in_planes(object);
 
     if ((cull_mode & CULL_EARLY) != 0u)
     {

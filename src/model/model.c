@@ -274,9 +274,253 @@ static void generate_tangents(MeshVertex* vertices, int vertex_count, const uint
     SDL_free(accumulated);
 }
 
+// --- Lightmap charts -------------------------------------------------------------------------------
+
+// How far a chart's triangles may turn from its first one (cosine) : about 37 degrees. Seen from its first
+// triangle's plane, a chart this flat doesn't fold over itself, whatever its shape.
+#define CHART_MIN_COS 0.8f
+
+// Vertices at the same place, whatever their normals and UVs : one id each (the first's index). Files split
+// vertices at hard edges and texture seams ; charts grow across those, or they'd be cut into slivers whose
+// padding would cost more than their texels.
+static int* weld_positions(const Builder* builder)
+{
+    int vertex_count = builder->vertex_count;
+    int table_size = 16;
+
+    while (table_size < vertex_count * 2)
+    {
+        table_size *= 2;
+    }
+
+    int* table = SDL_malloc(sizeof(int) * (size_t)table_size);
+    int* welded = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, vertex_count));
+    SDL_memset(table, 0xFF, sizeof(int) * (size_t)table_size);
+
+    for (int v = 0; v < vertex_count; v++)
+    {
+        const MeshVertex* vertex = &builder->vertices[v];
+        uint32_t hash = 2166136261u;
+        const uint32_t* bits = (const uint32_t*)&vertex->x;
+
+        for (int k = 0; k < 3; k++)
+        {
+            hash = (hash ^ bits[k]) * 16777619u;
+        }
+
+        uint32_t slot = hash & (uint32_t)(table_size - 1);
+
+        while (table[slot] >= 0)
+        {
+            const MeshVertex* other = &builder->vertices[table[slot]];
+
+            if (other->x == vertex->x && other->y == vertex->y && other->z == vertex->z)
+            {
+                break;
+            }
+
+            slot = (slot + 1) & (uint32_t)(table_size - 1);
+        }
+
+        if (table[slot] < 0)
+        {
+            table[slot] = v;
+        }
+
+        welded[v] = table[slot];
+    }
+
+    SDL_free(table);
+    return welded;
+}
+
+// Grows charts over the triangles sharing corners, within each submesh, then duplicates the vertices that
+// end up in several charts. The bake projects each chart on a plane to lay its lightmap out.
+static int* build_charts(Builder* builder, int* out_chart_count)
+{
+    int triangle_count = builder->index_count / 3;
+    int vertex_count = builder->vertex_count;
+    int* welded = weld_positions(builder);
+    float* normals = SDL_malloc(sizeof(float) * 3 * (size_t)SDL_max(1, triangle_count));
+    int* triangle_chart = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, triangle_count));
+    int* first = SDL_calloc((size_t)vertex_count + 1, sizeof(int)); // the triangles around each vertex
+    int* around = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, builder->index_count));
+    int* queue = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, triangle_count));
+    int* triangle_submesh = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, triangle_count));
+
+    for (int t = 0; t < triangle_count; t++)
+    {
+        const uint32_t* ix = &builder->indices[t * 3];
+        const MeshVertex* a = &builder->vertices[ix[0]];
+        const MeshVertex* b = &builder->vertices[ix[1]];
+        const MeshVertex* c = &builder->vertices[ix[2]];
+        float e1[3] = { b->x - a->x, b->y - a->y, b->z - a->z };
+        float e2[3] = { c->x - a->x, c->y - a->y, c->z - a->z };
+        float n[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+        float length = SDL_sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        float scale = length > 1e-12f ? 1.0f / length : 0.0f; // degenerate : no direction, joins any chart
+
+        for (int k = 0; k < 3; k++)
+        {
+            normals[t * 3 + k] = n[k] * scale;
+            first[welded[ix[k]] + 1]++;
+        }
+
+        triangle_chart[t] = -1;
+        triangle_submesh[t] = -1;
+    }
+
+    for (int v = 0; v < vertex_count; v++)
+    {
+        first[v + 1] += first[v];
+    }
+
+    int* fill = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, vertex_count));
+    SDL_memcpy(fill, first, sizeof(int) * (size_t)vertex_count);
+
+    for (int i = 0; i < triangle_count * 3; i++)
+    {
+        around[fill[welded[builder->indices[i]]]++] = i / 3;
+    }
+
+    SDL_free(fill);
+
+    for (int s = 0; s < builder->submesh_count; s++)
+    {
+        const ModelSubmesh* submesh = &builder->submeshes[s];
+
+        for (int t = submesh->first_index / 3; t < (submesh->first_index + submesh->index_count) / 3; t++)
+        {
+            triangle_submesh[t] = s;
+        }
+    }
+
+    int chart_count = 0;
+
+    for (int seed = 0; seed < triangle_count; seed++)
+    {
+        if (triangle_chart[seed] >= 0)
+        {
+            continue;
+        }
+
+        // Breadth first from the seed, compared with the seed's own normal : a chart can't drift around a
+        // curved surface. A degenerate seed takes the direction of the first real triangle it reaches.
+        const float* axis = &normals[seed * 3];
+        int head = 0;
+        int tail = 0;
+        queue[tail++] = seed;
+        triangle_chart[seed] = chart_count;
+
+        while (head < tail)
+        {
+            int t = queue[head++];
+
+            if (axis[0] == 0.0f && axis[1] == 0.0f && axis[2] == 0.0f)
+            {
+                axis = &normals[t * 3];
+            }
+
+            for (int k = 0; k < 3; k++)
+            {
+                int v = welded[builder->indices[t * 3 + k]];
+
+                for (int i = first[v]; i < first[v + 1]; i++)
+                {
+                    int other = around[i];
+                    const float* n = &normals[other * 3];
+
+                    if (triangle_chart[other] < 0 && triangle_submesh[other] == triangle_submesh[seed] &&
+                        n[0] * axis[0] + n[1] * axis[1] + n[2] * axis[2] >= CHART_MIN_COS - (n[0] == 0.0f && n[1] == 0.0f && n[2] == 0.0f ? 2.0f : 0.0f))
+                    {
+                        triangle_chart[other] = chart_count;
+                        queue[tail++] = other;
+                    }
+                }
+            }
+        }
+
+        chart_count++;
+    }
+
+    SDL_free(normals);
+    SDL_free(first);
+    SDL_free(around);
+    SDL_free(queue);
+    SDL_free(triangle_submesh);
+    SDL_free(welded);
+
+    // A vertex keeps the first chart that uses it ; the others get copies of it, chained from it.
+    int capacity = vertex_count + vertex_count / 4 + 16;
+    int* vertex_chart = SDL_malloc(sizeof(int) * (size_t)capacity);
+    int* next_copy = SDL_malloc(sizeof(int) * (size_t)capacity);
+
+    for (int v = 0; v < vertex_count; v++)
+    {
+        vertex_chart[v] = -1;
+        next_copy[v] = -1;
+    }
+
+    for (int i = 0; i < triangle_count * 3; i++)
+    {
+        int chart = triangle_chart[i / 3];
+        int v = (int)builder->indices[i];
+
+        if (vertex_chart[v] < 0)
+        {
+            vertex_chart[v] = chart;
+            continue;
+        }
+
+        int last = v;
+
+        while (vertex_chart[v] != chart && next_copy[v] >= 0)
+        {
+            v = next_copy[v];
+            last = v;
+        }
+
+        if (vertex_chart[v] != chart)
+        {
+            builder_reserve(builder, 1, 0);
+
+            if (builder->vertex_count >= capacity)
+            {
+                capacity = capacity * 2;
+                vertex_chart = SDL_realloc(vertex_chart, sizeof(int) * (size_t)capacity);
+                next_copy = SDL_realloc(next_copy, sizeof(int) * (size_t)capacity);
+            }
+
+            v = builder->vertex_count++;
+            builder->vertices[v] = builder->vertices[builder->indices[i]];
+            vertex_chart[v] = chart;
+            next_copy[v] = -1;
+            next_copy[last] = v;
+        }
+
+        builder->indices[i] = (uint32_t)v;
+    }
+
+    // Vertices no triangle uses.
+    for (int v = 0; v < builder->vertex_count; v++)
+    {
+        vertex_chart[v] = SDL_max(vertex_chart[v], 0);
+    }
+
+    SDL_free(next_copy);
+    SDL_free(triangle_chart);
+
+    *out_chart_count = chart_count;
+    return vertex_chart;
+}
+
 static void finish(Builder* builder, ModelData* out_model)
 {
     generate_tangents(builder->vertices, builder->vertex_count, builder->indices, builder->index_count);
+
+    int vertices_before = builder->vertex_count;
+    out_model->vertex_charts = build_charts(builder, &out_model->chart_count);
+    DEBUG_LOG("[model] %d lightmap charts : %d vertices duplicated\n", out_model->chart_count, builder->vertex_count - vertices_before);
 
     out_model->vertices = builder->vertices;
     out_model->vertex_count = builder->vertex_count;
@@ -1149,5 +1393,6 @@ void model_free(ModelData* model)
     SDL_free(model->submeshes);
     SDL_free(model->vertices);
     SDL_free(model->indices);
+    SDL_free(model->vertex_charts);
     SDL_zerop(model);
 }

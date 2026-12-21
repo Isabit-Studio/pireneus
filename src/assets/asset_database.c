@@ -552,6 +552,13 @@ const LoadedModel* asset_get_model(const char* path)
             material->normal_y_down = model->texture_info[source->normal_texture].normal_y_down;
         }
 
+        // A packed map without occlusion (the Bistro's) : read as is, it would block all the indirect light,
+        // baked or not.
+        if (source->occlusion_texture != MODEL_NO_TEXTURE && model->texture_info[source->occlusion_texture].red_empty)
+        {
+            material->occlusion_texture = NULL;
+        }
+
         // Foliage and the like : a cutout, when the file can't say and the base color's alpha does.
         if (source->alpha_from_texture && material->alpha_cutoff <= 0.0f && source->base_color_texture != MODEL_NO_TEXTURE &&
             model->texture_info[source->base_color_texture].alpha_mask)

@@ -293,6 +293,19 @@ static int alpha_is_mask(const uint8_t* rgba, size_t texel_count)
     return transparent > texel_count / 200 && opaque > texel_count / 20;
 }
 
+static int red_is_empty(const uint8_t* rgba, size_t texel_count)
+{
+    for (size_t i = 0; i < texel_count; i++)
+    {
+        if (rgba[i * 4] != 0)
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
 static Texture* load_dds(const char* path, int srgb, PbrTextureInfo* info)
 {
     size_t size = 0;
@@ -376,7 +389,7 @@ static Texture* load_dds(const char* path, int srgb, PbrTextureInfo* info)
         return NULL;
     }
 
-    // Whether its alpha cuts out : looked at on a small level.
+    // Whether its alpha cuts out, its red is empty : looked at on a small level.
     if (info)
     {
         int level = 0;
@@ -393,6 +406,7 @@ static Texture* load_dds(const char* path, int srgb, PbrTextureInfo* info)
         {
             uint8_t* rgba = decode_bc(format, desc.mips[level], lw, lh);
             info->alpha_mask = alpha_is_mask(rgba, (size_t)lw * (size_t)lh);
+            info->red_empty = red_is_empty(rgba, (size_t)lw * (size_t)lh);
             SDL_free(rgba);
         }
 
@@ -438,6 +452,7 @@ static Texture* create_from_surface(SDL_Surface* loaded, int srgb, PbrTextureInf
     if (info)
     {
         info->alpha_mask = alpha_is_mask(base, (size_t)rgba->w * (size_t)rgba->h);
+        info->red_empty = red_is_empty(base, (size_t)rgba->w * (size_t)rgba->h);
         info->normal_y_down = 0;
     }
 

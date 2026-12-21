@@ -179,7 +179,8 @@ void render3d_set_environment(const Environment* environment, const float sun_di
 void render3d_begin(const Render3DCamera* camera);
 
 // Baked lighting (see bake/bake.h) : an object's lightmap, its diffuse light from afar (direct light of
-// baked lights, and every light's indirect one), irradiance / PI in RGBA16F.
+// baked lights, and every light's indirect one), irradiance / PI in RGBA16F. Alpha : the sun's static
+// shadows, read with Render3DDrawOptions::static_shadows.
 typedef struct
 {
     Texture* texture;        // the atlas page
@@ -191,6 +192,9 @@ typedef struct
 {
     const Render3DLightmap* lightmap; // NULL : lit by the probe volume, or the environment
     int hidden_from_view;    // occlusion culling : not drawn from the camera, its shadows still are
+    int static_shadows;      // static, its sun shadows baked : left out of the shadow maps while the probe
+                             // volume has the sun's (Render3DProbeVolume::sun_shadows) ; its lightmap's
+                             // alpha shadows it
 } Render3DDrawOptions;
 
 // One object to draw this frame : `index_count` indices of `mesh` from `first_index`, `model` being its
@@ -210,6 +214,9 @@ typedef struct
     uint32_t table_offset;   // in the buffer, bytes : a brick index per cell
     uint32_t coarse_offset;  // the coarse probes, (cells + 1) per axis
     uint32_t bricks_offset;  // the bricks, 5 x 5 x 5 probes each
+    int sun_shadows;         // the probes and lightmaps hold the sun's shadows from the static geometry :
+                             // objects with static_shadows aren't drawn into the sun's shadow maps, and
+                             // when none is left to draw, there are none at all
 } Render3DProbeVolume;
 
 void render3d_set_probe_volume(const Render3DProbeVolume* volume);

@@ -2110,14 +2110,13 @@ static void render_scene_from(const Render3DCamera* render_camera, int width, in
             if (gpu && gpu->mesh && mesh)
             {
                 Mat4 matrix = scene_object_matrix(object);
-                Render3DDrawOptions options = lighting_draw_options(object, gpu->vertex_count);
-
                 for (int p = 0; p < gpu->part_count; p++)
                 {
                     if (draw_part(mesh, &gpu->parts[p]))
                     {
                         PbrMaterial material;
                         mesh_material(object, mesh->materials[gpu->parts[p].material], &material);
+                        Render3DDrawOptions options = lighting_draw_options(object, gpu->vertex_count, 0, material.alpha_cutoff > 0.0f);
                         render3d_add(gpu->mesh, gpu->parts[p].first_index, gpu->parts[p].index_count, matrix.m, gpu->bounds, &material, &options);
                     }
                 }
@@ -2134,13 +2133,12 @@ static void render_scene_from(const Render3DCamera* render_camera, int width, in
         }
 
         Mat4 matrix = scene_object_matrix(object);
-        Render3DDrawOptions options = lighting_draw_options(object, model->data.vertex_count);
-
         for (int s = 0; s < model->data.submesh_count; s++)
         {
             const ModelSubmesh* submesh = &model->data.submeshes[s];
             PbrMaterial material;
             material_of(object, &model->materials[submesh->material], &material);
+            Render3DDrawOptions options = lighting_draw_options(object, model->data.vertex_count, s, material.alpha_cutoff > 0.0f);
             render3d_add(model->mesh, submesh->first_index, submesh->index_count, matrix.m, submesh->bounds, &material, &options); // culled one by one
         }
     }

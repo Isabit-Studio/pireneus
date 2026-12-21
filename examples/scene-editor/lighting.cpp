@@ -1,6 +1,7 @@
 // Baked lighting in the editor (see bake/bake.h) : the Lighting menu, a bake running in the background
 // with its progress, and the result, loaded with the scene (<scene>.bake next to it) : lightmaps for the
-// editable meshes, the probe volume, occlusion culling, and the reflection probes.
+// static meshes and models (one page per model submesh), the sun's static shadows, the probe volume,
+// occlusion culling, and the reflection probes.
 //
 // Reflection probes are captured after the rest, by the renderer itself : one cube face per frame, read
 // back, then turned into a prefiltered panorama like the sky's.
@@ -16,8 +17,9 @@ typedef struct
 {
     uint32_t key;
     int vertex_count;
-    GpuBuffer* uvs;
-    Render3DLightmap lightmap;
+    GpuBuffer* uvs;             // NULL : no lightmap at all
+    Render3DLightmap* lightmaps; // per part ; a NULL texture for parts without one
+    int part_count;
 } LightmapEntry;
 
 static BakeJob* job;
@@ -80,7 +82,12 @@ static void unload(void)
 
     for (int i = 0; i < entry_count; i++)
     {
-        gpu_destroy_buffer(entries[i].uvs);
+        if (entries[i].uvs)
+        {
+            gpu_destroy_buffer(entries[i].uvs);
+        }
+
+        SDL_free(entries[i].lightmaps);
     }
 
     if (probe_buffer)
@@ -171,6 +178,7 @@ static void use(BakeResult* result, const char* scene_path)
         probe_buffer = gpu_create_buffer(volume.data, volume.size);
 
         Render3DProbeVolume probes;
+        SDL_zero(probes);
         probes.buffer = probe_buffer;
         SDL_memcpy(probes.origin, volume.origin, sizeof(probes.origin));
         probes.cell_size = volume.cell_size;
@@ -219,6 +227,7 @@ static void start_bake(void)
     BakeMesh* meshes = (BakeMesh*)SDL_calloc((size_t)editor_scene.count, sizeof(BakeMesh));
     uint32_t** filtered = (uint32_t**)SDL_calloc((size_t)editor_scene.count, sizeof(uint32_t*));
     BakeLight* lights = (BakeLight*)SDL_calloc((size_t)editor_scene.count + 1, sizeof(BakeLight));
+    BakePart** parts = (BakePart**)SDL_calloc((size_t)editor_scene.count, sizeof(BakePart*));
     int mesh_count = 0;
     int light_count = 0;
 
@@ -310,6 +319,24 @@ static void start_bake(void)
             mesh->vertex_count = model->data.vertex_count;
             mesh->indices = model->data.indices;
             mesh->index_count = model->data.index_count;
+            mesh->vertex_charts = model->data.vertex_charts;
+
+            // A part per submesh : a lightmap page each. Alpha-tested ones (foliage) don't block light : the
+            // bake can't see their holes, so their shadows stay live.
+            BakePart* model_parts = (BakePart*)SDL_calloc((size_t)SDL_max(1, model->data.submesh_count), sizeof(BakePart));
+
+            for (int s = 0; s < model->data.submesh_count; s++)
+            {
+                const ModelSubmesh* submesh = &model->data.submeshes[s];
+                model_parts[s].first_index = submesh->first_index;
+                model_parts[s].index_count = submesh->index_count;
+                model_parts[s].lightmapped = 1;
+                model_parts[s].occludes = model->materials[submesh->material].alpha_cutoff <= 0.0f;
+            }
+
+            parts[mesh_count] = model_parts;
+            mesh->parts = model_parts;
+            mesh->part_count = model->data.submesh_count;
         }
 
         mesh_count++;
@@ -329,6 +356,9 @@ static void start_bake(void)
         sun->color[c] = sun_color[c];
     }
 
+    sun->static_shadows = settings->bake.sun_shadows;
+    sun->angular_radius = SDL_atanf(0.00465f * SDL_max(settings->look.sun_softness, 0.0f)); // render3d's sun, as softened
+
     BakeSettings bake = settings->bake;
     const Environment* environment = editor_environment();
 
@@ -345,7 +375,10 @@ static void start_bake(void)
     for (int i = 0; i < mesh_count; i++)
     {
         SDL_free(filtered[i]);
+        SDL_free(parts[i]);
     }
+
+    SDL_free(parts);
 
     SDL_free(filtered);
     SDL_free(meshes);
@@ -720,6 +753,26 @@ static bool active(void)
     return baked && editor_project.settings.use_baked_lighting && SDL_strcmp(baked_scene, editor_scene_path) == 0;
 }
 
+// The sun's baked shadows, while the sun is still where it was baked : once it moves, they're wrong, and
+// the shadow maps draw everything again.
+static bool sun_shadows_valid(void)
+{
+    float baked_direction[3];
+
+    if (!active() || !bake_sun_shadows(baked, baked_direction))
+    {
+        return false;
+    }
+
+    float direction[3];
+    float color[3];
+    editor_sun(direction, color);
+    float d = direction[0] * baked_direction[0] + direction[1] * baked_direction[1] + direction[2] * baked_direction[2];
+    float length = SDL_sqrtf(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]) *
+        SDL_sqrtf(baked_direction[0] * baked_direction[0] + baked_direction[1] * baked_direction[1] + baked_direction[2] * baked_direction[2]);
+    return length > 0.0f && d / length > 0.9999f;
+}
+
 void lighting_prepare_frame(Vec3 eye)
 {
     culling_point[0] = eye.x;
@@ -735,6 +788,7 @@ void lighting_prepare_frame(Vec3 eye)
     }
 
     Render3DProbeVolume probes;
+    SDL_zero(probes);
     probes.buffer = probe_buffer;
     SDL_memcpy(probes.origin, volume.origin, sizeof(probes.origin));
     probes.cell_size = volume.cell_size;
@@ -742,6 +796,7 @@ void lighting_prepare_frame(Vec3 eye)
     probes.table_offset = volume.table_offset;
     probes.coarse_offset = volume.coarse_offset;
     probes.bricks_offset = volume.bricks_offset;
+    probes.sun_shadows = sun_shadows_valid();
     render3d_set_probe_volume(&probes);
 }
 
@@ -750,44 +805,64 @@ int lighting_light_baked_out(const SceneObject* object)
     return active() && object->light_mode == SCENE_LIGHT_BAKED;
 }
 
-static const Render3DLightmap* find_lightmap(uint32_t key, int vertex_count)
+static const Render3DLightmap* find_lightmap(uint32_t key, int vertex_count, int part)
 {
-    for (int i = 0; i < entry_count; i++)
+    LightmapEntry* entry = NULL;
+
+    for (int i = 0; i < entry_count && !entry; i++)
     {
         if (entries[i].key == key && entries[i].vertex_count == vertex_count)
         {
-            return entries[i].uvs ? &entries[i].lightmap : NULL;
+            entry = &entries[i];
         }
     }
 
     // First drawn since the bake was loaded : its UVs go to the GPU (or a mark that it has none).
-    int page = 0;
-    const float* uvs = NULL;
-
-    if (entry_count == entry_capacity)
+    if (!entry)
     {
-        entry_capacity = SDL_max(64, entry_capacity * 2);
-        entries = (LightmapEntry*)SDL_realloc(entries, sizeof(LightmapEntry) * (size_t)entry_capacity);
+        if (entry_count == entry_capacity)
+        {
+            entry_capacity = SDL_max(64, entry_capacity * 2);
+            entries = (LightmapEntry*)SDL_realloc(entries, sizeof(LightmapEntry) * (size_t)entry_capacity);
+        }
+
+        entry = &entries[entry_count++];
+        SDL_zerop(entry);
+        entry->key = key;
+        entry->vertex_count = vertex_count;
+
+        const float* uvs = NULL;
+        const int* part_pages = NULL;
+        int part_count = 0;
+
+        if (bake_object_lightmap(baked, key, vertex_count, &uvs, &part_pages, &part_count) && part_count > 0)
+        {
+            entry->uvs = gpu_create_buffer(uvs, sizeof(float) * 2 * (size_t)vertex_count);
+            entry->lightmaps = (Render3DLightmap*)SDL_calloc((size_t)part_count, sizeof(Render3DLightmap));
+            entry->part_count = part_count;
+
+            for (int p = 0; p < part_count; p++)
+            {
+                if (part_pages[p] >= 0 && part_pages[p] < page_count && pages[part_pages[p]])
+                {
+                    entry->lightmaps[p].texture = pages[part_pages[p]];
+                    entry->lightmaps[p].uvs = entry->uvs;
+                    entry->lightmaps[p].scale_offset[0] = 1.0f;
+                    entry->lightmaps[p].scale_offset[1] = 1.0f;
+                }
+            }
+        }
     }
 
-    LightmapEntry* entry = &entries[entry_count++];
-    SDL_zerop(entry);
-    entry->key = key;
-    entry->vertex_count = vertex_count;
-
-    if (bake_object_lightmap(baked, key, vertex_count, &page, &uvs) && page < page_count && pages[page])
+    if (!entry->uvs || part < 0 || part >= entry->part_count || !entry->lightmaps[part].texture)
     {
-        entry->uvs = gpu_create_buffer(uvs, sizeof(float) * 2 * (size_t)vertex_count);
-        entry->lightmap.texture = pages[page];
-        entry->lightmap.uvs = entry->uvs;
-        entry->lightmap.scale_offset[0] = 1.0f;
-        entry->lightmap.scale_offset[1] = 1.0f;
+        return NULL;
     }
 
-    return entry->uvs ? &entry->lightmap : NULL;
+    return &entry->lightmaps[part];
 }
 
-Render3DDrawOptions lighting_draw_options(const SceneObject* object, int vertex_count)
+Render3DDrawOptions lighting_draw_options(const SceneObject* object, int vertex_count, int part, bool alpha_tested)
 {
     Render3DDrawOptions options;
     SDL_zero(options);
@@ -798,13 +873,9 @@ Render3DDrawOptions lighting_draw_options(const SceneObject* object, int vertex_
     }
 
     uint32_t key = bake_key(object->name);
-
-    if (object->mesh)
-    {
-        options.lightmap = find_lightmap(key, vertex_count);
-    }
-
+    options.lightmap = find_lightmap(key, vertex_count, part);
     options.hidden_from_view = editor_project.settings.occlusion_culling && !bake_object_visible(baked, key, culling_point);
+    options.static_shadows = !alpha_tested;
 
     return options;
 }

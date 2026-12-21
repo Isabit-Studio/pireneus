@@ -20,6 +20,7 @@ typedef struct
 {
     int alpha_mask;     // its alpha cuts out : some texels clearly transparent, others clearly opaque
     int normal_y_down;  // a normal map's green points down (DirectX's convention, a DDS file's) ; else up
+    int red_empty;      // its red is 0 everywhere : a packed map whose occlusion was never filled in
 } PbrTextureInfo;
 
 Texture* pbr_texture_load(const char* path, int srgb);

@@ -568,11 +568,13 @@ void render3d_add(Mesh* mesh, int first_index, int index_count, const float mode
         instance->lightmap[0] = gpu_buffer_index(lightmap->uvs);
         instance->lightmap[1] = gpu_texture_index(lightmap->texture);
         instance->lightmap[2] = 1;
+        instance->lightmap[3] = options->static_shadows ? 1u : 0u;
         SDL_memcpy(instance->lightmap_transform, lightmap->scale_offset, sizeof(instance->lightmap_transform));
     }
 
     draw->mesh = mesh;
     draw->hidden = options ? options->hidden_from_view : 0;
+    draw->static_shadow = options ? options->static_shadows : 0;
     draw->first_index = first_index;
     draw->index_count = index_count;
     draw->radius = -1.0f;
@@ -996,6 +998,7 @@ static void fill_frame(R3Frame* frame, const Mat4* view_projection, const Mat4* 
         frame->probe_layout[0] = probe_volume.table_offset;
         frame->probe_layout[1] = probe_volume.coarse_offset;
         frame->probe_layout[2] = probe_volume.bricks_offset;
+        frame->probe_layout[3] = probe_volume.sun_shadows ? 1u : 0u;
     }
 
     frame->volumetrics[0] = volumetrics_active() ? 1.0f : 0.0f;
@@ -1019,9 +1022,14 @@ static float halton(uint32_t index, uint32_t base)
     return result;
 }
 
-static void render_shadows(R3PassConstants* constants, const Cascade* cascades)
+int r3_sun_caster(const R3Draw* draw)
 {
-    for (int c = 0; c < r3.quality.shadow_cascades; c++)
+    return !(draw->static_shadow && has_probe_volume && probe_volume.sun_shadows);
+}
+
+static void render_shadows(R3PassConstants* constants, const Cascade* cascades, int cascade_count)
+{
+    for (int c = 0; c < cascade_count; c++)
     {
         GpuPassDesc pass;
         SDL_zero(pass);
@@ -1046,7 +1054,7 @@ static void render_shadows(R3PassConstants* constants, const Cascade* cascades)
 
             for (int i = 0; i < r3.draw_count; i++)
             {
-                if (r3_is_masked(i) == masked && draw_in_cascade(&r3.draws[i], &cascades[c]))
+                if (r3_is_masked(i) == masked && r3_sun_caster(&r3.draws[i]) && draw_in_cascade(&r3.draws[i], &cascades[c]))
                 {
                     constants->ids[3] = (uint32_t)i;
                     gpu_push_constants(constants, sizeof(*constants));
@@ -1323,14 +1331,25 @@ void render3d_render(int width, int height)
         }
     }
 
+    // With the sun's static shadows baked, the cascades only hold what moves (and what the bake leaves to
+    // them) : with nothing of the sort, no cascade is drawn or read at all.
+    int cascade_count = 0;
+
+    for (int i = 0; i < r3.draw_count && cascade_count == 0; i++)
+    {
+        cascade_count = r3_sun_caster(&r3.draws[i]) ? r3.quality.shadow_cascades : 0;
+    }
+
+    frame->shadow_params[2] = (float)cascade_count;
+
     float planes[R3_MAX_CASCADES][6][4];
 
-    for (int c = 0; c < r3.quality.shadow_cascades; c++)
+    for (int c = 0; c < cascade_count; c++)
     {
         cascade_planes(&cascades[c], planes[c]);
     }
 
-    r3.gpu_driven = r3_culling_prepare(&view_projection, planes, r3.quality.shadow_cascades);
+    r3.gpu_driven = r3_culling_prepare(&view_projection, planes, cascade_count);
 
     SDL_zero(stats);
     stats.gpu_driven = r3.gpu_driven;
@@ -1354,7 +1373,7 @@ void render3d_render(int width, int height)
         r3_culling_begin(&constants);
     }
 
-    render_shadows(&constants, cascades);
+    render_shadows(&constants, cascades, cascade_count);
     r3_lights_render_shadows(&constants);
 
     if (gi)

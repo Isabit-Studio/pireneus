@@ -1376,7 +1376,8 @@ void editor_draw_project_settings(void)
         if (ImGui::BeginTabItem("Lighting"))
         {
             BakeSettings* b = &s->bake;
-            ImGui::TextWrapped("Baked with Lighting > Bake lighting : lightmaps on the editable meshes, probes for the rest, occlusion culling.");
+            ImGui::TextWrapped("Baked with Lighting > Bake lighting : lightmaps on the static meshes and models, probes for the rest, occlusion culling. "
+                "Lights in Baked mode are then no longer drawn.");
             ImGui::SeparatorText("Lightmaps");
             changed |= ImGui::SliderFloat("Texels per meter", &b->texels_per_meter, 0.5f, 32.0f, "%.1f");
             static const char* const page_sizes[] = { "256", "512", "1024", "2048", "4096" };
@@ -1390,6 +1391,16 @@ void editor_draw_project_settings(void)
 
             changed |= ImGui::SliderInt("Samples", &b->samples, 8, 1024);
             changed |= ImGui::SliderInt("Bounces", &b->bounces, 1, 6);
+            bool sun_shadows = b->sun_shadows != 0;
+
+            if (ImGui::Checkbox("Static sun shadows", &sun_shadows))
+            {
+                b->sun_shadows = sun_shadows;
+                changed = true;
+            }
+
+            ImGui::SetItemTooltip("The sun's shadows from the static geometry, baked : the shadow maps then only draw what moves "
+                "(and alpha-tested foliage). Bake again after moving the sun");
             ImGui::SeparatorText("Probe volume");
             changed |= ImGui::SliderFloat("Spacing", &b->probe_spacing, 0.0f, 8.0f, "%.2f m");
             ImGui::SetItemTooltip("Where there's geometry ; four times coarser elsewhere. 0 : no probes");

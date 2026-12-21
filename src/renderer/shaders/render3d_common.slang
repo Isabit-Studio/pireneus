@@ -119,7 +119,8 @@ struct Frame
     float4 volumetrics;           // x : 1 if the volumetric pass replaces the analytic fog ; y : anisotropy ; z : intensity
     float4 probe_origin;          // xyz : the probe volume's corner ; w : its cells' size (0 : no volume)
     uint4 probe_grid;             // xyz : cells across X, Y, Z ; w : its buffer
-    uint4 probe_layout;           // offsets in that buffer : x cell table ; y coarse probes ; z bricks
+    uint4 probe_layout;           // offsets in that buffer : x cell table ; y coarse probes ; z bricks ; w : 1 if
+                                  // they hold the sun's static shadows (bake_sun_shadows()), then not in the cascades
     uint4 reflection_probes;      // x : how many ; y : their offset in g_buffers[ids.x]
     float4 gi_origin;             // realtime GI : xyz the probe grid's corner ; w its spacing (0 : off)
     uint4 gi_grid;                // xyz : probes across X, Y, Z ; w : rays per probe
@@ -138,7 +139,8 @@ struct Instance
     uint4 textures;      // x : base color ; y : normal ; z : metallic-roughness ; w : emissive
     uint4 textures2;     // x : occlusion
     float4 uv_transform; // xy : scale ; zw : offset
-    uint4 lightmap;      // x : its UVs (a float2 per vertex) ; y : its texture ; z : 1 if lit by it
+    uint4 lightmap;      // x : its UVs (a float2 per vertex) ; y : its texture ; z : 1 if lit by it ; w : 1 if its alpha
+                         // shadows it from the sun (the frame's probe_layout.w says whether that's in use)
     float4 lightmap_transform; // xy : scale ; zw : offset, into its page
 };
 
@@ -671,12 +673,13 @@ float local_shadow(Frame frame, Light light, float3 world, float3 normal, float 
 // lobe, and a validity : probes buried in geometry don't count. What lights the objects that have no
 // lightmap (models, anything moving), in both pipelines.
 
-static const uint PROBE_SIZE = 64u;         // 3 float4 of coefficients (r, g, b), 1 float4 : validity in x
+static const uint PROBE_SIZE = 64u;         // 3 float4 of coefficients (r, g, b), 1 float4 : validity in x, sun in y
 static const uint NO_BRICK = 0xFFFFFFFFu;
 
 struct ProbeSample
 {
     float3 irradiance;
+    float sun;         // visibility of the sun past the static geometry
     float weight;
 };
 
@@ -686,18 +689,22 @@ void add_probe(Frame frame, uint offset, float3 n, float weight, inout ProbeSamp
     float4 r = asfloat(g_buffers[buffer].Load4(offset));
     float4 g = asfloat(g_buffers[buffer].Load4(offset + 16u));
     float4 b = asfloat(g_buffers[buffer].Load4(offset + 32u));
-    float validity = asfloat(g_buffers[buffer].Load(offset + 48u));
+    float2 validity_sun = asfloat(g_buffers[buffer].Load2(offset + 48u));
+    float validity = validity_sun.x;
     float4 basis = float4(0.282095, 0.488603 * n.y, 0.488603 * n.z, 0.488603 * n.x);
 
     float w = weight * validity;
     s.irradiance += max(float3(dot(r, basis), dot(g, basis), dot(b, basis)), float3(0.0, 0.0, 0.0)) * w;
+    s.sun += validity_sun.y * w;
     s.weight += w;
 }
 
 // Irradiance / PI at a point, facing n ; `found` stays false outside the volume (or among buried probes).
-float3 probe_irradiance(Frame frame, float3 world, float3 n, out bool found)
+// `sun` : how much of the sun the static geometry lets through there (1 where unknown).
+float3 probe_irradiance(Frame frame, float3 world, float3 n, out bool found, out float sun)
 {
     found = false;
+    sun = 1.0;
     float cell_size = frame.probe_origin.w;
 
     if (cell_size <= 0.0)
@@ -722,6 +729,7 @@ float3 probe_irradiance(Frame frame, float3 world, float3 n, out bool found)
 
     ProbeSample s;
     s.irradiance = float3(0.0, 0.0, 0.0);
+    s.sun = 0.0;
     s.weight = 0.0;
 
     if (brick != NO_BRICK)
@@ -759,7 +767,22 @@ float3 probe_irradiance(Frame frame, float3 world, float3 n, out bool found)
     }
 
     found = true;
+    sun = s.sun / s.weight;
     return s.irradiance / s.weight;
+}
+
+// The sun's static shadows from the probes alone, where the frame uses them (1 elsewhere).
+float probe_sun_visibility(Frame frame, float3 world, float3 n)
+{
+    bool found = false;
+    float sun = 1.0;
+
+    if (frame.probe_layout.w != 0u)
+    {
+        probe_irradiance(frame, world, n, found, sun);
+    }
+
+    return sun;
 }
 
 // --- Realtime GI's probes (realtime_gi.slang updates them) --------------------------------------------
@@ -831,6 +854,7 @@ struct Surface
     float occlusion;         // the material's own
     float3 emissive;
     float3 baked;            // with a lightmap : its irradiance / PI, else x < 0
+    float baked_sun;         // the sun's static shadows from it, < 0 if it has none
 };
 
 // The material, applied to a surface seen along V (from the surface toward the eye).
@@ -910,10 +934,13 @@ Surface evaluate_surface(Instance instance, SurfaceInput input, float3 V)
     s.roughness = clamp(s.roughness, 0.045, 1.0);
 
     s.baked = float3(-1.0, 0.0, 0.0);
+    s.baked_sun = -1.0;
 
     if (instance.lightmap.z != 0u)
     {
-        s.baked = g_textures[NonUniformResourceIndex(instance.lightmap.y)].SampleLevel(g_sampler_linear, input.lightmap_uv, 0.0).rgb;
+        float4 lightmap = g_textures[NonUniformResourceIndex(instance.lightmap.y)].SampleLevel(g_sampler_linear, input.lightmap_uv, 0.0);
+        s.baked = lightmap.rgb;
+        s.baked_sun = instance.lightmap.w != 0u ? lightmap.a : -1.0;
     }
 
     return s;
@@ -1026,6 +1053,7 @@ float3 shade_surface_terms(Frame frame, Surface s, float ao, float3 V, float vie
     // else the environment's.
     bool baked = s.baked.x >= 0.0 || frame.gi_origin.w > 0.0;
     bool from_probes = false;
+    float probe_sun = -1.0;
     float3 irradiance;
 
     if (frame.gi_origin.w > 0.0)
@@ -1038,7 +1066,7 @@ float3 shade_surface_terms(Frame frame, Surface s, float ao, float3 V, float vie
     }
     else
     {
-        irradiance = probe_irradiance(frame, s.position, N, from_probes);
+        irradiance = probe_irradiance(frame, s.position, N, from_probes, probe_sun);
 
         if (!from_probes)
         {
@@ -1074,7 +1102,16 @@ float3 shade_surface_terms(Frame frame, Surface s, float ao, float3 V, float vie
 
     if (dot(N, L) > 0.0)
     {
-        float shadow = sun_shadow(frame, shadow_position, s.geometric_normal, view_length, pixel) * cloud_shadow(frame, s.position);
+        float shadow = sun_shadow(frame, shadow_position, s.geometric_normal, view_length, pixel);
+
+        // The static geometry's shadows, baked : the cascades only have what moves.
+        if (frame.probe_layout.w != 0u)
+        {
+            float baked_sun = s.baked_sun >= 0.0 ? s.baked_sun : probe_sun >= 0.0 ? probe_sun : probe_sun_visibility(frame, s.position, s.geometric_normal);
+            shadow = min(shadow, baked_sun);
+        }
+
+        shadow *= cloud_shadow(frame, s.position);
 
         if (shadow > 0.0)
         {

@@ -62,7 +62,9 @@ render3d_present();                                   // draws the result into t
 ## A frame
 
 1. **Shadows.**
-   - The sun: cascaded shadow maps (1 to 4), soft shadows with contact hardening (PCSS).
+   - The sun: cascaded shadow maps (1 to 4), soft shadows with contact hardening (PCSS). With
+     [static sun shadows](Baked-Lighting#static-sun-shadows) baked, only what moves is drawn into them,
+     and with nothing that moves, there are none.
    - Point and spot lights: an atlas of 8 x 8 tiles, one per spot light and six per point light. Only
      the most important lights in view get tiles. A tile is only drawn again when its light, or a
      caster within its reach, has changed: a static scene costs no shadow rendering at all.

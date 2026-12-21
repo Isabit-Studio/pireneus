@@ -115,6 +115,7 @@ typedef struct
     float radius;     // < 0 : no bounds, never culled
     float extent[3];  // world-space box : center +- extent
     int hidden;       // occlusion culling : not from the camera
+    int static_shadow; // its sun shadows are baked : not drawn into the cascades when they are in use
 } R3Draw;
 
 // The frame being rendered, as both pipelines see it.
@@ -157,6 +158,7 @@ void r3_destroy_target(Texture** texture);
 GpuPipeline* r3_screen_pipeline(const char* fragment_shader, GpuFormat format, GpuBlend blend);
 void r3_fullscreen_pass(Texture* target, GpuPipeline* pipeline, const R3PassConstants* constants);
 int r3_is_masked(int draw); // alpha-tested, with a texture to cut holes with
+int r3_sun_caster(const R3Draw* draw); // drawn into the sun's cascades : not when its shadows are baked and in use
 int r3_sphere_in_frustum(const float center[3], float radius, const Mat4* view_projection);
 // The same, for many spheres : the planes (left, right, bottom, top, near ; normalized) computed once.
 void r3_frustum_planes(const Mat4* view_projection, float planes[5][4]);
