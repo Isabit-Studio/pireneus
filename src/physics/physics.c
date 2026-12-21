@@ -174,6 +174,21 @@ static ObjectExtent object_extent(const SceneObject* object)
     return extent;
 }
 
+// Whether a model is this built-in primitive, flat or smooth.
+static int is_builtin(const char* model, const char* name)
+{
+    size_t prefix = SDL_strlen(SCENE_BUILTIN_PREFIX);
+    size_t length = SDL_strlen(name);
+
+    if (SDL_strncmp(model, SCENE_BUILTIN_PREFIX, prefix) != 0 || SDL_strncmp(model + prefix, name, length) != 0)
+    {
+        return 0;
+    }
+
+    const char* rest = model + prefix + length;
+    return rest[0] == '\0' || SDL_strcmp(rest, SCENE_BUILTIN_SMOOTH) == 0;
+}
+
 // What COLLIDER_AUTO means for this object.
 static int resolve_collider(const SceneObject* object)
 {
@@ -188,12 +203,12 @@ static int resolve_collider(const SceneObject* object)
         return object->body_type == SCENE_BODY_STATIC ? SCENE_COLLIDER_MESH : SCENE_COLLIDER_CONVEX;
     }
 
-    if (SDL_strcmp(object->model, SCENE_BUILTIN_PREFIX "sphere") == 0 || SDL_strcmp(object->model, SCENE_BUILTIN_PREFIX "ico-sphere") == 0)
+    if (is_builtin(object->model, "sphere") || is_builtin(object->model, "ico-sphere"))
     {
         return SCENE_COLLIDER_SPHERE;
     }
 
-    if (SDL_strcmp(object->model, SCENE_BUILTIN_PREFIX "cube") == 0 || SDL_strcmp(object->model, SCENE_BUILTIN_PREFIX "plane") == 0 || !object->model[0])
+    if (is_builtin(object->model, "cube") || is_builtin(object->model, "plane") || !object->model[0])
     {
         return SCENE_COLLIDER_BOX;
     }

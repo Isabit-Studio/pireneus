@@ -15,11 +15,13 @@ The editor (`examples/scene-editor/`) opens on a project, from the main menu or 
 
 ## Layout
 
-- **Menu bar**: File, Edit, View, Object, Lighting, Profiler, with Play, Pause and Step in the middle
-  (Ctrl+P). Object adds empties, point and spot lights, reflection probes, meshes and primitives.
+- **Menu bar**: File, Edit, View, Object, Lighting, Window, with Play, Pause and Step in the middle
+  (Ctrl+P). Object adds empties, point and spot lights, reflection probes, meshes and the
+  built-in primitives, flat or smooth shaded. Window opens and closes the Tools and Sky & Sun panels, and
+  its Profiler submenu the FPS counter and the detailed statistics.
 - **Panels**, dockable to the edges:
-  - Primitives: palette of the built-in primitives;
-  - Tools: objects mode snapping, grid, 2D view, sky and sun, controls help;
+  - Tools: objects mode snapping, grid, 2D view, controls help;
+  - Sky & Sun: skybox, sun, clouds;
   - Level and Materials: level editing;
   - 2D Views;
   - Hierarchy: Ctrl for multiple selection, eye icon to hide;
@@ -64,7 +66,7 @@ pauses while the camera orbits, pans or flies.
 
 ## Profiler
 
-The **Profiler** menu of the menu bar toggles two displays, independently:
+The **Window > Profiler** menu toggles two displays, independently:
 
 - **FPS counter**: frames per second and frame time, in the top-right corner of the 3D view.
 - **Detailed statistics**: a panel with:

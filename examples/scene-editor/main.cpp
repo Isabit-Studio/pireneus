@@ -80,6 +80,8 @@ int editor_dirty;
 bool editor_show_grid = true;
 bool editor_show_project_settings;
 bool editor_show_2d_views;
+bool editor_show_tools = true;
+bool editor_show_sky = true;
 bool editor_view_2d;
 bool editor_snap_enabled;
 float editor_snap_translation = 0.5f;
@@ -2363,9 +2365,9 @@ static void update(void)
     frame_matrices = matrices;
 
     draw_viewport(&matrices);
-    editor_draw_primitives_panel();
     editor_draw_level_panel();
     editor_draw_view_panel();
+    editor_draw_sky_panel();
     editor_draw_hierarchy();
     editor_draw_inspector();
     editor_draw_materials_panel();

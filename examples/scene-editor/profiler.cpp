@@ -1,4 +1,4 @@
-// The editor's profiler, toggled from the "Profiler" menu :
+// The editor's profiler, toggled from the "Window > Profiler" menu :
 // - a simple FPS counter, in a corner of the 3D view ;
 // - a detailed panel : frame time and its CPU breakdown, GPU time, process CPU usage, RAM and VRAM,
 //   draw counts, with graphs of the last frames.

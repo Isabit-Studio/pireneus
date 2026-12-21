@@ -41,6 +41,8 @@ extern int editor_dirty;
 extern bool editor_show_grid;
 extern bool editor_show_project_settings;
 extern bool editor_show_2d_views;
+extern bool editor_show_tools;
+extern bool editor_show_sky;
 extern bool editor_view_2d;
 extern bool editor_snap_enabled;
 extern float editor_snap_translation;
@@ -195,10 +197,10 @@ void editor_draw_2d_views(void);
 
 // --- Panels ---
 void editor_draw_main_menu(void);
-void editor_draw_primitives_panel(void);
 void editor_draw_hierarchy(void);
 void editor_draw_inspector(void);
-void editor_draw_view_panel(void);
+void editor_draw_view_panel(void);     // Tools
+void editor_draw_sky_panel(void);
 void editor_draw_project_settings(void);
 void editor_draw_asset_browser(void);
 
@@ -210,7 +212,7 @@ void profiler_frame_begin(void);    // first thing in update() : closes the prev
 void profiler_update_end(void);     // last thing in update()
 void profiler_render_begin(void);   // around render()
 void profiler_render_end(void);
-void profiler_draw_menu(void);      // the items of the menu bar's "Profiler" menu
+void profiler_draw_menu(void);      // the items of the "Window > Profiler" menu
 void profiler_draw(void);           // its windows, during update()
 
 void editor_asset_browser_init(void);

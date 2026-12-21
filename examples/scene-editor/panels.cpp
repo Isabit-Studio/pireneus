@@ -1,12 +1,10 @@
-// The editor's panels : main menu and play controls, primitives, hierarchy, inspector, project settings.
+// The editor's panels : main menu and play controls, tools, sky and sun, hierarchy, inspector, project settings.
 
 #include "editor.h"
 
 #include "example.h"
 #include "platforms/platforms_input.h"
 #include "renderer/render3d/render3d.h"
-
-#define PALETTE_ICON_SIZE 30.0f
 
 static bool toggle_button(const char* label, bool active, const char* tooltip)
 {
@@ -31,6 +29,30 @@ static bool toggle_button(const char* label, bool active, const char* tooltip)
 }
 
 // --- Main menu and toolbar --------------------------------------------------------------------
+
+// A submenu adding the built-in primitives, `suffix` choosing their shading (SCENE_BUILTIN_SMOOTH, or none).
+static void draw_primitives_menu(const char* title, const char* suffix)
+{
+    if (!ImGui::BeginMenu(title))
+    {
+        return;
+    }
+
+    for (int kind = 0; kind < PRIMITIVE_COUNT; kind++)
+    {
+        char label[64];
+        SDL_snprintf(label, sizeof(label), "%s  %s", primitive_infos[kind].icon, primitive_infos[kind].label);
+
+        if (ImGui::MenuItem(label))
+        {
+            char path[64];
+            SDL_snprintf(path, sizeof(path), SCENE_BUILTIN_PREFIX "%s%s", primitive_infos[kind].id, suffix);
+            editor_add_model(path, primitive_infos[kind].label);
+        }
+    }
+
+    ImGui::EndMenu();
+}
 
 void editor_draw_main_menu(void)
 {
@@ -193,18 +215,8 @@ void editor_draw_main_menu(void)
 
             ImGui::Separator();
 
-            for (int kind = 0; kind < PRIMITIVE_COUNT; kind++)
-            {
-                char label[64];
-                SDL_snprintf(label, sizeof(label), "%s  %s", primitive_infos[kind].icon, primitive_infos[kind].label);
-
-                if (ImGui::MenuItem(label))
-                {
-                    char path[64];
-                    SDL_snprintf(path, sizeof(path), SCENE_BUILTIN_PREFIX "%s", primitive_infos[kind].id);
-                    editor_add_model(path, primitive_infos[kind].label);
-                }
-            }
+            draw_primitives_menu(ICON_SHAPES "  Flat Primitives", "");
+            draw_primitives_menu(ICON_SHAPES "  Smooth Primitives", SCENE_BUILTIN_SMOOTH);
 
             ImGui::EndMenu();
         }
@@ -215,9 +227,18 @@ void editor_draw_main_menu(void)
             ImGui::EndMenu();
         }
 
-        if (ImGui::BeginMenu("Profiler"))
+        if (ImGui::BeginMenu("Window"))
         {
-            profiler_draw_menu();
+            ImGui::MenuItem("Tools", NULL, &editor_show_tools);
+            ImGui::MenuItem("Sky & Sun", NULL, &editor_show_sky);
+            ImGui::Separator();
+
+            if (ImGui::BeginMenu("Profiler"))
+            {
+                profiler_draw_menu();
+                ImGui::EndMenu();
+            }
+
             ImGui::EndMenu();
         }
 
@@ -270,51 +291,107 @@ void editor_draw_main_menu(void)
     }
 }
 
-void editor_draw_primitives_panel(void)
+void editor_draw_sky_panel(void)
 {
-    ImGui::SetNextWindowPos(ImVec2(12, 50), ImGuiCond_FirstUseEver);
-    ImGui::Begin(ICON_SHAPES " Primitives", NULL, ImGuiWindowFlags_AlwaysAutoResize);
-
-    ImGui::BeginDisabled(editor_is_playing());
-
-    for (int kind = 0; kind < PRIMITIVE_COUNT; kind++)
+    if (!editor_show_sky)
     {
-        if (kind % 4 != 0)
+        return;
+    }
+
+    ImGui::SetNextWindowPos(ImVec2(12, 180), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver); // the Level panel is right below
+
+    if (!ImGui::Begin(ICON_SUN " Sky & Sun", &editor_show_sky, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        ImGui::End();
+        return;
+    }
+
+    Scene* scene = &editor_scene;
+    bool edited = false;
+
+    char label[SCENE_PATH_SIZE + 32];
+    SDL_snprintf(label, sizeof(label), "%s", scene->skybox[0] ? scene->skybox : "(procedural sky)");
+    ImGui::Button(label, ImVec2(240, 0));
+
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Drop a skybox from the asset browser here");
+    }
+
+    const char* dropped = editor_accept_asset(ASSET_SKYBOX);
+
+    if (dropped)
+    {
+        editor_begin_edit();
+        SDL_snprintf(scene->skybox, sizeof(scene->skybox), "%s", dropped);
+    }
+
+    if (scene->skybox[0])
+    {
+        ImGui::SameLine();
+
+        if (ImGui::Button(ICON_TRASH "##no_sky"))
         {
-            ImGui::SameLine();
+            editor_begin_edit();
+            scene->skybox[0] = '\0';
         }
 
-        ImGui::PushID(kind);
-        ImGui::BeginGroup();
+        bool from_environment = scene->use_environment_sun != 0;
 
-        // 1.92 fonts can be drawn at any size : big icons without a second font.
-        ImGui::PushFont(NULL, PALETTE_ICON_SIZE);
-        bool clicked = ImGui::Button(primitive_infos[kind].icon, ImVec2(64, 52));
-        ImGui::PopFont();
-
-        float label_width = ImGui::CalcTextSize(primitive_infos[kind].label).x;
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + SDL_max(0.0f, (64.0f - label_width) * 0.5f));
-        ImGui::TextUnformatted(primitive_infos[kind].label);
-
-        ImGui::EndGroup();
-        ImGui::PopID();
-
-        if (clicked)
+        if (ImGui::Checkbox("Sun from the skybox", &from_environment))
         {
-            char path[64];
-            SDL_snprintf(path, sizeof(path), SCENE_BUILTIN_PREFIX "%s", primitive_infos[kind].id);
-            editor_add_model(path, primitive_infos[kind].label);
+            editor_begin_edit();
+            scene->use_environment_sun = from_environment;
         }
     }
 
+    ImGui::SliderAngle("Sun yaw", &scene->sun_yaw, -180.0f, 180.0f);
+    edited |= ImGui::IsItemActivated();
+    ImGui::SliderAngle("Sun elevation", &scene->sun_pitch, -5.0f, 89.0f);
+    edited |= ImGui::IsItemActivated();
+    ImGui::SliderFloat("Sun intensity", &scene->sun_intensity, 0.0f, 3.0f, "%.2f");
+    edited |= ImGui::IsItemActivated();
+
+    ImGui::SeparatorText("Clouds");
+    SceneClouds* clouds = &scene->clouds;
+    ImGui::SliderFloat("Coverage", &clouds->coverage, 0.0f, 1.0f, "%.2f");
+    edited |= ImGui::IsItemActivated();
+    ImGui::BeginDisabled(clouds->coverage <= 0.0f);
+    ImGui::SliderFloat("Density", &clouds->density, 0.05f, 2.0f, "%.2f");
+    edited |= ImGui::IsItemActivated();
+    ImGui::DragFloat("Altitude", &clouds->altitude, 10.0f, 50.0f, 10000.0f, "%.0f m");
+    edited |= ImGui::IsItemActivated();
+    ImGui::DragFloat("Scale", &clouds->scale, 5.0f, 20.0f, 20000.0f, "%.0f m");
+    edited |= ImGui::IsItemActivated();
+    ImGui::DragFloat2("Wind", clouds->wind, 0.1f, -100.0f, 100.0f, "%.1f m/s");
+    edited |= ImGui::IsItemActivated();
+    ImGui::SliderFloat("Shadows", &clouds->shadows, 0.0f, 1.0f, "%.2f");
+    edited |= ImGui::IsItemActivated();
     ImGui::EndDisabled();
+
+    if (edited)
+    {
+        editor_begin_edit();
+    }
+
     ImGui::End();
 }
 
 void editor_draw_view_panel(void)
 {
-    ImGui::SetNextWindowPos(ImVec2(12, 240), ImGuiCond_FirstUseEver);
-    ImGui::Begin("Tools", NULL, ImGuiWindowFlags_AlwaysAutoResize);
+    if (!editor_show_tools)
+    {
+        return;
+    }
+
+    ImGui::SetNextWindowPos(ImVec2(12, 50), ImGuiCond_FirstUseEver);
+
+    if (!ImGui::Begin("Tools", &editor_show_tools, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        ImGui::End();
+        return;
+    }
 
     // The objects mode's own snapping (the meshes modes snap to the grid, see the Level panel).
     bool shift_held = ImGui::GetIO().KeyShift && editor_selection_mode == SELECT_OBJECTS;
@@ -341,77 +418,6 @@ void editor_draw_view_panel(void)
     ImGui::Checkbox("2D view", &editor_view_2d);
     ImGui::SameLine();
     ImGui::Checkbox("2D panels", &editor_show_2d_views);
-
-    if (ImGui::CollapsingHeader("Sky & sun"))
-    {
-        Scene* scene = &editor_scene;
-        bool edited = false;
-
-        char label[SCENE_PATH_SIZE + 32];
-        SDL_snprintf(label, sizeof(label), "%s", scene->skybox[0] ? scene->skybox : "(procedural sky)");
-        ImGui::Button(label, ImVec2(240, 0));
-
-        if (ImGui::IsItemHovered())
-        {
-            ImGui::SetTooltip("Drop a skybox from the asset browser here");
-        }
-
-        const char* dropped = editor_accept_asset(ASSET_SKYBOX);
-
-        if (dropped)
-        {
-            editor_begin_edit();
-            SDL_snprintf(scene->skybox, sizeof(scene->skybox), "%s", dropped);
-        }
-
-        if (scene->skybox[0])
-        {
-            ImGui::SameLine();
-
-            if (ImGui::Button(ICON_TRASH "##no_sky"))
-            {
-                editor_begin_edit();
-                scene->skybox[0] = '\0';
-            }
-
-            bool from_environment = scene->use_environment_sun != 0;
-
-            if (ImGui::Checkbox("Sun from the skybox", &from_environment))
-            {
-                editor_begin_edit();
-                scene->use_environment_sun = from_environment;
-            }
-        }
-
-        ImGui::SliderAngle("Sun yaw", &scene->sun_yaw, -180.0f, 180.0f);
-        edited |= ImGui::IsItemActivated();
-        ImGui::SliderAngle("Sun elevation", &scene->sun_pitch, -5.0f, 89.0f);
-        edited |= ImGui::IsItemActivated();
-        ImGui::SliderFloat("Sun intensity", &scene->sun_intensity, 0.0f, 3.0f, "%.2f");
-        edited |= ImGui::IsItemActivated();
-
-        ImGui::SeparatorText("Clouds");
-        SceneClouds* clouds = &scene->clouds;
-        ImGui::SliderFloat("Coverage", &clouds->coverage, 0.0f, 1.0f, "%.2f");
-        edited |= ImGui::IsItemActivated();
-        ImGui::BeginDisabled(clouds->coverage <= 0.0f);
-        ImGui::SliderFloat("Density", &clouds->density, 0.05f, 2.0f, "%.2f");
-        edited |= ImGui::IsItemActivated();
-        ImGui::DragFloat("Altitude", &clouds->altitude, 10.0f, 50.0f, 10000.0f, "%.0f m");
-        edited |= ImGui::IsItemActivated();
-        ImGui::DragFloat("Scale", &clouds->scale, 5.0f, 20.0f, 20000.0f, "%.0f m");
-        edited |= ImGui::IsItemActivated();
-        ImGui::DragFloat2("Wind", clouds->wind, 0.1f, -100.0f, 100.0f, "%.1f m/s");
-        edited |= ImGui::IsItemActivated();
-        ImGui::SliderFloat("Shadows", &clouds->shadows, 0.0f, 1.0f, "%.2f");
-        edited |= ImGui::IsItemActivated();
-        ImGui::EndDisabled();
-
-        if (edited)
-        {
-            editor_begin_edit();
-        }
-    }
 
     if (ImGui::CollapsingHeader("Controls"))
     {

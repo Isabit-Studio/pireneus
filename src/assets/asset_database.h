@@ -16,7 +16,8 @@ extern "C" {
 
 // The current project's assets : everything under its Assets folder, classified by type, and a cache of
 // what's been loaded from them. Assets are known by their path relative to the project's root, with
-// forward slashes (e.g. "Assets/Models/crate.fbx") ; "builtin/cube" names a model built into the engine.
+// forward slashes (e.g. "Assets/Models/crate.fbx") ; "builtin/cube" names a model built into the engine
+// (flat shaded ; "builtin/cube_smooth" : smooth).
 
 #define ASSET_PATH_SIZE 192
 

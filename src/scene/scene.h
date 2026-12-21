@@ -17,8 +17,10 @@ extern "C" {
 #define SCENE_MAX_OBJECTS 1024
 #define SCENE_PATH_SIZE 192
 
-// A model built into the engine rather than imported into the project.
+// A model built into the engine rather than imported into the project : "builtin/sphere", flat shaded, or
+// "builtin/sphere_smooth".
 #define SCENE_BUILTIN_PREFIX "builtin/"
+#define SCENE_BUILTIN_SMOOTH "_smooth"
 
 typedef enum
 {

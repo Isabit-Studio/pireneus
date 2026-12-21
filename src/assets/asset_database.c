@@ -311,7 +311,13 @@ void asset_absolute_path(const char* path, char* out, int out_size)
     if (SDL_strncmp(path, SCENE_BUILTIN_PREFIX, SDL_strlen(SCENE_BUILTIN_PREFIX)) == 0)
     {
         const char* base_path = SDL_GetBasePath();
-        SDL_snprintf(out, (size_t)out_size, "%s" BUILTIN_DIRECTORY "%s.fbx", base_path ? base_path : "", path + SDL_strlen(SCENE_BUILTIN_PREFIX));
+        const char* name = path + SDL_strlen(SCENE_BUILTIN_PREFIX);
+        size_t length = SDL_strlen(name);
+        size_t suffix = SDL_strlen(SCENE_BUILTIN_SMOOTH);
+        int smooth = length > suffix && SDL_strcmp(name + length - suffix, SCENE_BUILTIN_SMOOTH) == 0;
+
+        SDL_snprintf(out, (size_t)out_size, smooth ? "%s" BUILTIN_DIRECTORY "Smooth/%s.fbx" : "%s" BUILTIN_DIRECTORY "Flat/%s_flat.fbx",
+            base_path ? base_path : "", name);
         return;
     }
 

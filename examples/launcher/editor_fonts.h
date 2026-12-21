@@ -35,6 +35,7 @@
 #define ICON_EARTH "\xee\x87\xb3"       // U+E1F3
 #define ICON_AXIS_3D "\xee\x8b\xbe"     // U+E2FE
 #define ICON_SHAPES "\xee\x92\xb3"      // U+E4B3
+#define ICON_SUN "\xee\x85\xb8"         // U+E178
 #define ICON_ARROW_LEFT "\xee\x81\x88"  // U+E048
 #define ICON_PLAY "\xee\x84\xbc" // U+E13C
 #define ICON_PAUSE "\xee\x84\xae" // U+E12E

@@ -45,8 +45,8 @@ project and Forward+ in a 3D one.
 - **Caches**, loaded on demand: models (GPU and CPU, for picking and physics), textures, thumbnails,
   environments, sounds.
 - **Built-in assets**:
-  - `builtin/<name>`: the primitives of `resources/3D-test/Primitives` (cube, plane, cylinder, cone,
-    sphere, ico sphere, torus).
+  - `builtin/<name>`: the primitives of `resources/3D-test/Primitives` (`cube`, `plane`, `cylinder`,
+    `cone`, `sphere`, `ico-sphere`, `torus`), flat shaded; `builtin/<name>_smooth`: smooth shaded.
   - `builtin/materials/dev_*`: the level editor's "dev" materials. They are generated at startup: a
     1 m tile with lines every 25 cm, in grey, light grey, dark grey, orange, blue, green, red and
     yellow.
