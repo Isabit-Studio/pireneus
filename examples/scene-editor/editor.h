@@ -144,7 +144,9 @@ int lighting_light_baked_out(const SceneObject* object); // a baked light, alrea
 Render3DDrawOptions lighting_draw_options(const SceneObject* object, int vertex_count, int part, bool alpha_tested);
 int lighting_is_baking(void);
 void lighting_shutdown(void);
-int lighting_shown_probes(Vec3 center, BakeProbe* out_probes, int max); // the baked probes to draw over the view, 0 unless asked for
+const BakeResult* lighting_baked(void);    // the scene's bake, NULL if there's none in use
+unsigned lighting_bake_number(void);       // changes with it
+GpuBuffer* lighting_probe_points(int* out_probe_count, int* out_brick_count); // for Render3DDebug::probe_points ; NULL : no volume
 void lighting_add_reflection_probes(void); // the baked ones, to this frame's render
 int lighting_capture_render(void);         // capturing reflection probes : renders a face instead of the view ; 1 if it did
 int editor_render_capture(const Render3DCamera* camera, int size); // main.cpp : the scene into render3d_hdr_image()
@@ -215,6 +217,16 @@ void profiler_render_begin(void);   // around render()
 void profiler_render_end(void);
 void profiler_draw_menu(void);      // the items of the "Window > Profiler" menu
 void profiler_draw(void);           // its windows, during update()
+
+// --- Rendering debug tools (render_debug.cpp) ---
+void render_debug_draw_menu(void);          // the items of the "View > Debug View" menu
+void render_debug_draw_window_menu(void);   // its windows, in the "Window" menu
+void render_debug_draw(void);               // those windows, during update()
+void render_debug_draw_legend(ImDrawList* draw_list, ImVec2 view_min, ImVec2 view_size); // over the 3D view
+void render_debug_apply(bool capture);      // before a frame of the scene is rendered ; `capture` : for a reflection probe
+bool render_debug_probes_shown(void);
+void render_debug_show_probes(bool shown);
+void render_debug_shutdown(void);
 
 void editor_asset_browser_init(void);
 void editor_asset_browser_shutdown(void);

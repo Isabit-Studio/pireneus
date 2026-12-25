@@ -3471,16 +3471,15 @@ typedef struct
 {
     const BakeProbeVolume* volume;
     const uint8_t* data;
-    const float* point;
-    float radius;
-    BakeProbe* out;
-    int max;
-    int count;
-} ProbeSearch;
+    BakeProbePoint* probes;
+    BakeProbeBrick* bricks;
+    int probe_count;
+    int brick_count;
+} LayoutWalk;
 
-static void search_brick(ProbeSearch* search, uint32_t brick, uint32_t block, const float corner[3], int level)
+static void walk_brick(LayoutWalk* walk, uint32_t brick, uint32_t block, const float corner[3], int level)
 {
-    const BakeProbeVolume* volume = search->volume;
+    const BakeProbeVolume* volume = walk->volume;
     float spacing = volume->spacing * (float)level_step[level];
 
     if (brick == NO_BRICK || volume->probes_offset + ((uint64_t)brick + 1) * BRICK_PROBES * PROBE_BYTES > volume->size)
@@ -3488,71 +3487,82 @@ static void search_brick(ProbeSearch* search, uint32_t brick, uint32_t block, co
         return;
     }
 
-    for (int a = 0; a < 3; a++)
-    {
-        if (corner[a] > search->point[a] + search->radius || corner[a] + spacing * 3.0f < search->point[a] - search->radius)
-        {
-            return;
-        }
-    }
+    // Its probes around the intervals that no finer brick covers.
+    uint8_t used[BRICK_PROBES] = { 0 };
+    int any_used = 0;
 
-    // The probes at the low corner of each of its intervals : the others are its neighbors'.
     for (int i = 0; i < BRICK_CHILDREN; i++)
     {
         int cell[3] = { i % 3, i / 3 % 3, i / 9 };
-        float position[3];
-        float d2 = 0.0f;
-
-        for (int a = 0; a < 3; a++)
-        {
-            position[a] = corner[a] + (float)cell[a] * spacing;
-            d2 += (position[a] - search->point[a]) * (position[a] - search->point[a]);
-        }
-
         uint64_t reference = volume->blocks_offset + ((uint64_t)block * BRICK_CHILDREN + (uint64_t)i) * 8u;
 
         if (level > 0 && block != NO_BRICK && reference + 8u <= volume->probes_offset)
         {
             uint32_t child[2];
-            SDL_memcpy(child, search->data + reference, sizeof(child));
+            SDL_memcpy(child, walk->data + reference, sizeof(child));
 
             if (child[0] != NO_BRICK)
             {
-                search_brick(search, child[0], child[1], position, level - 1);
+                const float position[3] = { corner[0] + (float)cell[0] * spacing, corner[1] + (float)cell[1] * spacing, corner[2] + (float)cell[2] * spacing };
+                walk_brick(walk, child[0], child[1], position, level - 1);
                 continue;
             }
         }
 
-        if (d2 > search->radius * search->radius || search->count >= search->max)
+        for (int c = 0; c < 8; c++)
+        {
+            used[((cell[2] + (c >> 2)) * 4 + cell[1] + ((c >> 1) & 1)) * 4 + cell[0] + (c & 1)] = 1;
+        }
+
+        any_used = 1;
+    }
+
+    if (!any_used)
+    {
+        return;
+    }
+
+    if (walk->bricks)
+    {
+        BakeProbeBrick* out = &walk->bricks[walk->brick_count];
+        SDL_memcpy(out->corner, corner, sizeof(out->corner));
+        out->level = (uint32_t)level;
+    }
+
+    walk->brick_count++;
+
+    for (int p = 0; p < BRICK_PROBES; p++)
+    {
+        if (!used[p])
         {
             continue;
         }
 
-        uint16_t values[PROBE_BYTES / 2];
-        size_t index = (size_t)brick * BRICK_PROBES + (size_t)((cell[2] * 4 + cell[1]) * 4 + cell[0]);
-        SDL_memcpy(values, search->data + volume->probes_offset + index * PROBE_BYTES, sizeof(values));
-
-        BakeProbe* probe = &search->out[search->count++];
-        SDL_memcpy(probe->position, position, sizeof(position));
-        probe->spacing = spacing;
-        probe->valid = half_to_float(values[16]) > DILATED_VALIDITY * 2.0f;
-
-        for (int c = 0; c < 3; c++)
+        if (walk->probes)
         {
-            probe->irradiance[c] = SDL_max(0.0f, half_to_float(values[c * 4]) * 0.282095f);
+            BakeProbePoint* out = &walk->probes[walk->probe_count];
+            out->position[0] = corner[0] + (float)(p % 4) * spacing;
+            out->position[1] = corner[1] + (float)(p / 4 % 4) * spacing;
+            out->position[2] = corner[2] + (float)(p / 16) * spacing;
+            out->probe = (brick * BRICK_PROBES + (uint32_t)p) | (uint32_t)level << 30;
         }
+
+        walk->probe_count++;
     }
 }
 
-int bake_probes_near(const BakeResult* result, const float point[3], float radius, BakeProbe* out_probes, int max)
+int bake_probe_layout(const BakeResult* result, BakeProbePoint* out_probes, int* out_probe_count, BakeProbeBrick* out_bricks, int* out_brick_count)
 {
+    *out_probe_count = 0;
+    *out_brick_count = 0;
+
     if (!result->has_probes)
     {
         return 0;
     }
 
     const BakeProbeVolume* volume = &result->probes;
-    ProbeSearch search = { volume, result->probe_data, point, radius, out_probes, max, 0 };
+    LayoutWalk walk = { volume, result->probe_data, out_probes, out_bricks, 0, 0 };
     float size = volume->spacing * (float)level_step[volume->levels];
 
     for (int c = 0; c < volume->cells[0] * volume->cells[1] * volume->cells[2]; c++)
@@ -3567,10 +3577,12 @@ int bake_probes_near(const BakeResult* result, const float point[3], float radiu
         }
 
         SDL_memcpy(reference, result->probe_data + (size_t)c * 8, sizeof(reference));
-        search_brick(&search, reference[0], reference[1], corner, volume->levels - 1);
+        walk_brick(&walk, reference[0], reference[1], corner, volume->levels - 1);
     }
 
-    return search.count;
+    *out_probe_count = walk.probe_count;
+    *out_brick_count = walk.brick_count;
+    return 1;
 }
 
 int bake_object_visible(const BakeResult* result, uint32_t key, const float point[3])

@@ -308,9 +308,8 @@ float2 vogel_disk(int index, int count, float phi)
     return r * float2(cos(angle), sin(angle));
 }
 
-// 1 = lit, 0 = in shadow : cascaded shadow maps with percentage-closer soft shadows, the penumbra widening
-// with the distance to the occluder (contact hardening).
-float sun_shadow(Frame frame, float3 world, float3 normal, float view_distance, float2 pixel)
+// The sun's shadow cascade at this distance, -1 past the last one (or without any).
+int shadow_cascade(Frame frame, float view_distance)
 {
     int cascade_count = int(frame.shadow_params.z);
     int cascade = 0;
@@ -323,7 +322,16 @@ float sun_shadow(Frame frame, float3 world, float3 normal, float view_distance, 
         }
     }
 
-    if (cascade_count == 0 || view_distance > frame.cascade_far[cascade_count - 1])
+    return cascade_count == 0 || view_distance > frame.cascade_far[cascade_count - 1] ? -1 : cascade;
+}
+
+// 1 = lit, 0 = in shadow : cascaded shadow maps with percentage-closer soft shadows, the penumbra widening
+// with the distance to the occluder (contact hardening).
+float sun_shadow(Frame frame, float3 world, float3 normal, float view_distance, float2 pixel)
+{
+    int cascade = shadow_cascade(frame, view_distance);
+
+    if (cascade < 0)
     {
         return 1.0;
     }
@@ -686,6 +694,7 @@ float local_shadow(Frame frame, Light light, float3 world, float3 normal, float 
 static const uint PROBE_SIZE = 36u;
 static const uint BRICK_PROBES = 64u;
 static const uint NO_BRICK = 0xFFFFFFFFu;
+static const float PROBE_BURIED_VALIDITY = 0.004; // at most this : in geometry, its light filled in from around (bake.c)
 
 struct ProbeSample
 {
@@ -700,6 +709,69 @@ float4 unpack_halves(uint2 packed)
     return float4(f16tof32(packed.x & 0xFFFFu), f16tof32(packed.x >> 16), f16tof32(packed.y & 0xFFFFu), f16tof32(packed.y >> 16));
 }
 
+// The finest brick at a point.
+struct ProbeBrick
+{
+    uint index;
+    float3 f;          // the point in it, 0 to 1
+    float size;        // meters
+    int depth;         // how many times it was split from a root cell
+};
+
+// Where the volume is looked up for a surface : off it a little, along its normal and toward the eye, for
+// lookups not to reach into the wall behind.
+float3 probe_lookup_position(Frame frame, float3 world, float3 n)
+{
+    return world + n * frame.probe_params.x + normalize(frame.camera_position.xyz - world + 1e-5) * frame.probe_params.y;
+}
+
+// false : outside the volume.
+bool find_probe_brick(Frame frame, float3 position, out ProbeBrick result)
+{
+    result.index = 0u;
+    result.f = float3(0.0, 0.0, 0.0);
+    result.size = frame.probe_origin.w;
+    result.depth = 0;
+
+    if (result.size <= 0.0)
+    {
+        return false;
+    }
+
+    float3 local = (position - frame.probe_origin.xyz) / result.size;
+    int3 cells = int3(frame.probe_grid.xyz);
+
+    if (any(local < 0.0) || any(local >= float3(cells)))
+    {
+        return false;
+    }
+
+    uint buffer = frame.probe_grid.w;
+    int3 cell = min(int3(floor(local)), cells - 1);
+    result.f = saturate(local - float3(cell));
+    uint2 brick = g_buffers[buffer].Load2(uint((cell.z * cells.y + cell.y) * cells.x + cell.x) * 8u);
+
+    // Down to the finest brick there : x is a brick, y its block of children.
+    for (uint level = 1u; level < frame.probe_layout.x && brick.y != NO_BRICK; level++)
+    {
+        int3 c = min(int3(floor(result.f * 3.0)), int3(2, 2, 2));
+        uint2 child = g_buffers[buffer].Load2(frame.probe_layout.y + (brick.y * 27u + uint((c.z * 3 + c.y) * 3 + c.x)) * 8u);
+
+        if (child.x == NO_BRICK)
+        {
+            break;
+        }
+
+        brick = child;
+        result.f = saturate(result.f * 3.0 - float3(c));
+        result.size /= 3.0;
+        result.depth++;
+    }
+
+    result.index = brick.x;
+    return true;
+}
+
 // At a point, facing n (zero : no surface, a point of the air).
 ProbeSample sample_probes(Frame frame, float3 world, float3 n)
 {
@@ -709,56 +781,22 @@ ProbeSample sample_probes(Frame frame, float3 world, float3 n)
     s.sun = 0.0;
     s.weight = 0.0;
 
-    float size = frame.probe_origin.w;
+    float3 biased = any(n != 0.0) ? probe_lookup_position(frame, world, n) : world;
+    ProbeBrick brick;
 
-    if (size <= 0.0)
-    {
-        return s;
-    }
-
-    // Off the surface a little, along its normal and toward the eye : lookups don't reach into the wall behind.
-    float3 biased = world;
-
-    if (any(n != 0.0))
-    {
-        biased += n * frame.probe_params.x + normalize(frame.camera_position.xyz - world + 1e-5) * frame.probe_params.y;
-    }
-
-    float3 local = (biased - frame.probe_origin.xyz) / size;
-    int3 cells = int3(frame.probe_grid.xyz);
-
-    if (any(local < 0.0) || any(local >= float3(cells)))
+    if (!find_probe_brick(frame, biased, brick))
     {
         return s;
     }
 
     uint buffer = frame.probe_grid.w;
-    int3 cell = min(int3(floor(local)), cells - 1);
-    float3 f = saturate(local - float3(cell));
-    uint2 brick = g_buffers[buffer].Load2(uint((cell.z * cells.y + cell.y) * cells.x + cell.x) * 8u);
-
-    // Down to the finest brick there : x is a brick, y its block of children.
-    for (uint level = 1u; level < frame.probe_layout.x && brick.y != NO_BRICK; level++)
-    {
-        int3 c = min(int3(floor(f * 3.0)), int3(2, 2, 2));
-        uint2 child = g_buffers[buffer].Load2(frame.probe_layout.y + (brick.y * 27u + uint((c.z * 3 + c.y) * 3 + c.x)) * 8u);
-
-        if (child.x == NO_BRICK)
-        {
-            break;
-        }
-
-        brick = child;
-        f = saturate(f * 3.0 - float3(c));
-        size /= 3.0;
-    }
 
     // Between its eight probes around the point, 3 intervals across.
-    float3 fine = f * 3.0;
+    float3 fine = brick.f * 3.0;
     int3 base = min(int3(floor(fine)), int3(2, 2, 2));
     float3 t = fine - float3(base);
-    float spacing = size / 3.0;
-    uint brick_offset = frame.probe_layout.z + brick.x * BRICK_PROBES * PROBE_SIZE;
+    float spacing = brick.size / 3.0;
+    uint brick_offset = frame.probe_layout.z + brick.index * BRICK_PROBES * PROBE_SIZE;
     float4 basis = float4(0.282095, 0.488603 * n.y, 0.488603 * n.z, 0.488603 * n.x);
 
     for (int i = 0; i < 8; i++)
@@ -796,6 +834,25 @@ ProbeSample sample_probes(Frame frame, float3 world, float3 n)
     s.sky = max(s.sky / s.weight, 0.0);
     s.sun /= s.weight;
     return s;
+}
+
+// How much of what is interpolated at a point comes from valid probes, 0 to 1 (the debug views').
+float probe_validity(Frame frame, ProbeBrick brick)
+{
+    float3 fine = brick.f * 3.0;
+    int3 base = min(int3(floor(fine)), int3(2, 2, 2));
+    float3 t = fine - float3(base);
+    float sum = 0.0;
+
+    for (int i = 0; i < 8; i++)
+    {
+        int3 corner = base + int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+        float3 w3 = lerp(1.0 - t, t, float3(corner - base));
+        uint offset = frame.probe_layout.z + (brick.index * BRICK_PROBES + uint((corner.z * 4 + corner.y) * 4 + corner.x)) * PROBE_SIZE;
+        sum += w3.x * w3.y * w3.z * f16tof32(g_buffers[frame.probe_grid.w].Load(offset + 32u) & 0xFFFFu);
+    }
+
+    return saturate(sum);
 }
 
 // What the sky's change since the bake adds (or takes) there : only the difference goes through the
@@ -1083,6 +1140,76 @@ float3 environment_reflection(Frame frame, float3 position, float3 N, float3 V, 
     return sum + sky * (1.0 - weight_sum);
 }
 
+// The diffuse light from afar that a surface gets, and where from.
+static const uint INDIRECT_ENVIRONMENT = 0u;
+static const uint INDIRECT_REALTIME = 1u;
+static const uint INDIRECT_LIGHTMAP = 2u;
+static const uint INDIRECT_PROBES = 3u;
+
+struct IndirectLight
+{
+    float3 irradiance; // / PI
+    uint source;
+    float probe_sun;   // from the probes : the sun's visibility they hold ; < 0 : not looked up
+};
+
+// Realtime GI's probes, else baked into the lightmap, or the probe volume, else the environment's.
+IndirectLight indirect_light(Frame frame, Surface s, float3 N)
+{
+    IndirectLight light;
+    light.source = INDIRECT_ENVIRONMENT;
+    light.probe_sun = -1.0;
+
+    if (frame.gi_origin.w > 0.0)
+    {
+        light.source = INDIRECT_REALTIME;
+        light.irradiance = gi_irradiance_from(frame, frame.gi_textures, s.position, N);
+    }
+    else if (s.baked.x >= 0.0)
+    {
+        light.source = INDIRECT_LIGHTMAP;
+        light.irradiance = s.baked;
+
+        // The lightmap has the sky it was baked with : what changed since comes through the probes.
+        if (frame.probe_params.z > 0.0)
+        {
+            light.irradiance = max(light.irradiance + probe_sky_change(frame, sample_probes(frame, s.position, N), N), float3(0.0, 0.0, 0.0));
+        }
+    }
+    else
+    {
+        bool from_probes;
+        light.irradiance = probe_irradiance(frame, s.position, N, from_probes, light.probe_sun);
+
+        if (from_probes)
+        {
+            light.source = INDIRECT_PROBES;
+        }
+        else
+        {
+            light.irradiance = sh_irradiance(frame, N) * frame.environment.x;
+        }
+    }
+
+    return light;
+}
+
+// How much of the sun reaches a surface facing it.
+float sun_visibility(Frame frame, Surface s, IndirectLight indirect, float3 shadow_position, float view_length, float2 pixel)
+{
+    float shadow = sun_shadow(frame, shadow_position, s.geometric_normal, view_length, pixel);
+
+    // The static geometry's shadows, baked : the cascades only have what moves.
+    if (frame.probe_layout.w != 0u)
+    {
+        float baked_sun = s.baked_sun >= 0.0 ? s.baked_sun : indirect.probe_sun >= 0.0 ? indirect.probe_sun :
+            probe_sun_visibility(frame, s.position, s.geometric_normal);
+        shadow = min(shadow, baked_sun);
+    }
+
+    return shadow * cloud_shadow(frame, s.position);
+}
+
 // Everything that lights a surface : image-based lighting, the bounce light, the sun, emission, then fog.
 // V : toward the eye, `view_length` away. `shadow_position` : where the sun's shadow is looked up
 // (Deferred+ moves it off the flat triangles of coarse smooth-shaded meshes).
@@ -1099,36 +1226,7 @@ float3 shade_surface_terms(Frame frame, Surface s, float ao, float3 V, float vie
     float2 dfg = g_textures[frame.environment_textures.z].SampleLevel(g_sampler_linear, float2(n_dot_v, roughness), 0.0).rg;
     float3 prefiltered = environment_reflection(frame, s.position, N, V, roughness);
 
-    // Diffuse light from afar : realtime GI's probes, else baked into the lightmap, or the probe volume,
-    // else the environment's.
-    bool baked = s.baked.x >= 0.0 || frame.gi_origin.w > 0.0;
-    bool from_probes = false;
-    float probe_sun = -1.0;
-    float3 irradiance;
-
-    if (frame.gi_origin.w > 0.0)
-    {
-        irradiance = gi_irradiance_from(frame, frame.gi_textures, s.position, N);
-    }
-    else if (baked)
-    {
-        irradiance = s.baked;
-
-        // The lightmap has the sky it was baked with : what changed since comes through the probes.
-        if (frame.probe_params.z > 0.0)
-        {
-            irradiance = max(irradiance + probe_sky_change(frame, sample_probes(frame, s.position, N), N), float3(0.0, 0.0, 0.0));
-        }
-    }
-    else
-    {
-        irradiance = probe_irradiance(frame, s.position, N, from_probes, probe_sun);
-
-        if (!from_probes)
-        {
-            irradiance = sh_irradiance(frame, N) * frame.environment.x;
-        }
-    }
+    IndirectLight indirect = indirect_light(frame, s, N);
 
     float3 fss_ess = F0 * dfg.x + dfg.y;
     float ess = dfg.x + dfg.y;
@@ -1140,13 +1238,13 @@ float3 shade_surface_terms(Frame frame, Surface s, float ao, float3 V, float vie
     // Specular occlusion (Lagarde) : AO barely dims what a smooth surface reflects at grazing angles.
     float specular_occlusion = saturate(pow(n_dot_v + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
 
-    float3 color = (fss_ess * prefiltered) * specular_occlusion + (fms_ems + k_d) * irradiance * ao;
+    float3 color = (fss_ess * prefiltered) * specular_occlusion + (fms_ems + k_d) * indirect.irradiance * ao;
     terms.weight = fss_ess;
     terms.occlusion = specular_occlusion;
 
     // Quilez's outdoors rig : what the sun bounces back from the ground, from the side opposite to it. A
     // stand-in for the indirect light that the lightmaps and probes, when there are some, have for real.
-    if (!baked && !from_probes)
+    if (indirect.source == INDIRECT_ENVIRONMENT)
     {
         float3 bounce_dir = normalize(frame.sun_direction.xyz * float3(-1.0, 0.0, -1.0) + float3(0.0, 1e-3, 0.0));
         float bounce = saturate(0.5 + 0.5 * dot(N, bounce_dir)) * saturate(1.0 - max(N.y, 0.0));
@@ -1158,16 +1256,7 @@ float3 shade_surface_terms(Frame frame, Surface s, float ao, float3 V, float vie
 
     if (dot(N, L) > 0.0)
     {
-        float shadow = sun_shadow(frame, shadow_position, s.geometric_normal, view_length, pixel);
-
-        // The static geometry's shadows, baked : the cascades only have what moves.
-        if (frame.probe_layout.w != 0u)
-        {
-            float baked_sun = s.baked_sun >= 0.0 ? s.baked_sun : probe_sun >= 0.0 ? probe_sun : probe_sun_visibility(frame, s.position, s.geometric_normal);
-            shadow = min(shadow, baked_sun);
-        }
-
-        shadow *= cloud_shadow(frame, s.position);
+        float shadow = sun_visibility(frame, s, indirect, shadow_position, view_length, pixel);
 
         if (shadow > 0.0)
         {

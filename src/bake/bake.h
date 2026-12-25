@@ -144,16 +144,22 @@ typedef struct
 
 int bake_probe_volume(const BakeResult* result, BakeProbeVolume* out_volume);
 
-// The probes within `radius` of a point, to show them. Returns how many (at most `max`).
+// The volume's probes and bricks, for debug tools to show : those in use, not what finer bricks replace.
+// Levels : 0 is the finest density. Laid out as Render3DDebug::probe_points wants them.
 typedef struct
 {
     float position[3];
-    float irradiance[3];     // its average / PI
-    float spacing;           // to the next ones, meters
-    int valid;               // 0 : buried in geometry
-} BakeProbe;
+    uint32_t probe;          // its number in the volume's data ; the top 2 bits : its level
+} BakeProbePoint;
 
-int bake_probes_near(const BakeResult* result, const float point[3], float radius, BakeProbe* out_probes, int max);
+typedef struct
+{
+    float corner[3];
+    uint32_t level;          // it is spacing * 3^(level + 1) wide
+} BakeProbeBrick;
+
+// Fills whichever array isn't NULL ; their sizes : call it with NULLs first. 0 if there's no volume.
+int bake_probe_layout(const BakeResult* result, BakeProbePoint* out_probes, int* out_probe_count, BakeProbeBrick* out_bricks, int* out_brick_count);
 
 // Occlusion culling : whether an object is potentially visible from a point. 1 when unknown (no data,
 // the point outside the cells, an object baked without culling data).

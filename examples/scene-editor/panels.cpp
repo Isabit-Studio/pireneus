@@ -148,6 +148,13 @@ void editor_draw_main_menu(void)
         {
             ImGui::MenuItem("2D Views (top, front, side)", NULL, &editor_show_2d_views);
             ImGui::MenuItem("Grid", NULL, &editor_show_grid);
+
+            if (ImGui::BeginMenu("Debug View"))
+            {
+                render_debug_draw_menu();
+                ImGui::EndMenu();
+            }
+
             ImGui::Separator();
 
             for (int mode = 0; mode < SELECTION_MODE_COUNT; mode++)
@@ -238,6 +245,8 @@ void editor_draw_main_menu(void)
                 profiler_draw_menu();
                 ImGui::EndMenu();
             }
+
+            render_debug_draw_window_menu();
 
             ImGui::EndMenu();
         }

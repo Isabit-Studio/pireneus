@@ -134,6 +134,14 @@ void render3d_default_look(Render3DLook* out_look)
     out_look->cloud_shadows = 0.6f;
 }
 
+void render3d_default_debug(Render3DDebug* out_debug)
+{
+    SDL_zerop(out_debug);
+    out_debug->lightmap_density = 8.0f;
+    out_debug->probe_size = 0.08f;
+    out_debug->distance = 40.0f;
+}
+
 void render3d_default_light(Render3DLight* out_light)
 {
     SDL_zerop(out_light);
@@ -285,7 +293,7 @@ int render3d_create(void)
         !bloom_up_pipeline || !tonemap_pipeline || !fxaa_pipeline || !taa_pipeline || !sharpen_pipeline || !volumetrics_pipeline ||
         !volumetrics_composite_pipeline || !brdf_lut ||
         !forward_plus_create() || !deferred_plus_create() ||
-        !r3_lights_create() || !r3_gi_create() || !r3_culling_create())
+        !r3_lights_create() || !r3_gi_create() || !r3_culling_create() || !r3_debug_create())
     {
         printf("Could not create the 3D renderer's GPU objects.\n");
         render3d_destroy();
@@ -294,6 +302,7 @@ int render3d_create(void)
 
     render3d_default_quality(&r3.quality);
     render3d_default_look(&r3.look);
+    render3d_default_debug(&r3.debug);
 
     DEBUG_LOG("[render3d] renderer created\n");
 
@@ -326,6 +335,7 @@ static void destroy_targets(void)
     forward_plus_destroy_targets();
     deferred_plus_destroy_targets();
     r3_culling_destroy_targets();
+    r3_debug_destroy_targets();
 
     r3_destroy_target(&r3.depth_target);
     r3_destroy_target(&r3.hdr_target);
@@ -388,6 +398,7 @@ void render3d_destroy(void)
     r3_lights_destroy();
     r3_gi_destroy();
     r3_culling_destroy();
+    r3_debug_destroy();
 
     destroy_pipeline(&shadow_pipeline);
     destroy_pipeline(&shadow_masked_pipeline);
@@ -439,6 +450,18 @@ void render3d_set_environment(const Environment* new_environment, const float di
     environment = new_environment;
     SDL_memcpy(sun_direction, direction, sizeof(sun_direction));
     SDL_memcpy(sun_color, color, sizeof(sun_color));
+}
+
+void render3d_set_debug(const Render3DDebug* debug)
+{
+    if (debug)
+    {
+        r3.debug = *debug;
+    }
+    else
+    {
+        render3d_default_debug(&r3.debug);
+    }
 }
 
 void render3d_begin(const Render3DCamera* new_camera)
@@ -1146,9 +1169,16 @@ static void render_volumetrics(R3PassConstants* constants)
     gpu_end_pass();
 }
 
+// Automatic exposure : middle grey for the environment's average brightness.
+static float image_exposure(void)
+{
+    float average = SDL_max(environment->average_luminance * r3.look.sky_intensity, 1e-3f);
+    return (0.22f / average) * SDL_powf(2.0f, r3.look.exposure_ev);
+}
+
 // Bloom (a chain of downsamples, then back up, each level adding to the next), tone mapping, then
-// anti-aliasing at the window's resolution.
-static void render_post(R3PassConstants* constants)
+// anti-aliasing at the window's resolution. `overlay` : with the debug tools' (r3_debug_draw()).
+static void render_post(R3PassConstants* constants, const R3Frame* frame, int overlay)
 {
     Texture* lit_image = r3.hdr_target;
     int bloom = r3.quality.bloom_enabled && bloom_level_count > 0;
@@ -1216,15 +1246,29 @@ static void render_post(R3PassConstants* constants)
     constants->inputs[0] = gpu_texture_index(lit_image);
     constants->inputs[1] = bloom ? gpu_texture_index(bloom_targets[0]) : R3_NO_TEXTURE;
 
-    // Automatic exposure : middle grey for the environment's average brightness.
-    float average = SDL_max(environment->average_luminance * r3.look.sky_intensity, 1e-3f);
-    constants->params[0] = (0.22f / average) * SDL_powf(2.0f, r3.look.exposure_ev);
+    constants->params[0] = image_exposure();
     constants->params[1] = r3.look.bloom_strength;
     constants->params[2] = (float)r3.look.tonemapper;
     constants->params[3] = r3.look.contrast;
     constants->params2[0] = r3.look.saturation;
     constants->params2[1] = r3.look.vignette;
+
+    // The debug views' colors are ready to display.
+    if (r3.debug.view != RENDER3D_VIEW_LIT)
+    {
+        constants->params[0] = 1.0f;
+        constants->params[2] = (float)RENDER3D_TONEMAP_NONE;
+        constants->params[3] = 0.0f;
+        constants->params2[0] = 1.0f;
+        constants->params2[1] = 0.0f;
+    }
+
     r3_fullscreen_pass(ldr_target, tonemap_pipeline, constants);
+
+    if (overlay)
+    {
+        r3_debug_draw(constants, ldr_target, image_exposure(), frame);
+    }
 
     int sharpen = r3.quality.sharpness > 0.0f;
 
@@ -1243,13 +1287,8 @@ static void render_post(R3PassConstants* constants)
     }
 }
 
-void render3d_render(int width, int height)
+static void render_frame(int width, int height)
 {
-    if (!created || !environment || width <= 0 || height <= 0)
-    {
-        return;
-    }
-
     int internal_width = SDL_max(1, (int)((float)width * r3.quality.render_scale));
     int internal_height = SDL_max(1, (int)((float)height * r3.quality.render_scale));
 
@@ -1258,6 +1297,8 @@ void render3d_render(int width, int height)
     {
         return;
     }
+
+    int overlay = r3_debug_prepare();
 
     GpuFrameAllocation frame_memory = gpu_frame_alloc(sizeof(R3Frame));
     GpuFrameAllocation instance_memory = gpu_frame_alloc(sizeof(R3Instance) * (size_t)SDL_max(1, r3.draw_count));
@@ -1429,6 +1470,14 @@ void render3d_render(int width, int height)
     SDL_zero(constants.params);
     SDL_zero(constants.params2);
 
+    if (r3.debug.view != RENDER3D_VIEW_LIT)
+    {
+        constants.inputs[3] = (uint32_t)r3.debug.view;
+        constants.params[0] = image_exposure();
+        constants.params[1] = (float)r3.look.tonemapper;
+        constants.params[2] = r3.debug.lightmap_density;
+    }
+
     if (pipeline == RENDER3D_FORWARD_PLUS)
     {
         forward_plus_lighting(&constants);
@@ -1443,7 +1492,31 @@ void render3d_render(int width, int height)
         render_volumetrics(&constants);
     }
 
-    render_post(&constants);
+    render_post(&constants, frame, overlay);
+}
+
+void render3d_render(int width, int height)
+{
+    if (!created || !environment || width <= 0 || height <= 0)
+    {
+        return;
+    }
+
+    if (r3.debug.view == RENDER3D_VIEW_LIT)
+    {
+        render_frame(width, height);
+        return;
+    }
+
+    // A debug view shows this frame's values, as they are : nothing accumulated, nothing spread around.
+    Render3DQuality quality = r3.quality;
+    r3.quality.taa_enabled = 0;
+    r3.quality.bloom_enabled = 0;
+    r3.quality.volumetrics_enabled = 0;
+    r3.quality.sharpness = 0.0f;
+    history_valid = 0;
+    render_frame(width, height);
+    r3.quality = quality;
 }
 
 void render3d_present(void)

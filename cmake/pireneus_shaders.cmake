@@ -50,11 +50,17 @@ set(PIRENEUS_SHADER_ENTRY_POINTS
     "forward_plus.slang,fpForwardVs,vertex,fp_forward_vs.spv,vs_6_0,fp_forward_vs.cso"
     "forward_plus.slang,fpDepthMaskedPs,fragment,fp_depth_masked_ps.spv,ps_6_0,fp_depth_masked_ps.cso"
     "forward_plus.slang,fpForwardPs,fragment,fp_forward_ps.spv,ps_6_0,fp_forward_ps.cso"
+    "forward_plus.slang,fpDebugPs,fragment,fp_debug_ps.spv,ps_6_0,fp_debug_ps.cso"
     "deferred_plus.slang,dpVisibilityPs,fragment,dp_visibility_ps.spv,ps_6_0,dp_visibility_ps.cso"
     "deferred_plus.slang,dpShadePs,fragment,dp_shade_ps.spv,ps_6_0,dp_shade_ps.cso"
+    "deferred_plus.slang,dpDebugPs,fragment,dp_debug_ps.spv,ps_6_0,dp_debug_ps.cso"
     "deferred_plus.slang,dpShadeSurfacePs,fragment,dp_shade_surface_ps.spv,ps_6_0,dp_shade_surface_ps.cso"
     "deferred_plus.slang,dpReflectionsPs,fragment,dp_reflections_ps.spv,ps_6_0,dp_reflections_ps.cso"
     "deferred_plus.slang,dpCompositePs,fragment,dp_composite_ps.spv,ps_6_0,dp_composite_ps.cso"
+    "debug_overlay.slang,dbgProbeVs,vertex,dbg_probe_vs.spv,vs_6_0,dbg_probe_vs.cso"
+    "debug_overlay.slang,dbgProbePs,fragment,dbg_probe_ps.spv,ps_6_0,dbg_probe_ps.cso"
+    "debug_overlay.slang,dbgBoxVs,vertex,dbg_box_vs.spv,vs_6_0,dbg_box_vs.cso"
+    "debug_overlay.slang,dbgBoxPs,fragment,dbg_box_ps.spv,ps_6_0,dbg_box_ps.cso"
 )
 
 function(pireneus_compile_shaders)

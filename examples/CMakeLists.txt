@@ -13,6 +13,7 @@ add_executable(pireneus-examples
     scene-editor/level_editor.cpp
     scene-editor/lighting.cpp
     scene-editor/profiler.cpp
+    scene-editor/render_debug.cpp
 )
 target_include_directories(pireneus-examples PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(pireneus-examples PRIVATE pireneus_imgui imguizmo)

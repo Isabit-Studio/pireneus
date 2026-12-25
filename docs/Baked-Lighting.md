@@ -27,8 +27,9 @@ Everything is stored as irradiance / PI, the convention of the shaders' environm
 - Settings: **Project Settings > Lighting**: texels per meter, page size, samples, bounces, static sun
   shadows, probe spacing (min and max), rays per probe, culling cell size. **Bake lightmaps** off lights
   the static geometry with the probes too.
-- **Lighting > Show probes** draws the probes around the point the camera looks at, in the color of their
-  light. Red: buried in geometry.
+- **Lighting > Show probes** draws the probes, in the color of their light. Red: buried in geometry.
+- To check a bake (texel density, pages, what the probes give, where they are buried): the
+  [rendering debug tools](Editor#rendering-debug).
 
 What gets baked:
 
@@ -163,7 +164,7 @@ bake_save(result, path);                      // and bake_load(path)
 bake_object_lightmap(result, key, vertex_count, &uvs, &part_pages, &part_count); // + bake_page_pixels()
 bake_sun_shadows(result, direction);          // whether the sun's static shadows are in, and where it was
 bake_probe_volume(result, &volume);           // the GPU buffer's contents and layout
-bake_probes_near(result, point, radius, probes, max); // to show them
+bake_probe_layout(result, probes, &probe_count, bricks, &brick_count); // where they are, to show them
 bake_object_visible(result, key, point);
 ```
 

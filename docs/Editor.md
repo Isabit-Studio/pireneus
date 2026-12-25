@@ -10,6 +10,7 @@ The editor (`examples/scene-editor/`) opens on a project, from the main menu or 
 | `asset_browser.cpp` | Asset browser |
 | `level_editor.cpp` | Level design tools (see [Level editing](Level-Editing)) |
 | `profiler.cpp` | FPS counter and detailed statistics (see [Profiler](#profiler)) |
+| `render_debug.cpp` | Debug views, probes, lightmap pages (see [Rendering debug](#rendering-debug)) |
 | `lighting.cpp` | Baked lighting: the Lighting menu, bakes, reflection probe captures (see [Baked lighting](Baked-Lighting)) |
 | `editor.h` | What those files share |
 
@@ -18,7 +19,8 @@ The editor (`examples/scene-editor/`) opens on a project, from the main menu or 
 - **Menu bar**: File, Edit, View, Object, Lighting, Window, with Play, Pause and Step in the middle
   (Ctrl+P). Object adds empties, point and spot lights, reflection probes, meshes and the
   built-in primitives, flat or smooth shaded. Window opens and closes the Tools and Sky & Sun panels, and
-  its Profiler submenu the FPS counter and the detailed statistics.
+  its Profiler submenu the FPS counter and the detailed statistics, and the Rendering Debug and Lightmap
+  Pages windows. View > Debug View picks what the 3D view shows.
 - **Panels**, dockable to the edges:
   - Tools: objects mode snapping, grid, 2D view, controls help;
   - Sky & Sun: skybox, sun, clouds;
@@ -89,6 +91,33 @@ Where the numbers come from:
 - **VRAM**: DXGI's `QueryVideoMemoryInfo` on DirectX 12, VMA's budgets (with `VK_EXT_memory_budget`
   when available) on Vulkan.
 - **RAM and CPU usage**: `platform_process_stats()` (`src/platforms/platforms_system.h`).
+
+## Rendering debug
+
+**View > Debug View** replaces the image by one of what makes it. A legend at the bottom of the view names it
+and explains its colors. Stripes: that surface has no such data. Views stay on in play mode; nothing of
+this is saved.
+
+| Group | Views |
+| --- | --- |
+| Materials | Albedo, normals, roughness, metallic, emissive, objects (a color per object drawn) |
+| Light | Lighting only (grey materials), indirect light, its source (realtime GI, lightmap, probes, environment), reflections, ambient occlusion, sun shadows, shadow cascades, light count |
+| Lightmaps | The baked light alone, texel density (green: the project's texels per meter; blue: coarser; red: finer; the squares are the texels), pages, baked sun shadows |
+| Probe volume | Its light on every surface, density, validity (red: among probes buried in geometry, where light may leak), sky share |
+
+**Window > Rendering Debug** has the same list, and what is drawn over the scene, hidden by what's in front:
+
+- **Adaptive probes**: the baked probes as spheres, showing their light, density, validity, sky share or sun
+  visibility; the volume's bricks, a color per density.
+- **Realtime GI probes**, while it runs.
+- **Reflection probes**: what they captured, on mirror balls, and their boxes.
+- The spheres' size, and how far probes and bricks are drawn.
+
+**Window > Lightmap Pages** shows the pages as images: light (with its own exposure) or sun shadows, zoom, a
+texel's values under the mouse. The selected object's triangles are outlined in its page (above 4000
+triangles, what they span), and a button goes to that page.
+
+The 2D render path has none of these views.
 
 ## Internals
 

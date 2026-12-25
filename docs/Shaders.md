@@ -7,6 +7,9 @@ both backends:
 | --- | --- |
 | `sprite.slang` | 2D (`draw_vertices`): one vertex and one fragment shader. |
 | `render3d_common.slang` | Included by the 3D shaders: bindless tables, per-frame and per-object data, lights, shadows, sky and clouds, probes, materials and the whole lighting model. |
+| `tonemap.slang` | Included: the tone mappers. |
+| `debug_view.slang` | Included by both pipelines: what the debug views show of a surface. |
+| `debug_overlay.slang` | The debug tools' probes and boxes, drawn over the image. |
 | `render3d.slang` | The passes both 3D pipelines share: shadows, sky, AO, MSAA resolves, volumetrics, TAA, bloom, tone mapping, FXAA, sharpening. |
 | `forward_plus.slang` | Forward+: the prepass and shading pass. |
 | `deferred_plus.slang` | Deferred+: the visibility buffer, its shading, screen-space reflections. |

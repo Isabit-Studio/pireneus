@@ -7,6 +7,7 @@
 // the same position may round it differently, and leave holes along the silhouettes).
 
 #include "render3d_common.slang"
+#include "debug_view.slang"
 
 // Centroid : with MSAA, a pixel on a silhouette is shaded once for the samples its triangle covers, but
 // at its center, which may lie outside the triangle ; plain interpolation would extrapolate the normal and
@@ -63,18 +64,16 @@ void fpDepthMaskedPs(ForwardVaryings input)
     }
 }
 
-[shader("fragment")]
-float4 fpForwardPs(ForwardVaryings input) : SV_Target
+struct ForwardSurface
 {
-    Frame frame = load_frame();
-    Instance instance = load_instance(input.draw);
+    Surface surface;
+    float3 V;            // toward the eye
+    float view_length;
+    float ao;
+};
 
-    // Alpha-masked surfaces cut the same holes as in the prepass, or they'd draw over what's behind them.
-    if (masked_out(instance, input.uv))
-    {
-        discard;
-    }
-
+ForwardSurface forward_surface(Frame frame, Instance instance, ForwardVaryings input)
+{
     SurfaceInput surface_input;
     surface_input.position = input.world;
     surface_input.geometric_normal = cross(ddy(input.world), ddx(input.world));
@@ -87,13 +86,50 @@ float4 fpForwardPs(ForwardVaryings input) : SV_Target
     surface_input.lightmap_uv = input.lightmap_uv;
 
     float3 view_vector = frame.camera_position.xyz - input.world;
-    float view_length = length(view_vector);
-    float3 V = view_vector / view_length;
 
-    Surface surface = evaluate_surface(instance, surface_input, V);
+    ForwardSurface result;
+    result.view_length = length(view_vector);
+    result.V = view_vector / result.view_length;
+    result.surface = evaluate_surface(instance, surface_input, result.V);
+    result.ao = min(result.surface.occlusion, screen_occlusion(frame, int2(input.position.xy)));
+    return result;
+}
 
-    float ao = min(surface.occlusion, screen_occlusion(frame, int2(input.position.xy)));
-    float3 color = shade_surface(frame, surface, ao, V, view_length, surface.position, input.position.xy);
+[shader("fragment")]
+float4 fpForwardPs(ForwardVaryings input) : SV_Target
+{
+    Frame frame = load_frame();
+    Instance instance = load_instance(input.draw);
 
-    return float4(color, 1.0);
+    // Alpha-masked surfaces cut the same holes as in the prepass, or they'd draw over what's behind them.
+    if (masked_out(instance, input.uv))
+    {
+        discard;
+    }
+
+    ForwardSurface f = forward_surface(frame, instance, input);
+    return float4(shade_surface(frame, f.surface, f.ao, f.V, f.view_length, f.surface.position, input.position.xy), 1.0);
+}
+
+// The debug views, in place of the lit surface.
+[shader("fragment")]
+float4 fpDebugPs(ForwardVaryings input) : SV_Target
+{
+    Frame frame = load_frame();
+    Instance instance = load_instance(input.draw);
+
+    if (masked_out(instance, input.uv))
+    {
+        discard;
+    }
+
+    ForwardSurface f = forward_surface(frame, instance, input);
+
+    // The areas a pixel covers, in the lightmap and in the world.
+    float2 uv_x = ddx(input.lightmap_uv);
+    float2 uv_y = ddy(input.lightmap_uv);
+    float lightmap_scale = sqrt(abs(uv_x.x * uv_y.y - uv_x.y * uv_y.x) / max(length(cross(ddx(input.world), ddy(input.world))), 1e-12));
+
+    return float4(debug_view_color(frame, input.draw, instance, f.surface, input.lightmap_uv, lightmap_scale, f.ao, f.V, f.view_length,
+        f.surface.position, input.position.xy), 1.0);
 }

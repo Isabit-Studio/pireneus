@@ -126,6 +126,7 @@ typedef struct
     Render3DQuality quality;
     Render3DLook look;
     Render3DCamera camera;
+    Render3DDebug debug;
 
     R3Instance instances[R3_MAX_DRAWS];
     R3Draw draws[R3_MAX_DRAWS];
@@ -181,6 +182,14 @@ void r3_gi_destroy(void);
 int r3_gi_available(void);
 int r3_gi_prepare(R3Frame* frame);
 void r3_gi_update(R3PassConstants* constants);
+
+// The debug tools' overlay (render3d_debug.c) : r3_debug_prepare() before any pass (1 if there's something to
+// draw), r3_debug_draw() over the tone-mapped image, at the internal resolution.
+int r3_debug_create(void);
+void r3_debug_destroy(void);
+void r3_debug_destroy_targets(void);
+int r3_debug_prepare(void);
+void r3_debug_draw(R3PassConstants* constants, Texture* target, float exposure, const R3Frame* frame);
 
 // GPU-driven rendering (render3d_culling.c). The views objects are culled for, each with its own draws :
 // the camera's in two parts with occlusion culling, what was visible last frame, then the rest.

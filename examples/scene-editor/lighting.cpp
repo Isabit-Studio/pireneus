@@ -34,7 +34,10 @@ static LightmapEntry* entries;
 static int entry_count;
 static int entry_capacity;
 static float culling_point[3];
-static bool show_probes;
+static unsigned bake_number;              // one more each time `baked` changes
+static GpuBuffer* probe_points;           // where the probes and bricks are, made once asked for (render_debug.cpp)
+static int probe_point_count;
+static int brick_count;
 
 static Environment* probe_environments;   // one per baked reflection probe
 static int probe_environment_count;
@@ -69,6 +72,8 @@ static void bake_path(const char* scene_path, char* out, size_t size)
 
 static void unload(void)
 {
+    bake_number++;
+
     if (!baked)
     {
         return;
@@ -94,6 +99,12 @@ static void unload(void)
     if (probe_buffer)
     {
         gpu_destroy_buffer(probe_buffer);
+    }
+
+    if (probe_points)
+    {
+        gpu_destroy_buffer(probe_points);
+        probe_points = NULL;
     }
 
     for (int i = 0; i < probe_environment_count; i++)
@@ -734,8 +745,12 @@ void lighting_draw_menu(void)
         editor_save_project();
     }
 
-    ImGui::MenuItem("Show probes", NULL, &show_probes, baked != NULL);
-    ImGui::SetItemTooltip("The baked probes around the point the camera looks at, in the color of their light ; in red, those buried in geometry");
+    if (ImGui::MenuItem("Show probes", NULL, render_debug_probes_shown(), baked != NULL))
+    {
+        render_debug_show_probes(!render_debug_probes_shown());
+    }
+
+    ImGui::SetItemTooltip("The baked probes, in the color of their light ; in red, those buried in geometry.\nMore in Window > Rendering Debug");
 
     ImGui::Separator();
     ImGui::TextDisabled(baked ? "Baked : %d lightmap page(s)" : "Not baked", baked ? bake_page_count(baked) : 0);
@@ -794,10 +809,39 @@ void lighting_prepare_frame(Vec3 eye)
     render3d_set_probe_volume(&probes);
 }
 
-int lighting_shown_probes(Vec3 center, BakeProbe* out_probes, int max)
+const BakeResult* lighting_baked(void)
 {
-    BakeProbeVolume volume;
-    return show_probes && active() && bake_probe_volume(baked, &volume) ? bake_probes_near(baked, &center.x, volume.spacing * 8.0f, out_probes, max) : 0;
+    return active() ? baked : NULL;
+}
+
+unsigned lighting_bake_number(void)
+{
+    return bake_number;
+}
+
+GpuBuffer* lighting_probe_points(int* out_probe_count, int* out_brick_count)
+{
+    *out_probe_count = 0;
+    *out_brick_count = 0;
+
+    if (!active() || !probe_buffer)
+    {
+        return NULL;
+    }
+
+    if (!probe_points && bake_probe_layout(baked, NULL, &probe_point_count, NULL, &brick_count) && probe_point_count > 0)
+    {
+        size_t probes_size = sizeof(BakeProbePoint) * (size_t)probe_point_count;
+        size_t size = probes_size + sizeof(BakeProbeBrick) * (size_t)brick_count;
+        uint8_t* points = (uint8_t*)SDL_malloc(size);
+        bake_probe_layout(baked, (BakeProbePoint*)points, &probe_point_count, (BakeProbeBrick*)(points + probes_size), &brick_count);
+        probe_points = gpu_create_buffer(points, size);
+        SDL_free(points);
+    }
+
+    *out_probe_count = probe_points ? probe_point_count : 0;
+    *out_brick_count = probe_points ? brick_count : 0;
+    return probe_points;
 }
 
 int lighting_light_baked_out(const SceneObject* object)

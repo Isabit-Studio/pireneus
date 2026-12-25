@@ -4,6 +4,7 @@
 // the overdraw.
 
 #include "render3d_common.slang"
+#include "debug_view.slang"
 
 static const uint EMPTY_PIXEL = 0xFFFFFFFFu;
 static const uint PRIMITIVE_BITS = 20u; // the visibility buffer's ID : 12 bits of draw, 20 bits of triangle
@@ -88,41 +89,25 @@ Barycentrics compute_barycentrics(float4 p0, float4 p1, float4 p2, float2 pixel_
     return result;
 }
 
-// The shading pass : the lit color, and for the screen-space reflections the surface's normal,
-// roughness and specular terms.
-struct ShadeOutput
+// What the visibility buffer's triangle is at a pixel, its material applied.
+struct VisibleSurface
 {
-    float4 color : SV_Target0;
-    float4 surface : SV_Target1;  // xy : octahedral normal ; z : roughness ; w : specular occlusion
-    float4 specular : SV_Target2; // rgb : the reflection's weight
+    uint draw;
+    Instance instance;
+    Surface surface;
+    float3 V;               // toward the eye
+    float view_length;
+    float3 shadow_position;
+    float ao;
+    float2 lightmap_uv;
+    float lightmap_scale;   // how much of its lightmap page a meter covers
 };
 
-ShadeOutput shade(ScreenVaryings input)
+VisibleSurface visible_surface(Frame frame, uint id, int2 pixel, float2 ndc)
 {
-    ShadeOutput output;
-    output.surface = float4(0.0, 0.0, 1.0, 0.0);
-    output.specular = float4(0.0, 0.0, 0.0, 0.0);
-
-    Frame frame = load_frame();
-    uint visibility_texture = inputs.x;
-    int2 pixel = int2(input.position.xy);
-
-    float2 ndc = float2(input.position.x * frame.resolution.z * 2.0 - 1.0, 1.0 - input.position.y * frame.resolution.w * 2.0);
     float3 eye = frame.camera_position.xyz;
-
-    float4 packed = g_textures[visibility_texture].Load(int3(pixel, 0));
-    uint4 bytes = uint4(packed * 255.0 + 0.5);
-    uint id = bytes.x | (bytes.y << 8u) | (bytes.z << 16u) | (bytes.w << 24u);
-
-    if (id == EMPTY_PIXEL)
-    {
-        output.color = float4(min(background(frame, ndc), float3(60000.0, 60000.0, 60000.0)), 1.0);
-        return output;
-    }
-
-    uint draw = id >> PRIMITIVE_BITS;
     uint primitive = id & ((1u << PRIMITIVE_BITS) - 1u);
-    Instance instance = load_instance(draw);
+    Instance instance = load_instance(id >> PRIMITIVE_BITS);
 
     uint first = instance.geometry.z + primitive * 3u;
     uint index_buffer = instance.geometry.y;
@@ -161,10 +146,15 @@ ShadeOutput shade(ScreenVaryings input)
     surface_input.uv_ddx = uv0 * bary.ddx.x + uv1 * bary.ddx.y + uv2 * bary.ddx.z;
     surface_input.uv_ddy = uv0 * bary.ddy.x + uv1 * bary.ddy.y + uv2 * bary.ddy.z;
     surface_input.lightmap_uv = float2(0.0, 0.0);
+    float lightmap_scale = 0.0;
 
     if (instance.lightmap.z != 0u)
     {
-        surface_input.lightmap_uv = load_lightmap_uv(instance, i0) * l.x + load_lightmap_uv(instance, i1) * l.y + load_lightmap_uv(instance, i2) * l.z;
+        float2 a = load_lightmap_uv(instance, i0);
+        float2 b = load_lightmap_uv(instance, i1);
+        float2 c = load_lightmap_uv(instance, i2);
+        surface_input.lightmap_uv = a * l.x + b * l.y + c * l.z;
+        lightmap_scale = sqrt(abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / max(length(surface_input.geometric_normal), 1e-12));
     }
 
     float3 view_vector = eye - surface_input.position;
@@ -188,14 +178,83 @@ ShadeOutput shade(ScreenVaryings input)
     t2 -= min(0.0, dot(t2, n2)) * n2;
     float3 shadow_position = world + t0 * l.x + t1 * l.y + t2 * l.z;
 
-    float ao = min(surface.occlusion, screen_occlusion(frame, pixel));
+    VisibleSurface result;
+    result.draw = id >> PRIMITIVE_BITS;
+    result.instance = instance;
+    result.surface = surface;
+    result.V = V;
+    result.view_length = view_length;
+    result.shadow_position = shadow_position;
+    result.ao = min(surface.occlusion, screen_occlusion(frame, pixel));
+    result.lightmap_uv = surface_input.lightmap_uv;
+    result.lightmap_scale = lightmap_scale;
+    return result;
+}
+
+// The triangle covering a pixel, EMPTY_PIXEL if none does.
+uint load_visibility(int2 pixel)
+{
+    uint4 bytes = uint4(g_textures[inputs.x].Load(int3(pixel, 0)) * 255.0 + 0.5);
+    return bytes.x | (bytes.y << 8u) | (bytes.z << 16u) | (bytes.w << 24u);
+}
+
+float2 pixel_ndc(Frame frame, float2 position)
+{
+    return float2(position.x * frame.resolution.z * 2.0 - 1.0, 1.0 - position.y * frame.resolution.w * 2.0);
+}
+
+// The shading pass : the lit color, and for the screen-space reflections the surface's normal,
+// roughness and specular terms.
+struct ShadeOutput
+{
+    float4 color : SV_Target0;
+    float4 surface : SV_Target1;  // xy : octahedral normal ; z : roughness ; w : specular occlusion
+    float4 specular : SV_Target2; // rgb : the reflection's weight
+};
+
+ShadeOutput shade(ScreenVaryings input)
+{
+    ShadeOutput output;
+    output.surface = float4(0.0, 0.0, 1.0, 0.0);
+    output.specular = float4(0.0, 0.0, 0.0, 0.0);
+
+    Frame frame = load_frame();
+    int2 pixel = int2(input.position.xy);
+    float2 ndc = pixel_ndc(frame, input.position.xy);
+    uint id = load_visibility(pixel);
+
+    if (id == EMPTY_PIXEL)
+    {
+        output.color = float4(min(background(frame, ndc), float3(60000.0, 60000.0, 60000.0)), 1.0);
+        return output;
+    }
+
+    VisibleSurface v = visible_surface(frame, id, pixel, ndc);
     SpecularTerms terms;
-    float3 color = shade_surface_terms(frame, surface, ao, V, view_length, shadow_position, input.position.xy, terms);
+    float3 color = shade_surface_terms(frame, v.surface, v.ao, v.V, v.view_length, v.shadow_position, input.position.xy, terms);
 
     output.color = float4(color, 1.0);
-    output.surface = float4(encode_octahedron(surface.normal), surface.roughness, terms.occlusion);
+    output.surface = float4(encode_octahedron(v.surface.normal), v.surface.roughness, terms.occlusion);
     output.specular = float4(terms.weight, 1.0);
     return output;
+}
+
+// The debug views, in place of the lit image.
+[shader("fragment")]
+float4 dpDebugPs(ScreenVaryings input) : SV_Target
+{
+    Frame frame = load_frame();
+    int2 pixel = int2(input.position.xy);
+    uint id = load_visibility(pixel);
+
+    if (id == EMPTY_PIXEL)
+    {
+        return float4(DEBUG_BACKGROUND, 1.0);
+    }
+
+    VisibleSurface v = visible_surface(frame, id, pixel, pixel_ndc(frame, input.position.xy));
+    return float4(debug_view_color(frame, v.draw, v.instance, v.surface, v.lightmap_uv, v.lightmap_scale, v.ao, v.V, v.view_length,
+        v.shadow_position, input.position.xy), 1.0);
 }
 
 [shader("fragment")]

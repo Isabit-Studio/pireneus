@@ -15,6 +15,7 @@ typedef struct
     GpuPipeline* depth;        // opaque surfaces
     GpuPipeline* depth_masked; // alpha-masked ones
     GpuPipeline* forward;
+    GpuPipeline* debug;        // `forward`, showing a debug view
     GpuPipeline* sky;
 } Pipelines;
 
@@ -52,18 +53,21 @@ static int create_pipelines(Pipelines* out, int samples)
     desc.samples = samples;
     out->forward = gpu_create_pipeline(&desc);
 
+    desc.fragment_shader = "fp_debug_ps";
+    out->debug = gpu_create_pipeline(&desc);
+
     desc.vertex_shader = "r3_sky_vs";
     desc.fragment_shader = "r3_sky_ps";
     out->sky = gpu_create_pipeline(&desc);
 
-    return out->depth && out->depth_masked && out->forward && out->sky;
+    return out->depth && out->depth_masked && out->forward && out->debug && out->sky;
 }
 
 static void destroy_pipelines(Pipelines* pipelines)
 {
-    GpuPipeline** all[4] = { &pipelines->depth, &pipelines->depth_masked, &pipelines->forward, &pipelines->sky };
+    GpuPipeline** all[5] = { &pipelines->depth, &pipelines->depth_masked, &pipelines->forward, &pipelines->debug, &pipelines->sky };
 
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
     {
         if (*all[i])
         {
@@ -200,26 +204,36 @@ void forward_plus_lighting(R3PassConstants* constants)
     int msaa = r3.msaa_samples > 1;
     const Pipelines* pipelines = msaa ? &multisampled : &single;
 
-    // Every pixel is either covered by a surface or left at the far plane for the sky : nothing to clear.
+    int debug = r3.debug.view != RENDER3D_VIEW_LIT;
+    GpuPipeline* shading = debug ? pipelines->debug : pipelines->forward;
+
+    // Every pixel is either covered by a surface or left at the far plane for the sky : nothing to clear. The
+    // debug views have no sky (its color : DEBUG_BACKGROUND in debug_view.slang).
     GpuPassDesc pass;
     SDL_zero(pass);
     pass.colors[0].texture = msaa ? msaa_color : r3.hdr_target;
-    pass.colors[0].load = GPU_LOAD_DISCARD;
+    pass.colors[0].load = debug ? GPU_LOAD_CLEAR : GPU_LOAD_DISCARD;
+    pass.colors[0].clear[0] = pass.colors[0].clear[1] = 0.012f;
+    pass.colors[0].clear[2] = 0.016f;
+    pass.colors[0].clear[3] = 1.0f;
     pass.color_count = 1;
     pass.depth = msaa ? msaa_depth : r3.depth_target;
     pass.depth_load = GPU_LOAD_KEEP;
 
     gpu_begin_pass(&pass);
-    draw_visible(constants, R3_VIEW_CAMERA, pipelines->forward, pipelines->forward);
+    draw_visible(constants, R3_VIEW_CAMERA, shading, shading);
 
     if (r3_culling_two_phases())
     {
-        draw_visible(constants, R3_VIEW_CAMERA_LATE, pipelines->forward, pipelines->forward);
+        draw_visible(constants, R3_VIEW_CAMERA_LATE, shading, shading);
     }
 
-    gpu_bind_pipeline(pipelines->sky);
-    gpu_push_constants(constants, sizeof(*constants));
-    gpu_draw(3);
+    if (!debug)
+    {
+        gpu_bind_pipeline(pipelines->sky);
+        gpu_push_constants(constants, sizeof(*constants));
+        gpu_draw(3);
+    }
 
     gpu_end_pass();
 

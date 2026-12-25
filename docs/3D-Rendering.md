@@ -170,6 +170,23 @@ through the lights of its cluster.
   3. the baked probe volume;
   4. the environment's spherical harmonics.
 
+## Debug views
+
+`render3d_set_debug()` takes a `Render3DDebug`:
+
+- `view`: what the image shows in place of the lit surfaces (`Render3DDebugView`: materials, light,
+  lightmaps, probe volume), in both pipelines. Their shading passes have a second entry point for it
+  (`fpDebugPs`, `dpDebugPs`; `debug_view.slang`), so the normal ones don't change. Bloom, TAA, reflections
+  traced on screen and fog are off meanwhile. Light goes through the usual exposure and tone mapper.
+- Probes and boxes over the image (`render3d_debug.c`, `debug_overlay.slang`), after tone mapping, tested
+  against the scene's depth. Each kind is one draw with no vertex buffer: a probe is a quad whose pixels
+  intersect a sphere, a box 12 thin quads.
+- `probe_points`: where the baked probes and bricks are, from `bake_probe_layout()`. The volume's own buffer
+  goes from a point to its probes, not the other way.
+
+To add a view: a value in `Render3DDebugView`, the same in `debug_view.slang`, its case in
+`debug_view_color()`, and a line in the editor's `views` table (`render_debug.cpp`).
+
 ## Realtime GI
 
 Available where the GPU traces rays (DXR 1.1, `VK_KHR_ray_query`), after DDGI:

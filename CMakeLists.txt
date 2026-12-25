@@ -49,6 +49,7 @@ add_library(pireneus STATIC
     src/renderer/render3d/deferred_plus.c
     src/renderer/render3d/render3d_lights.c
     src/renderer/render3d/render3d_gi.c
+    src/renderer/render3d/render3d_debug.c
     src/renderer/render3d/render3d_culling.c
     src/renderer/render3d/environment.c
     src/renderer/render3d/pbr_texture.c

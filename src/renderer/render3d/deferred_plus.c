@@ -11,6 +11,7 @@
 
 static GpuPipeline* visibility_pipeline;
 static GpuPipeline* shade_pipeline;
+static GpuPipeline* debug_pipeline;         // the debug views
 static GpuPipeline* shade_surface_pipeline; // with the reflections' targets
 static GpuPipeline* reflections_pipeline;
 static GpuPipeline* composite_pipeline;
@@ -35,6 +36,7 @@ int deferred_plus_create(void)
     visibility_pipeline = gpu_create_pipeline(&desc);
 
     shade_pipeline = r3_screen_pipeline("dp_shade_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE);
+    debug_pipeline = r3_screen_pipeline("dp_debug_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE);
 
     SDL_zero(desc);
     desc.vertex_shader = "r3_screen_vs";
@@ -48,14 +50,15 @@ int deferred_plus_create(void)
     reflections_pipeline = r3_screen_pipeline("dp_reflections_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE);
     composite_pipeline = r3_screen_pipeline("dp_composite_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE);
 
-    return visibility_pipeline && shade_pipeline && shade_surface_pipeline && reflections_pipeline && composite_pipeline;
+    return visibility_pipeline && shade_pipeline && debug_pipeline && shade_surface_pipeline && reflections_pipeline && composite_pipeline;
 }
 
 void deferred_plus_destroy(void)
 {
-    GpuPipeline** pipelines[5] = { &visibility_pipeline, &shade_pipeline, &shade_surface_pipeline, &reflections_pipeline, &composite_pipeline };
+    GpuPipeline** pipelines[6] = { &visibility_pipeline, &shade_pipeline, &debug_pipeline, &shade_surface_pipeline, &reflections_pipeline,
+        &composite_pipeline };
 
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 6; i++)
     {
         if (*pipelines[i])
         {
@@ -145,6 +148,12 @@ void deferred_plus_geometry(R3PassConstants* constants)
 void deferred_plus_lighting(R3PassConstants* constants)
 {
     constants->inputs[0] = gpu_texture_index(visibility_target);
+
+    if (r3.debug.view != RENDER3D_VIEW_LIT)
+    {
+        r3_fullscreen_pass(r3.hdr_target, debug_pipeline, constants);
+        return;
+    }
 
     if (!r3.ssr)
     {
