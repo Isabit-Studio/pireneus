@@ -572,7 +572,8 @@ float4 r3AoPs(ScreenVaryings input) : SV_Target
         float3 projected_normal = normal - axis * dot(normal, axis);
         float projected_length = length(projected_normal);
         float cos_n = clamp(dot(projected_normal / max(projected_length, 1e-5), view_dir), -1.0, 1.0);
-        float n = (dot(projected_normal, ortho_dir) < 0.0 ? 1.0 : -1.0) * acos(cos_n);
+        // Positive toward +omega, as h2 is : the other way, surfaces seen at an angle occlude themselves.
+        float n = (dot(projected_normal, ortho_dir) < 0.0 ? -1.0 : 1.0) * acos(cos_n);
 
         float horizon1 = -1.0;
         float horizon2 = -1.0;
