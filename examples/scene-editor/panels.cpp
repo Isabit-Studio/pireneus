@@ -30,6 +30,13 @@ static bool toggle_button(const char* label, bool active, const char* tooltip)
 
 // --- Main menu and toolbar --------------------------------------------------------------------
 
+// By SceneProbeVolume.
+static const char* const probe_volume_names[] = { "", "Local", "Scene", "World" };
+static const char* const probe_volume_help[] = { "",
+    "Probes in a box : a building, a room that needs more of them...",
+    "Probes around all of the static geometry, whatever its size",
+    "Probes around everything in the scene : where objects move beyond the static geometry too" };
+
 // A submenu adding the built-in primitives, `suffix` choosing their shading (SCENE_BUILTIN_SMOOTH, or none).
 static void draw_primitives_menu(const char* title, const char* suffix)
 {
@@ -203,6 +210,21 @@ void editor_draw_main_menu(void)
             if (ImGui::MenuItem(ICON_GLOBE "  Reflection Probe"))
             {
                 editor_add_reflection_probe();
+            }
+
+            if (ImGui::BeginMenu(ICON_GRID "  Adaptive Probe Volume"))
+            {
+                for (int type = SCENE_PROBE_VOLUME_LOCAL; type <= SCENE_PROBE_VOLUME_WORLD; type++)
+                {
+                    if (ImGui::MenuItem(probe_volume_names[type]))
+                    {
+                        editor_add_probe_volume(type);
+                    }
+
+                    ImGui::SetItemTooltip("%s", probe_volume_help[type]);
+                }
+
+                ImGui::EndMenu();
             }
 
             ImGui::Separator();
@@ -498,6 +520,11 @@ static const char* object_icon(const SceneObject* object)
         return ICON_GLOBE;
     }
 
+    if (object->probe_volume)
+    {
+        return ICON_GRID;
+    }
+
     return object->audio[0] ? ICON_VOLUME : ICON_CIRCLE;
 }
 
@@ -649,6 +676,102 @@ static bool component_header(const char* label, bool* remove)
     return open;
 }
 
+// The probes' densities, by their spacing : each is three times coarser than the one before.
+static void name_spacings(float spacing, char out_texts[BAKE_MAX_PROBE_LEVELS][32], const char* out_names[BAKE_MAX_PROBE_LEVELS])
+{
+    for (int l = 0; l < BAKE_MAX_PROBE_LEVELS; l++)
+    {
+        SDL_snprintf(out_texts[l], 32, "%.2f m", spacing);
+        out_names[l] = out_texts[l];
+        spacing *= 3.0f;
+    }
+}
+
+static void draw_probe_volume(SceneObject* object, bool* edit_started)
+{
+    const BakeSettings* bake = &editor_project.settings.bake;
+    int type = object->probe_volume - SCENE_PROBE_VOLUME_LOCAL;
+
+    if (ImGui::Combo("Mode", &type, probe_volume_names + SCENE_PROBE_VOLUME_LOCAL, 3))
+    {
+        editor_begin_edit();
+        object->probe_volume = SCENE_PROBE_VOLUME_LOCAL + type;
+    }
+
+    ImGui::SetItemTooltip("Local : %s\nScene : %s\nWorld : %s\nWhere several overlap, Local wins over Scene, Scene over World, then the smallest.",
+        probe_volume_help[SCENE_PROBE_VOLUME_LOCAL], probe_volume_help[SCENE_PROBE_VOLUME_SCENE], probe_volume_help[SCENE_PROBE_VOLUME_WORLD]);
+
+    if (object->probe_volume == SCENE_PROBE_VOLUME_LOCAL)
+    {
+        ImGui::DragFloat3("Size", object->probe_volume_size, 0.05f, 0.1f, 10000.0f, "%.2f m");
+        *edit_started |= ImGui::IsItemActivated();
+        ImGui::SetItemTooltip("Times the object's scale ; it moves and turns with it");
+
+        if (ImGui::Button("Fit to scene"))
+        {
+            editor_begin_edit();
+            lighting_fit_probe_volume(object, false);
+        }
+
+        ImGui::SetItemTooltip("Around the static geometry as it is now");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(editor_selection_count() < 2);
+
+        if (ImGui::Button("Fit to selection"))
+        {
+            editor_begin_edit();
+            lighting_fit_probe_volume(object, true);
+        }
+
+        ImGui::EndDisabled();
+
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+        {
+            ImGui::SetTooltip("Around the other selected objects : select them, then this volume last");
+        }
+    }
+
+    bool override_spacing = object->probe_volume_override != 0;
+
+    if (ImGui::Checkbox("Override spacing", &override_spacing))
+    {
+        editor_begin_edit();
+        object->probe_volume_override = override_spacing;
+    }
+
+    ImGui::SetItemTooltip("Off : the project's densities (Project Settings > Lighting). On : some of them");
+
+    if (override_spacing)
+    {
+        char texts[BAKE_MAX_PROBE_LEVELS][32];
+        const char* names[BAKE_MAX_PROBE_LEVELS];
+        name_spacings(bake->probe_spacing, texts, names);
+        int* levels = object->probe_volume_levels;
+        int finest = SDL_min(levels[0], bake->probe_levels - 1);
+        int coarsest = SDL_min(levels[1], bake->probe_levels - 1);
+
+        if (ImGui::Combo("Min spacing", &finest, names, bake->probe_levels))
+        {
+            editor_begin_edit();
+            levels[0] = finest;
+            levels[1] = SDL_max(levels[1], finest);
+        }
+
+        ImGui::SetItemTooltip("Between probes, where there's geometry");
+
+        if (ImGui::Combo("Max spacing", &coarsest, names, bake->probe_levels))
+        {
+            editor_begin_edit();
+            levels[1] = coarsest;
+            levels[0] = SDL_min(levels[0], coarsest);
+        }
+
+        ImGui::SetItemTooltip("Between probes, in empty space. The same as the minimum : as dense everywhere");
+    }
+
+    ImGui::TextDisabled(bake->probe_spacing > 0.0f ? "Placed by Lighting > Bake lighting." : "No probes : the project's min spacing is 0.");
+}
+
 void editor_draw_inspector(void)
 {
     ImGuiIO& io = ImGui::GetIO();
@@ -718,7 +841,7 @@ void editor_draw_inspector(void)
             ImGui::TextDisabled("Edit it with the Level panel : 1 2 3 = vertices, edges, faces.");
         }
     }
-    else if (object->model[0] || (!object->sprite[0] && !object->is_2d && object->light_type == SCENE_LIGHT_NONE && !object->reflection_probe))
+    else if (object->model[0] || (!object->sprite[0] && !object->is_2d && object->light_type == SCENE_LIGHT_NONE && !object->reflection_probe && !object->probe_volume))
     {
         if (ImGui::CollapsingHeader("Model", ImGuiTreeNodeFlags_DefaultOpen))
         {
@@ -939,6 +1062,21 @@ void editor_draw_inspector(void)
         }
     }
 
+    if (object->probe_volume)
+    {
+        if (component_header("Adaptive Probe Volume", &remove))
+        {
+            draw_probe_volume(object, &edit_started);
+        }
+
+        if (remove)
+        {
+            editor_begin_edit();
+            object->probe_volume = SCENE_PROBE_VOLUME_NONE;
+            remove = false;
+        }
+    }
+
     // An Audio Source added from the menu has no clip yet : it stays visible to receive one.
     static const SceneObject* audio_without_clip;
 
@@ -1017,6 +1155,12 @@ void editor_draw_inspector(void)
         {
             editor_begin_edit();
             object->reflection_probe = 1;
+        }
+
+        if (ImGui::MenuItem("Adaptive Probe Volume", NULL, false, !object->probe_volume))
+        {
+            editor_begin_edit();
+            object->probe_volume = SCENE_PROBE_VOLUME_LOCAL;
         }
 
         if (ImGui::MenuItem("Audio Source", NULL, false, !object->audio[0] && object != audio_without_clip))
@@ -1434,15 +1578,7 @@ void editor_draw_project_settings(void)
             // Each density is three times coarser : the maximum is one of a few multiples of the minimum.
             char spacings[BAKE_MAX_PROBE_LEVELS][32];
             const char* spacing_names[BAKE_MAX_PROBE_LEVELS];
-            float max_spacing = b->probe_spacing;
-
-            for (int l = 0; l < BAKE_MAX_PROBE_LEVELS; l++)
-            {
-                SDL_snprintf(spacings[l], sizeof(spacings[l]), "%.2f m", max_spacing);
-                spacing_names[l] = spacings[l];
-                max_spacing *= 3.0f;
-            }
-
+            name_spacings(b->probe_spacing, spacings, spacing_names);
             int level = b->probe_levels - 1;
 
             if (ImGui::Combo("Max spacing", &level, spacing_names, BAKE_MAX_PROBE_LEVELS))
@@ -1453,6 +1589,7 @@ void editor_draw_project_settings(void)
 
             ImGui::SetItemTooltip("Between probes, in the empty space far from any geometry");
             changed |= ImGui::SliderInt("Rays per probe", &b->probe_rays, 16, 1024);
+            ImGui::TextDisabled("Where : Object > Adaptive Probe Volume. None in a scene : all of it.");
             ImGui::SeparatorText("Occlusion culling");
             changed |= ImGui::SliderFloat("Cell size", &b->culling_cell, 0.0f, 32.0f, "%.1f m");
             ImGui::SetItemTooltip("0 : no culling data");

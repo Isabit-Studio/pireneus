@@ -95,10 +95,30 @@ typedef struct
 
 void bake_default_settings(BakeSettings* out_settings);
 
+// Where the probes go, and how dense : several may overlap. Where they do, the first type below wins, then
+// the smallest volume.
+typedef enum
+{
+    BAKE_VOLUME_LOCAL,       // a box
+    BAKE_VOLUME_SCENE,       // the static geometry, whatever its size
+    BAKE_VOLUME_WORLD        // the static geometry, and the box
+} BakeVolumeType;
+
+typedef struct
+{
+    BakeVolumeType type;
+    float center[3];         // the box ; ignored for BAKE_VOLUME_SCENE
+    float half_axes[3][3];   // from its center to the middle of three faces, perpendicular to one another
+    int min_level;           // its densities, among the settings' : 0 is probe_spacing, each next one three
+    int max_level;           // times coarser. The finest where there's geometry, the coarsest elsewhere
+} BakeVolume;
+
 typedef struct BakeJob BakeJob;
 typedef struct BakeResult BakeResult;
 
-BakeJob* bake_start(const BakeMesh* meshes, int mesh_count, const BakeLight* lights, int light_count, const BakeSettings* settings);
+// No volume : the whole scene, with all of the settings' densities (as one BAKE_VOLUME_SCENE).
+BakeJob* bake_start(const BakeMesh* meshes, int mesh_count, const BakeLight* lights, int light_count, const BakeVolume* volumes, int volume_count,
+    const BakeSettings* settings);
 float bake_progress(const BakeJob* job, const char** out_stage); // 0 to 1, and what it's doing
 int bake_done(const BakeJob* job);
 void bake_cancel(BakeJob* job);
@@ -125,7 +145,8 @@ int bake_sun_shadows(const BakeResult* result, float out_direction[3]);
 
 // The probe volume, laid out as render3d.h's Render3DProbeVolume reads it. 0 if there's none.
 //
-// `data` : a reference (its brick, its block of children, 2 uint32, ~0 : none) per root cell ; at
+// `data` : a reference (its brick, its block of children, 2 uint32, ~0 : none) per root cell (no brick :
+// outside the volumes) ; at
 // blocks_offset, blocks of 27 references, a brick's children (x first, then y, z) ; at probes_offset,
 // the bricks, 64 probes each, of 18 halves : red, green, blue and sky coefficients (4 each), validity,
 // sun. A brick's outer probes are at its faces, shared with its neighbors.
@@ -143,6 +164,10 @@ typedef struct
 } BakeProbeVolume;
 
 int bake_probe_volume(const BakeResult* result, BakeProbeVolume* out_volume);
+
+// Whether there are probes around all of the static geometry : 0 if the volumes leave some out. What moves
+// out there can't get the sun's baked shadows : the static objects must stay in the shadow maps.
+int bake_probes_cover_scene(const BakeResult* result);
 
 // The volume's probes and bricks, for debug tools to show : those in use, not what finer bricks replace.
 // Levels : 0 is the finest density. Laid out as Render3DDebug::probe_points wants them.

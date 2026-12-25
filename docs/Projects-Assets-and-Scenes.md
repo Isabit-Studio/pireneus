@@ -90,6 +90,7 @@ A scene (`Scene`) is plain data, saved as JSON (`Assets/Scenes/*.scene`). Its ob
 - a material that can override the model's;
 - a light: point or spot, color, intensity, range, cone, shadows, and its mode (realtime, mixed, baked);
 - a reflection probe: its box, its blend, its capture resolution;
+- an adaptive probe volume: local, scene or world, its box, its densities;
 - a physics body (static, kinematic or dynamic, 2D or 3D), its collider and its layer;
 - an optional character controller;
 - an audio source;

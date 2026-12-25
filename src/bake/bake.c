@@ -801,13 +801,27 @@ typedef struct
     float values[PROBE_VALUES];
 } ProbeNode;
 
+// A BakeVolume, ready for the tests : its levels count from the finest density in use.
+typedef struct
+{
+    int automatic;       // sized by the scene : a finest spacing is added around it
+    V3 center;
+    V3 axes[3];
+    float extents[3];    // half sizes
+    int min_level;
+    int max_level;
+} ProbeVolume;
+
 typedef struct
 {
     float origin[3];
     float spacing;       // the finest probes'
     int levels;
     int cells[3];        // root bricks
-    ProbeBrick* bricks;  // the roots first
+    const ProbeVolume* volumes; // the job's, the ones that win first
+    int volume_count;
+    uint32_t* roots;     // the root cells' bricks, NO_BRICK : outside the volumes
+    ProbeBrick* bricks;
     int brick_count;
     int brick_capacity;
     uint32_t* blocks;    // BRICK_CHILDREN bricks each, NO_BRICK : not subdivided there
@@ -845,6 +859,7 @@ struct BakeResult
     int has_probes;
     BakeProbeVolume probes;
     uint8_t* probe_data;
+    int probes_cover;         // bake_probes_cover_scene()
 
     int has_culling;
     float culling_origin[3];
@@ -879,6 +894,9 @@ struct BakeJob
     int* texel_map;       // a page's texel -> its index, -1 : none
     int denoise_step;     // texels between the filter's taps
     int texel_capacity;
+    BakeVolume* volumes;  // copies ; none : the whole scene
+    int volume_count;
+    ProbeVolume* probe_volumes; // the same, ready for the tree
     ProbeTree tree;
     float* culling_objects_bounds; // 6 per mesh
 };
@@ -1872,6 +1890,12 @@ static uint32_t new_brick(ProbeTree* tree, int level, const int origin[3])
     return (uint32_t)tree->brick_count++;
 }
 
+static int has_child(const ProbeTree* tree, uint32_t parent, const int cell[3])
+{
+    uint32_t block = tree->bricks[parent].block;
+    return block != NO_BRICK && tree->blocks[(size_t)block * BRICK_CHILDREN + (size_t)((cell[2] * 3 + cell[1]) * 3 + cell[0])] != NO_BRICK;
+}
+
 // A brick's child, made if it isn't there yet.
 static uint32_t child_brick(ProbeTree* tree, uint32_t parent, const int cell[3])
 {
@@ -1910,8 +1934,129 @@ static uint32_t child_brick(ProbeTree* tree, uint32_t parent, const int cell[3])
     return tree->blocks[slot];
 }
 
-// Down to the finest bricks, wherever they come within a finest spacing of the triangle : a surface, and
-// what's looked up a little off it, is always among the finest probes. 0 : too many bricks.
+// --- Which volumes a brick is in
+
+static float volume_extent(const ProbeTree* tree, const ProbeVolume* volume, int axis)
+{
+    // Merely touching a box isn't being in it, but the scene's own bounds always count.
+    return volume->extents[axis] + (volume->automatic ? tree->spacing * 1.001f : tree->spacing * -0.001f);
+}
+
+// Whether a cube (its center, half its side) overlaps a volume : separating axes.
+static int volume_touches(const ProbeTree* tree, const ProbeVolume* volume, V3 center, float half)
+{
+    static const V3 world[3] = { { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } };
+    V3 d = sub(center, volume->center);
+
+    for (int i = 0; i < 15; i++)
+    {
+        V3 axis = i < 3 ? world[i] : i < 6 ? volume->axes[i - 3] : cross(world[(i - 6) / 3], volume->axes[(i - 6) % 3]);
+        float reach = half * (SDL_fabsf(axis.x) + SDL_fabsf(axis.y) + SDL_fabsf(axis.z));
+
+        for (int a = 0; a < 3; a++)
+        {
+            reach += SDL_max(0.0f, volume_extent(tree, volume, a)) * SDL_fabsf(dot(volume->axes[a], axis));
+        }
+
+        // Parallel edges have a null cross product, which separates nothing.
+        if (SDL_fabsf(dot(d, axis)) > reach + (i < 6 ? 0.0f : 1e-4f * half))
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+static int volume_contains(const ProbeTree* tree, const ProbeVolume* volume, V3 center, float half)
+{
+    V3 d = sub(center, volume->center);
+
+    for (int a = 0; a < 3; a++)
+    {
+        V3 axis = volume->axes[a];
+        float reach = half * (SDL_fabsf(axis.x) + SDL_fabsf(axis.y) + SDL_fabsf(axis.z));
+
+        if (SDL_fabsf(dot(d, axis)) + reach > volume->extents[a] + tree->spacing * (volume->automatic ? 1.001f : 0.001f))
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+enum
+{
+    ALLOWED, // may be there, if there's geometry
+    NEEDED   // must be there, geometry or not
+};
+
+// Whether a brick of some level may, or must, be at a place. The volumes that win come first : one that
+// holds the whole brick hides the next ones. Any that only overlaps it has its say, so that each gets at
+// least the density it asks for.
+static int volumes_want(const ProbeTree* tree, const int origin[3], int level, int what)
+{
+    float half = tree->spacing * (float)level_step[level + 1] * 0.5f;
+    V3 center = v3(tree->origin[0] + (float)origin[0] * tree->spacing + half, tree->origin[1] + (float)origin[1] * tree->spacing + half,
+        tree->origin[2] + (float)origin[2] * tree->spacing + half);
+
+    for (int i = 0; i < tree->volume_count; i++)
+    {
+        const ProbeVolume* volume = &tree->volumes[i];
+
+        if (!volume_touches(tree, volume, center, half))
+        {
+            continue;
+        }
+
+        if (level >= (what == NEEDED ? volume->max_level : volume->min_level))
+        {
+            return 1;
+        }
+
+        if (volume_contains(tree, volume, center, half))
+        {
+            return 0;
+        }
+    }
+
+    return 0;
+}
+
+// Down to the volumes' coarsest densities, everywhere in them. 0 : too many bricks.
+static int fill_volumes(ProbeTree* tree, uint32_t index)
+{
+    ProbeBrick brick = tree->bricks[index];
+
+    for (int i = 0; i < BRICK_CHILDREN && brick.level > 0; i++)
+    {
+        int cell[3] = { i % 3, i / 3 % 3, i / 9 };
+        int origin[3];
+
+        for (int a = 0; a < 3; a++)
+        {
+            origin[a] = brick.origin[a] + cell[a] * level_step[brick.level];
+        }
+
+        if (!volumes_want(tree, origin, brick.level - 1, NEEDED))
+        {
+            continue;
+        }
+
+        uint32_t child = child_brick(tree, index, cell);
+
+        if (tree->brick_count > MAX_BRICKS || !fill_volumes(tree, child))
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+// Down to the finest bricks the volumes allow, wherever they come within a finest spacing of the triangle :
+// a surface, and what's looked up a little off it, is always among the finest probes. 0 : too many bricks.
 static int subdivide(ProbeTree* tree, uint32_t index, const Triangle* t, const float lo[3], const float hi[3])
 {
     ProbeBrick brick = tree->bricks[index];
@@ -1949,6 +2094,18 @@ static int subdivide(ProbeTree* tree, uint32_t index, const Triangle* t, const f
                 }
 
                 int cell[3] = { x, y, z };
+                int origin[3];
+
+                for (int a = 0; a < 3; a++)
+                {
+                    origin[a] = brick.origin[a] + cell[a] * level_step[brick.level];
+                }
+
+                if (!has_child(tree, index, cell) && !volumes_want(tree, origin, brick.level - 1, ALLOWED))
+                {
+                    continue;
+                }
+
                 uint32_t child = child_brick(tree, index, cell);
 
                 if (tree->brick_count > MAX_BRICKS || !subdivide(tree, child, t, lo, hi))
@@ -1964,6 +2121,7 @@ static int subdivide(ProbeTree* tree, uint32_t index, const Triangle* t, const f
 
 static void free_tree(ProbeTree* tree)
 {
+    SDL_free(tree->roots);
     SDL_free(tree->bricks);
     SDL_free(tree->blocks);
     SDL_free(tree->nodes);
@@ -1991,9 +2149,9 @@ static uint32_t find_leaf(const ProbeTree* tree, const int p[3], const int side[
         root[a] = inside[a] / root_size;
     }
 
-    uint32_t brick = (uint32_t)((root[2] * tree->cells[1] + root[1]) * tree->cells[0] + root[0]); // roots come first
+    uint32_t brick = tree->roots[(root[2] * tree->cells[1] + root[1]) * tree->cells[0] + root[0]];
 
-    for (;;)
+    while (brick != NO_BRICK)
     {
         const ProbeBrick* b = &tree->bricks[brick];
         int step = level_step[b->level];
@@ -2009,11 +2167,13 @@ static uint32_t find_leaf(const ProbeTree* tree, const int p[3], const int side[
 
         if (child == NO_BRICK)
         {
-            return brick;
+            break;
         }
 
         brick = child;
     }
+
+    return brick;
 }
 
 static uint32_t node_slot(const ProbeTree* tree, const int p[3])
@@ -2107,6 +2267,94 @@ static void list_nodes(ProbeTree* tree)
     }
 }
 
+// The job's volumes, sized, the ones that win first ; or the whole scene if it has none. Returns the finest
+// density in use, a level of the settings', and in out_levels how many there are from it to the coarsest.
+static int prepare_volumes(BakeJob* job, const float lo[3], const float hi[3], int* out_levels)
+{
+    int last = SDL_clamp(job->scene.settings.probe_levels, 1, BAKE_MAX_PROBE_LEVELS) - 1;
+    int finest = last;
+    int coarsest = 0;
+    BakeVolume whole = { .type = BAKE_VOLUME_SCENE, .max_level = last };
+    const BakeVolume* sources = job->volume_count > 0 ? job->volumes : &whole;
+    int count = SDL_max(1, job->volume_count);
+    job->probe_volumes = SDL_calloc((size_t)count, sizeof(ProbeVolume));
+    double* ranks = SDL_malloc(sizeof(double) * (size_t)count);
+
+    for (int i = 0; i < count; i++)
+    {
+        const BakeVolume* source = &sources[i];
+        ProbeVolume volume;
+        SDL_zero(volume);
+        volume.automatic = source->type != BAKE_VOLUME_LOCAL;
+        volume.min_level = SDL_clamp(source->min_level, 0, last);
+        volume.max_level = SDL_clamp(source->max_level, volume.min_level, last);
+        finest = SDL_min(finest, volume.min_level);
+        coarsest = SDL_max(coarsest, volume.max_level);
+
+        if (volume.automatic)
+        {
+            float box_lo[3], box_hi[3];
+
+            for (int a = 0; a < 3; a++)
+            {
+                box_lo[a] = lo[a];
+                box_hi[a] = hi[a];
+
+                if (source->type == BAKE_VOLUME_WORLD)
+                {
+                    float reach = SDL_fabsf(source->half_axes[0][a]) + SDL_fabsf(source->half_axes[1][a]) + SDL_fabsf(source->half_axes[2][a]);
+                    box_lo[a] = SDL_min(box_lo[a], source->center[a] - reach);
+                    box_hi[a] = SDL_max(box_hi[a], source->center[a] + reach);
+                }
+
+                volume.extents[a] = (box_hi[a] - box_lo[a]) * 0.5f;
+            }
+
+            volume.center = v3((box_lo[0] + box_hi[0]) * 0.5f, (box_lo[1] + box_hi[1]) * 0.5f, (box_lo[2] + box_hi[2]) * 0.5f);
+            volume.axes[0] = v3(1.0f, 0.0f, 0.0f);
+            volume.axes[1] = v3(0.0f, 1.0f, 0.0f);
+            volume.axes[2] = v3(0.0f, 0.0f, 1.0f);
+        }
+        else
+        {
+            volume.center = v3(source->center[0], source->center[1], source->center[2]);
+
+            for (int a = 0; a < 3; a++)
+            {
+                V3 half = v3(source->half_axes[a][0], source->half_axes[a][1], source->half_axes[a][2]);
+                volume.extents[a] = length(half);
+                volume.axes[a] = normalize(half);
+            }
+        }
+
+        // In order : the type, then the size.
+        double size = (double)volume.extents[0] * (double)volume.extents[1] * (double)volume.extents[2];
+        double rank = (double)source->type * 1e30 + SDL_min(size, 1e29);
+        int at = i;
+
+        while (at > 0 && ranks[at - 1] > rank)
+        {
+            ranks[at] = ranks[at - 1];
+            job->probe_volumes[at] = job->probe_volumes[at - 1];
+            at--;
+        }
+
+        ranks[at] = rank;
+        job->probe_volumes[at] = volume;
+    }
+
+    SDL_free(ranks);
+
+    for (int i = 0; i < count; i++)
+    {
+        job->probe_volumes[i].min_level -= finest;
+        job->probe_volumes[i].max_level -= finest;
+    }
+
+    *out_levels = coarsest - finest + 1;
+    return finest;
+}
+
 static int build_probes(BakeJob* job)
 {
     const Scene* scene = &job->scene;
@@ -2119,21 +2367,50 @@ static int build_probes(BakeJob* job)
     }
 
     scene_bounds(scene, lo, hi);
-    float spacing = scene->settings.probe_spacing;
+    int levels;
+    int finest = prepare_volumes(job, lo, hi, &levels);
+    int volume_count = SDL_max(1, job->volume_count);
+    float asked_spacing = scene->settings.probe_spacing * (float)level_step[finest];
+    float spacing = asked_spacing;
+    int covered = 1;
 
     for (;;)
     {
         SDL_zerop(tree);
         tree->spacing = spacing;
-        tree->levels = SDL_clamp(scene->settings.probe_levels, 1, BAKE_MAX_PROBE_LEVELS);
+        tree->levels = levels;
+        tree->volumes = job->probe_volumes;
+        tree->volume_count = volume_count;
         float root = spacing * (float)level_step[tree->levels];
         long long root_count = 1;
+        covered = 1;
+
+        // What the volumes span.
+        for (int a = 0; a < 3; a++)
+        {
+            lo[a] = 1e30f;
+            hi[a] = -1e30f;
+
+            for (int i = 0; i < volume_count; i++)
+            {
+                const ProbeVolume* volume = &tree->volumes[i];
+                float reach = volume->automatic ? spacing : 0.0f;
+
+                for (int b = 0; b < 3; b++)
+                {
+                    reach += volume->extents[b] * SDL_fabsf(component(volume->axes[b], a));
+                }
+
+                lo[a] = SDL_min(lo[a], component(volume->center, a) - reach);
+                hi[a] = SDL_max(hi[a], component(volume->center, a) + reach);
+            }
+        }
 
         for (int a = 0; a < 3; a++)
         {
-            float cells = SDL_max(1.0f, SDL_ceilf((hi[a] - lo[a] + spacing * 2.0f) / root));
+            float cells = SDL_max(1.0f, SDL_ceilf((hi[a] - lo[a]) / root - 1e-4f)); // a box of so many bricks takes no more
             tree->cells[a] = (int)SDL_min(cells, 1e5f);
-            tree->origin[a] = (lo[a] + hi[a]) * 0.5f - (float)tree->cells[a] * root * 0.5f; // centered on the scene
+            tree->origin[a] = (lo[a] + hi[a]) * 0.5f - (float)tree->cells[a] * root * 0.5f; // centered on them
             root_count = SDL_min(root_count * tree->cells[a], (long long)MAX_BRICKS + 1);
         }
 
@@ -2141,11 +2418,18 @@ static int build_probes(BakeJob* job)
 
         if (fits)
         {
+            tree->roots = SDL_malloc(sizeof(uint32_t) * (size_t)root_count);
+
             for (int c = 0; c < (int)root_count; c++)
             {
                 int size = level_step[tree->levels];
                 int origin[3] = { c % tree->cells[0] * size, c / tree->cells[0] % tree->cells[1] * size, c / (tree->cells[0] * tree->cells[1]) * size };
-                new_brick(tree, tree->levels - 1, origin);
+                tree->roots[c] = volumes_want(tree, origin, tree->levels - 1, ALLOWED) ? new_brick(tree, tree->levels - 1, origin) : NO_BRICK;
+            }
+
+            for (int c = 0; c < (int)root_count && fits; c++)
+            {
+                fits = tree->roots[c] == NO_BRICK || fill_volumes(tree, tree->roots[c]);
             }
         }
 
@@ -2158,8 +2442,11 @@ static int build_probes(BakeJob* job)
 
             for (int a = 0; a < 3; a++)
             {
-                c0[a] = SDL_clamp((int)SDL_floorf((tlo[a] - spacing - tree->origin[a]) / root), 0, tree->cells[a] - 1);
-                c1[a] = SDL_clamp((int)SDL_floorf((thi[a] + spacing - tree->origin[a]) / root), 0, tree->cells[a] - 1);
+                float first = (tlo[a] - tree->origin[a]) / root;
+                float last = (thi[a] - tree->origin[a]) / root;
+                covered &= first >= 0.0f && last <= (float)tree->cells[a];
+                c0[a] = (int)SDL_clamp(SDL_floorf(first - spacing / root), 0.0f, (float)(tree->cells[a] - 1));
+                c1[a] = (int)SDL_clamp(SDL_floorf(last + spacing / root), 0.0f, (float)(tree->cells[a] - 1));
             }
 
             for (int z = c0[2]; z <= c1[2] && fits; z++)
@@ -2168,7 +2455,9 @@ static int build_probes(BakeJob* job)
                 {
                     for (int x = c0[0]; x <= c1[0] && fits; x++)
                     {
-                        fits = subdivide(tree, (uint32_t)((z * tree->cells[1] + y) * tree->cells[0] + x), t, tlo, thi);
+                        uint32_t brick = tree->roots[(z * tree->cells[1] + y) * tree->cells[0] + x];
+                        covered &= brick != NO_BRICK;
+                        fits = brick == NO_BRICK || subdivide(tree, brick, t, tlo, thi);
                     }
                 }
             }
@@ -2183,10 +2472,12 @@ static int build_probes(BakeJob* job)
         spacing *= 1.25f; // a huge scene : coarser
     }
 
-    if (spacing > scene->settings.probe_spacing)
+    if (spacing > asked_spacing)
     {
-        printf("Too many probes %.2f m apart for this scene : baked %.2f m apart.\n", (double)scene->settings.probe_spacing, (double)spacing);
+        printf("Too many probes %.2f m apart for this scene : baked %.2f m apart.\n", (double)asked_spacing, (double)spacing);
     }
+
+    job->result->probes_cover = covered;
 
     list_nodes(tree);
     return 1;
@@ -2487,7 +2778,7 @@ static void write_probes(BakeJob* job)
 
     for (uint32_t i = 0; i < root_count + (uint32_t)tree->block_count * BRICK_CHILDREN; i++)
     {
-        uint32_t brick = i < root_count ? i : tree->blocks[i - root_count];
+        uint32_t brick = i < root_count ? tree->roots[i] : tree->blocks[i - root_count];
         references[i * 2] = brick;
         references[i * 2 + 1] = brick == NO_BRICK ? NO_BRICK : tree->bricks[brick].block;
     }
@@ -2831,7 +3122,8 @@ static int SDLCALL bake_thread(void* data)
     return 0;
 }
 
-BakeJob* bake_start(const BakeMesh* meshes, int mesh_count, const BakeLight* lights, int light_count, const BakeSettings* settings)
+BakeJob* bake_start(const BakeMesh* meshes, int mesh_count, const BakeLight* lights, int light_count, const BakeVolume* volumes, int volume_count,
+    const BakeSettings* settings)
 {
     BakeJob* job = SDL_calloc(1, sizeof(BakeJob));
     job->scene.settings = *settings;
@@ -2876,6 +3168,14 @@ BakeJob* bake_start(const BakeMesh* meshes, int mesh_count, const BakeLight* lig
     job->scene.light_clearance = SDL_calloc((size_t)SDL_max(1, light_count), sizeof(float));
     SDL_memcpy(job->scene.lights, lights, sizeof(BakeLight) * (size_t)light_count);
     job->scene.light_count = light_count;
+
+    job->volumes = SDL_malloc(sizeof(BakeVolume) * (size_t)SDL_max(1, volume_count));
+    job->volume_count = SDL_max(0, volume_count);
+
+    for (int i = 0; i < volume_count; i++)
+    {
+        job->volumes[i] = volumes[i];
+    }
 
     for (int i = 0; i < light_count && !job->scene.sun && settings->sun_shadows && settings->lightmaps; i++)
     {
@@ -2968,6 +3268,8 @@ BakeResult* bake_finish(BakeJob* job)
 
     SDL_free(job->meshes);
     SDL_free(job->scene.lights);
+    SDL_free(job->volumes);
+    SDL_free(job->probe_volumes);
     SDL_free(job->scene.light_clearance);
     SDL_free(job->scene.triangles);
     SDL_free(job->scene.nodes);
@@ -3090,6 +3392,8 @@ int bake_save(const BakeResult* result, const char* path)
         put_u32(&s, (uint32_t)probe->height);
         put(&s, probe->pixels, (size_t)probe->width * (size_t)probe->height * 4 * sizeof(uint16_t));
     }
+
+    put_u32(&s, (uint32_t)result->probes_cover);
 
     int saved = SDL_SaveFile(path, s.data, s.size);
     SDL_free(s.data);
@@ -3312,6 +3616,14 @@ BakeResult* bake_load(const char* path)
         }
     }
 
+    // As do those from before the volumes : their probes are all around the scene.
+    result->probes_cover = 1;
+
+    if (!s.failed && s.read < s.size)
+    {
+        result->probes_cover = get_u32(&s) != 0;
+    }
+
     SDL_free(s.data);
 
     if (s.failed)
@@ -3453,6 +3765,11 @@ int bake_sun_shadows(const BakeResult* result, float out_direction[3])
 
     SDL_memcpy(out_direction, result->sun_direction, sizeof(result->sun_direction));
     return 1;
+}
+
+int bake_probes_cover_scene(const BakeResult* result)
+{
+    return result->probes_cover;
 }
 
 int bake_probe_volume(const BakeResult* result, BakeProbeVolume* out_volume)

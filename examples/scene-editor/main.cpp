@@ -378,6 +378,23 @@ SceneObject* editor_add_reflection_probe(void)
     return object;
 }
 
+SceneObject* editor_add_probe_volume(int type)
+{
+    static const char* const names[] = { "", "Local Probe Volume", "Scene Probe Volume", "World Probe Volume" };
+    SceneObject* object = editor_add_object(names[type]);
+
+    if (object)
+    {
+        editor_drop_point(object->position);
+        object->position[1] += type == SCENE_PROBE_VOLUME_LOCAL ? object->probe_volume_size[1] * 0.5f : 1.5f;
+        object->is_2d = 0;
+        object->probe_volume = type;
+        editor_set_status("Added '%s' : Lighting > Bake lighting to place its probes.", object->name);
+    }
+
+    return object;
+}
+
 SceneObject* editor_add_mesh(EditMesh* mesh, const char* name)
 {
     SceneObject* object = editor_add_object(name);
@@ -1046,6 +1063,17 @@ int editor_object_bounds(const SceneObject* object, float out[6])
         return 1;
     }
 
+    if (object->probe_volume == SCENE_PROBE_VOLUME_LOCAL)
+    {
+        for (int axis = 0; axis < 3; axis++)
+        {
+            out[axis] = object->probe_volume_size[axis] * -0.5f;
+            out[axis + 3] = object->probe_volume_size[axis] * 0.5f;
+        }
+
+        return 1;
+    }
+
     for (int axis = 0; axis < 3; axis++)
     {
         out[axis] = -0.25f;
@@ -1120,7 +1148,7 @@ int editor_raycast(Vec3 origin, Vec3 direction, int filter, float* out_t, int* o
 
         const LoadedModel* model = object->model[0] ? asset_get_model(object->model) : NULL;
 
-        if (!model && (object->light_type != SCENE_LIGHT_NONE || object->reflection_probe))
+        if (!model && (object->light_type != SCENE_LIGHT_NONE || object->reflection_probe || object->probe_volume))
         {
             if (filter == RAYCAST_ALL)
             {
@@ -1580,16 +1608,105 @@ static bool to_screen(const CameraMatrices* matrices, Vec3 p, ImVec2* out)
     return true;
 }
 
+// A line of the world, cut where it goes behind the camera.
+static void draw_world_line(ImDrawList* draw_list, const CameraMatrices* matrices, Vec3 a, Vec3 b, ImU32 color)
+{
+    float ca[4], cb[4];
+    mat4_transform(matrices->view_projection, a.x, a.y, a.z, 1.0f, ca);
+    mat4_transform(matrices->view_projection, b.x, b.y, b.z, 1.0f, cb);
+    const float near_w = 0.01f;
+
+    if (ca[3] < near_w && cb[3] < near_w)
+    {
+        return;
+    }
+
+    if (ca[3] < near_w || cb[3] < near_w)
+    {
+        Vec3 cut = vec3_add(a, vec3_scale(vec3_sub(b, a), (near_w - ca[3]) / (cb[3] - ca[3])));
+
+        if (ca[3] < near_w)
+        {
+            a = cut;
+        }
+        else
+        {
+            b = cut;
+        }
+    }
+
+    ImVec2 from, to;
+
+    if (to_screen(matrices, a, &from) && to_screen(matrices, b, &to))
+    {
+        draw_list->AddLine(from, to, color, 1.5f);
+    }
+}
+
+static void draw_world_box(ImDrawList* draw_list, const CameraMatrices* matrices, Mat4 matrix, const float box[6], ImU32 color)
+{
+    Vec3 corners[8];
+
+    for (int c = 0; c < 8; c++)
+    {
+        float p[4];
+        mat4_transform(matrix, box[(c & 1) ? 3 : 0], box[(c & 2) ? 4 : 1], box[(c & 4) ? 5 : 2], 1.0f, p);
+        corners[c] = vec3(p[0], p[1], p[2]);
+    }
+
+    for (int c = 0; c < 8; c++)
+    {
+        for (int axis = 0; axis < 3; axis++)
+        {
+            if (!(c & (1 << axis)))
+            {
+                draw_world_line(draw_list, matrices, corners[c], corners[c | (1 << axis)], color);
+            }
+        }
+    }
+}
+
+// The selected probe volumes' boxes : a local one's own, what the others hold.
+static void draw_probe_volumes(ImDrawList* draw_list, const CameraMatrices* matrices)
+{
+    for (int i = 0; i < editor_scene.count; i++)
+    {
+        const SceneObject* object = &editor_scene.objects[i];
+
+        if (object->probe_volume == SCENE_PROBE_VOLUME_NONE || !object->selected || hidden_now(object))
+        {
+            continue;
+        }
+
+        const float* size = object->probe_volume_size;
+        float box[6] = { size[0] * -0.5f, size[1] * -0.5f, size[2] * -0.5f, size[0] * 0.5f, size[1] * 0.5f, size[2] * 0.5f };
+        Mat4 matrix = scene_object_matrix(object);
+
+        if (object->probe_volume != SCENE_PROBE_VOLUME_LOCAL)
+        {
+            if (!lighting_probe_volume_bounds(object->probe_volume, box))
+            {
+                continue;
+            }
+
+            matrix = mat4_identity();
+        }
+
+        draw_world_box(draw_list, matrices, matrix, box, IM_COL32(150, 255, 140, 200));
+    }
+}
+
 // Lights have nothing to draw : an icon in their color, and for the selected ones their reach.
 static void draw_light_icons(ImDrawList* draw_list, const CameraMatrices* matrices)
 {
     draw_list->PushClipRect(central_node_min, ImVec2(central_node_min.x + central_node_size.x, central_node_min.y + central_node_size.y), true);
+    draw_probe_volumes(draw_list, matrices);
 
     for (int i = 0; i < editor_scene.count; i++)
     {
         const SceneObject* object = &editor_scene.objects[i];
 
-        if ((object->light_type == SCENE_LIGHT_NONE && !object->reflection_probe) || hidden_now(object))
+        if ((object->light_type == SCENE_LIGHT_NONE && !object->reflection_probe && !object->probe_volume) || hidden_now(object))
         {
             continue;
         }
@@ -1603,10 +1720,13 @@ static void draw_light_icons(ImDrawList* draw_list, const CameraMatrices* matric
             continue;
         }
 
-        // A reflection probe : a sphere icon, and its box when selected.
+        // A reflection probe : a sphere icon, and its box when selected. A probe volume : a grid.
         if (object->light_type == SCENE_LIGHT_NONE)
         {
-            if (object->selected)
+            const char* probe_icon = object->reflection_probe ? ICON_GLOBE : ICON_GRID;
+            ImU32 probe_color = object->reflection_probe ? IM_COL32(170, 220, 255, 255) : IM_COL32(170, 255, 160, 255);
+
+            if (object->reflection_probe && object->selected)
             {
                 static const int edges[12][2] = { { 0, 1 }, { 2, 3 }, { 4, 5 }, { 6, 7 }, { 0, 2 }, { 1, 3 }, { 4, 6 }, { 5, 7 }, { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 } };
                 ImVec2 corners[8];
@@ -1626,9 +1746,9 @@ static void draw_light_icons(ImDrawList* draw_list, const CameraMatrices* matric
             }
 
             float probe_size = 22.0f;
-            ImVec2 probe_text = ImGui::GetFont()->CalcTextSizeA(probe_size, FLT_MAX, 0.0f, ICON_GLOBE);
+            ImVec2 probe_text = ImGui::GetFont()->CalcTextSizeA(probe_size, FLT_MAX, 0.0f, probe_icon);
             draw_list->AddCircleFilled(center, probe_size * 0.62f, object->selected ? IM_COL32(255, 170, 40, 255) : IM_COL32(20, 20, 20, 200));
-            draw_list->AddText(ImGui::GetFont(), probe_size, ImVec2(center.x - probe_text.x * 0.5f, center.y - probe_text.y * 0.5f), IM_COL32(170, 220, 255, 255), ICON_GLOBE);
+            draw_list->AddText(ImGui::GetFont(), probe_size, ImVec2(center.x - probe_text.x * 0.5f, center.y - probe_text.y * 0.5f), probe_color, probe_icon);
             continue;
         }
 

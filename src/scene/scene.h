@@ -54,6 +54,14 @@ typedef enum
     SCENE_LIGHT_BAKED       // all baked : free at runtime, but static
 } SceneLightMode;
 
+typedef enum
+{
+    SCENE_PROBE_VOLUME_NONE,
+    SCENE_PROBE_VOLUME_LOCAL, // a box
+    SCENE_PROBE_VOLUME_SCENE, // all of the static geometry, whatever its size
+    SCENE_PROBE_VOLUME_WORLD  // everything in the scene, what moves included
+} SceneProbeVolume;
+
 typedef struct
 {
     char name[64];
@@ -95,6 +103,12 @@ typedef struct
     float probe_box[3];      // the box's size, meters, centered on the object (not rotated)
     float probe_blend;       // meters : the fade inside its walls
     int probe_resolution;    // a capture face's size, texels
+
+    // Adaptive probe volume : where the bake puts light probes, and how dense (see bake/bake.h).
+    int probe_volume;        // SceneProbeVolume
+    float probe_volume_size[3]; // local : the box's size, meters ; it moves, turns and scales with the object
+    int probe_volume_override; // its own densities, rather than all of the project's
+    int probe_volume_levels[2]; // the finest and the coarsest : 0 is the project's min spacing, each next one three times it
 
     // Physics
     int body_type;          // SceneBodyType

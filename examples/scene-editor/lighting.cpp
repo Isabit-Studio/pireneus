@@ -217,6 +217,150 @@ static bool bakeable(const SceneObject* object)
         (object->mesh || object->model[0]) && !object->is_2d;
 }
 
+static void add_box(float bounds[6], Mat4 matrix, const float box[6])
+{
+    for (int c = 0; c < 8; c++)
+    {
+        float p[4];
+        mat4_transform(matrix, box[(c & 1) ? 3 : 0], box[(c & 2) ? 4 : 1], box[(c & 4) ? 5 : 2], 1.0f, p);
+
+        for (int axis = 0; axis < 3; axis++)
+        {
+            bounds[axis] = SDL_min(bounds[axis], p[axis]);
+            bounds[axis + 3] = SDL_max(bounds[axis + 3], p[axis]);
+        }
+    }
+}
+
+static void empty_bounds(float bounds[6])
+{
+    for (int axis = 0; axis < 3; axis++)
+    {
+        bounds[axis] = 1e30f;
+        bounds[axis + 3] = -1e30f;
+    }
+}
+
+int lighting_probe_volume_bounds(int type, float out_bounds[6])
+{
+    empty_bounds(out_bounds);
+
+    for (int i = 0; i < editor_scene.count; i++)
+    {
+        const SceneObject* object = &editor_scene.objects[i];
+        bool automatic = object->probe_volume == SCENE_PROBE_VOLUME_SCENE || object->probe_volume == SCENE_PROBE_VOLUME_WORLD;
+        float box[6];
+
+        // Such a volume's own object is only an icon, wherever it is.
+        if (object->hidden || object->is_2d || (type != SCENE_PROBE_VOLUME_WORLD && !bakeable(object)))
+        {
+            continue;
+        }
+
+        if (editor_object_bounds(object, box) || !automatic)
+        {
+            add_box(out_bounds, scene_object_matrix(object), box);
+        }
+    }
+
+    return out_bounds[0] <= out_bounds[3];
+}
+
+void lighting_fit_probe_volume(SceneObject* object, bool to_selection)
+{
+    float bounds[6];
+    empty_bounds(bounds);
+
+    if (!to_selection)
+    {
+        lighting_probe_volume_bounds(SCENE_PROBE_VOLUME_SCENE, bounds);
+    }
+
+    for (int i = 0; i < editor_scene.count && to_selection; i++)
+    {
+        const SceneObject* other = &editor_scene.objects[i];
+        float box[6];
+
+        if (other != object && other->selected)
+        {
+            editor_object_bounds(other, box);
+            add_box(bounds, scene_object_matrix(other), box);
+        }
+    }
+
+    if (bounds[0] > bounds[3])
+    {
+        return;
+    }
+
+    // A min spacing around them : surfaces are lit by the probes on both sides.
+    float margin = editor_project.settings.bake.probe_spacing;
+
+    for (int axis = 0; axis < 3; axis++)
+    {
+        object->position[axis] = (bounds[axis] + bounds[axis + 3]) * 0.5f;
+        object->rotation[axis] = 0.0f;
+        object->scale[axis] = 1.0f;
+        object->probe_volume_size[axis] = SDL_max(0.1f, bounds[axis + 3] - bounds[axis] + margin * 2.0f);
+    }
+}
+
+// The scene's probe volumes, into `out` (one per object at most). None : the baker covers the whole scene.
+static int gather_volumes(BakeVolume* out)
+{
+    int count = 0;
+
+    for (int i = 0; i < editor_scene.count; i++)
+    {
+        const SceneObject* object = &editor_scene.objects[i];
+
+        if (object->probe_volume == SCENE_PROBE_VOLUME_NONE || object->hidden)
+        {
+            continue;
+        }
+
+        BakeVolume* volume = &out[count++];
+        SDL_zerop(volume);
+        volume->min_level = object->probe_volume_override ? object->probe_volume_levels[0] : 0;
+        volume->max_level = object->probe_volume_override ? object->probe_volume_levels[1] : BAKE_MAX_PROBE_LEVELS - 1; // the baker's to clamp
+
+        if (object->probe_volume == SCENE_PROBE_VOLUME_LOCAL)
+        {
+            Mat4 matrix = scene_object_matrix(object);
+            volume->type = BAKE_VOLUME_LOCAL;
+
+            for (int axis = 0; axis < 3; axis++)
+            {
+                volume->center[axis] = matrix.m[axis * 4 + 3];
+
+                for (int c = 0; c < 3; c++)
+                {
+                    volume->half_axes[axis][c] = matrix.m[c * 4 + axis] * object->probe_volume_size[axis] * 0.5f;
+                }
+            }
+
+            continue;
+        }
+
+        float bounds[6];
+        volume->type = object->probe_volume == SCENE_PROBE_VOLUME_WORLD ? BAKE_VOLUME_WORLD : BAKE_VOLUME_SCENE;
+
+        if (!lighting_probe_volume_bounds(object->probe_volume, bounds))
+        {
+            count--;
+            continue;
+        }
+
+        for (int axis = 0; axis < 3; axis++)
+        {
+            volume->center[axis] = (bounds[axis] + bounds[axis + 3]) * 0.5f;
+            volume->half_axes[axis][axis] = (bounds[axis + 3] - bounds[axis]) * 0.5f;
+        }
+    }
+
+    return count;
+}
+
 static void start_bake(void)
 {
     if (job || editor_scene.count == 0)
@@ -370,7 +514,10 @@ static void start_bake(void)
 
     bake.sky_intensity = settings->look.sky_intensity;
 
-    job = bake_start(meshes, mesh_count, lights, light_count, &bake);
+    BakeVolume* volumes = (BakeVolume*)SDL_malloc(sizeof(BakeVolume) * (size_t)editor_scene.count);
+    int volume_count = gather_volumes(volumes);
+    job = bake_start(meshes, mesh_count, lights, light_count, volumes, volume_count, &bake);
+    SDL_free(volumes);
     SDL_snprintf(job_scene, sizeof(job_scene), "%s", editor_scene_path);
 
     for (int i = 0; i < mesh_count; i++)
@@ -919,7 +1066,7 @@ Render3DDrawOptions lighting_draw_options(const SceneObject* object, int vertex_
     uint32_t key = bake_key(object->name);
     options.lightmap = find_lightmap(key, vertex_count, part);
     options.hidden_from_view = editor_project.settings.occlusion_culling && !bake_object_visible(baked, key, culling_point);
-    options.static_shadows = !alpha_tested;
+    options.static_shadows = !alpha_tested && bake_probes_cover_scene(baked); // what moves outside the volumes needs its shadow
 
     return options;
 }

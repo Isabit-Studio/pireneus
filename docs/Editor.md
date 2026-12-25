@@ -17,7 +17,8 @@ The editor (`examples/scene-editor/`) opens on a project, from the main menu or 
 ## Layout
 
 - **Menu bar**: File, Edit, View, Object, Lighting, Window, with Play, Pause and Step in the middle
-  (Ctrl+P). Object adds empties, point and spot lights, reflection probes, meshes and the
+  (Ctrl+P). Object adds empties, point and spot lights, reflection probes, [adaptive probe
+  volumes](Baked-Lighting#volumes), meshes and the
   built-in primitives, flat or smooth shaded. Window opens and closes the Tools and Sky & Sun panels, and
   its Profiler submenu the FPS counter and the detailed statistics, and the Rendering Debug and Lightmap
   Pages windows. View > Debug View picks what the 3D view shows.
@@ -27,7 +28,8 @@ The editor (`examples/scene-editor/`) opens on a project, from the main menu or 
   - Level and Materials: level editing;
   - 2D Views;
   - Hierarchy: Ctrl for multiple selection, eye icon to hide;
-  - Inspector: Transform, Model or Mesh, Sprite, Material, Light, Reflection Probe, Rigid Body,
+  - Inspector: Transform, Model or Mesh, Sprite, Material, Light, Reflection Probe,
+    Adaptive Probe Volume, Rigid Body,
     Character Controller, Audio Source, Add Component;
   - Project Settings;
   - Assets.
@@ -38,8 +40,8 @@ The editor (`examples/scene-editor/`) opens on a project, from the main menu or 
   - rename, recycle bin, new folder, sound preview.
 
 The view renders the way the project says: Deferred+, Forward+ or 2D (pixel perfect if the project asks
-for it). Lights and reflection probes show as icons in the view; the selected ones show their reach or
-their box.
+for it). Lights, reflection probes and adaptive probe volumes show as icons in the view; the selected ones
+show their reach or their box (what a Scene or World volume holds).
 
 ## 3D view controls
 

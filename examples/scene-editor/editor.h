@@ -74,6 +74,7 @@ SceneObject* editor_add_object(const char* name);
 SceneObject* editor_add_model(const char* model_path, const char* name);
 SceneObject* editor_add_light(int light_type); // SceneLightType
 SceneObject* editor_add_reflection_probe(void);
+SceneObject* editor_add_probe_volume(int type); // SceneProbeVolume
 SceneObject* editor_add_sprite(const char* sprite_path);
 SceneObject* editor_add_mesh(EditMesh* mesh, const char* name); // takes the mesh ; a static collider, at the origin
 void editor_delete_selected(void);
@@ -142,6 +143,9 @@ void lighting_prepare_frame(Vec3 eye);
 int lighting_light_baked_out(const SceneObject* object); // a baked light, already in the lightmaps : not drawn live
 // The options of a part of a baked object : a model's submesh (an editable mesh : 0) ; `alpha_tested` : its shadows stay live.
 Render3DDrawOptions lighting_draw_options(const SceneObject* object, int vertex_count, int part, bool alpha_tested);
+// The world box of an adaptive probe volume of the scene or world type : what it holds. 0 : nothing yet.
+int lighting_probe_volume_bounds(int type, float out_bounds[6]);
+void lighting_fit_probe_volume(SceneObject* object, bool to_selection); // a local one : around the static geometry, or the other selected objects
 int lighting_is_baking(void);
 void lighting_shutdown(void);
 const BakeResult* lighting_baked(void);    // the scene's bake, NULL if there's none in use

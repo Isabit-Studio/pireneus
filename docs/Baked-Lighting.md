@@ -27,6 +27,7 @@ Everything is stored as irradiance / PI, the convention of the shaders' environm
 - Settings: **Project Settings > Lighting**: texels per meter, page size, samples, bounces, static sun
   shadows, probe spacing (min and max), rays per probe, culling cell size. **Bake lightmaps** off lights
   the static geometry with the probes too.
+- **Object > Adaptive Probe Volume** chooses where the probes go: see [Volumes](#volumes).
 - **Lighting > Show probes** draws the probes, in the color of their light. Red: buried in geometry.
 - To check a bake (texel density, pages, what the probes give, where they are buried): the
   [rendering debug tools](Editor#rendering-debug).
@@ -51,6 +52,32 @@ It only needs buffer reads in the shaders: global illumination for GPUs **withou
   interpolates its eight probes.
 - **No seams**: where two densities meet, the finer side's extra probes take the coarser side's
   interpolated light, so that both agree along the whole face. Unity hides those seams with noise instead.
+
+### Volumes
+
+**Object > Adaptive Probe Volume** adds a volume to the scene: where the bake puts probes, and how dense. It
+is a component (**Add Component** works too), saved with the scene; the bake reads it.
+
+| Mode | Probes |
+| --- | --- |
+| **Local** | In a box: a building, a room. Its size is in the Inspector; it moves, turns and scales with the object. **Fit to scene** and **Fit to selection** set it once. |
+| **Scene** | Around all of the static geometry, whatever its size at the time of the bake. |
+| **World** | Around everything in the scene: moving objects, lights and local volumes too. For what moves far from the static geometry. |
+
+- **A scene without any volume** (or with only hidden ones) is baked as with one Scene volume.
+- **Override spacing** gives a volume some of the project's densities: its min spacing where there's
+  geometry, its max spacing elsewhere. The same value for both: as dense everywhere. A density finer than
+  the project's min spacing isn't possible: lower that one, and override it where it's too much.
+- **Overlaps**: Local wins over Scene, Scene over World, then the smallest volume. So a small Local volume
+  can be denser than the Scene one around it, or coarser (a backdrop).
+- Volumes are filled with whole bricks: probes go a little past a volume's walls, up to the size of its
+  coarsest bricks (three times its max spacing). Where two overlap, a brick on the border takes the denser.
+- **Outside the volumes** there are no probes: what has no lightmap gets the sky's light there. If some static
+  geometry is outside, the static objects go back into the sun's shadow maps, so that what moves out there
+  is still in their shade.
+
+After Unity's, whose modes are Local, Scene and Global. A project's scenes are baked one by one here: World
+stays within its scene.
 
 Against light leaks:
 
@@ -77,8 +104,7 @@ shadows stay in the shadow maps (probes are too coarse for them).
 
 ### Not there (yet), from Unity's
 
-Lighting scenarios (blending between several bakes), streaming, several volumes with their own density,
-adjustment volumes, rendering layers.
+Lighting scenarios (blending between several bakes), streaming, adjustment volumes, rendering layers.
 
 ## Lightmaps on models
 
@@ -156,7 +182,7 @@ shadows included; what moves gets it from the probes.
 ## API
 
 ```c
-BakeJob* job = bake_start(meshes, mesh_count, lights, light_count, &settings);  // copies its inputs
+BakeJob* job = bake_start(meshes, mesh_count, lights, light_count, volumes, volume_count, &settings);  // copies its inputs
 float progress = bake_progress(job, &stage);
 BakeResult* result = bake_finish(job);        // when bake_done(job) ; NULL if cancelled
 bake_save(result, path);                      // and bake_load(path)
@@ -165,6 +191,7 @@ bake_object_lightmap(result, key, vertex_count, &uvs, &part_pages, &part_count);
 bake_sun_shadows(result, direction);          // whether the sun's static shadows are in, and where it was
 bake_probe_volume(result, &volume);           // the GPU buffer's contents and layout
 bake_probe_layout(result, probes, &probe_count, bricks, &brick_count); // where they are, to show them
+bake_probes_cover_scene(result);              // 0 : the volumes leave some static geometry out
 bake_object_visible(result, key, point);
 ```
 
@@ -172,6 +199,8 @@ bake_object_visible(result, key, point);
 vertex), the chart of each vertex, and its parts (`BakePart`: a submesh's range, whether it gets a
 lightmap, whether it blocks light). `EditMeshGpu` and `ModelData::vertex_charts` keep those on the CPU for
 this. The sun's `BakeLight` asks for its static shadows with `static_shadows`.
+
+`BakeVolume`: a volume's type, box and levels of density. None: the whole scene.
 
 In `render3d`, `Render3DProbeVolume::sun_shadows` says the probes and lightmaps hold the sun's static
 shadows, and `Render3DDrawOptions::static_shadows` marks the objects they cover.

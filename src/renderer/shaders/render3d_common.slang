@@ -751,6 +751,11 @@ bool find_probe_brick(Frame frame, float3 position, out ProbeBrick result)
     result.f = saturate(local - float3(cell));
     uint2 brick = g_buffers[buffer].Load2(uint((cell.z * cells.y + cell.y) * cells.x + cell.x) * 8u);
 
+    if (brick.x == NO_BRICK) // between the volumes
+    {
+        return false;
+    }
+
     // Down to the finest brick there : x is a brick, y its block of children.
     for (uint level = 1u; level < frame.probe_layout.x && brick.y != NO_BRICK; level++)
     {

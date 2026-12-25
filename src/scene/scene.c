@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 #include <stdio.h>
 
+#include "bake/bake.h"
 #include "json/json.h"
 #include "meshedit/edit_mesh.h"
 #include "debug.h"
@@ -47,6 +48,9 @@ void scene_object_init(SceneObject* object, const char* name)
     object->probe_box[0] = object->probe_box[1] = object->probe_box[2] = 10.0f;
     object->probe_blend = 1.0f;
     object->probe_resolution = 128;
+    object->probe_volume_size[0] = object->probe_volume_size[2] = 10.0f;
+    object->probe_volume_size[1] = 5.0f;
+    object->probe_volume_levels[1] = BAKE_MAX_PROBE_LEVELS - 1;
 }
 
 void scene_rotation_from_euler(const float degrees[3], float out[9])
@@ -245,6 +249,13 @@ int scene_save(const Scene* scene, const char* path)
                 o->probe_box[0], o->probe_box[1], o->probe_box[2], o->probe_blend, o->probe_resolution);
         }
 
+        if (o->probe_volume != SCENE_PROBE_VOLUME_NONE)
+        {
+            write_text(&w, ", \"probe_volume\": { \"type\": %d, \"size\": [%g, %g, %g], \"override\": %d, \"levels\": [%d, %d] }", o->probe_volume,
+                o->probe_volume_size[0], o->probe_volume_size[1], o->probe_volume_size[2], o->probe_volume_override, o->probe_volume_levels[0],
+                o->probe_volume_levels[1]);
+        }
+
         if (o->body_type != SCENE_BODY_NONE || o->is_character)
         {
             write_text(&w, ", \"physics\": { \"body\": %d, \"collider\": %d, \"is_2d\": %d, \"density\": %g, \"friction\": %g, \"restitution\": %g, \"layer\": %d, \"character\": %d }",
@@ -431,6 +442,18 @@ int scene_load(Scene* scene, const char* path)
 
             o->probe_blend = (float)json_number(json_object_get(probe, "blend"), o->probe_blend);
             o->probe_resolution = SDL_clamp(json_int(json_object_get(probe, "resolution"), o->probe_resolution), 32, 1024);
+        }
+
+        const JsonValue* volume = json_object_get(entry, "probe_volume");
+
+        if (volume)
+        {
+            const JsonValue* levels = json_object_get(volume, "levels");
+            o->probe_volume = SDL_clamp(json_int(json_object_get(volume, "type"), SCENE_PROBE_VOLUME_LOCAL), SCENE_PROBE_VOLUME_LOCAL, SCENE_PROBE_VOLUME_WORLD);
+            read_floats(json_object_get(volume, "size"), o->probe_volume_size, 3);
+            o->probe_volume_override = json_int(json_object_get(volume, "override"), 0) != 0;
+            o->probe_volume_levels[0] = SDL_clamp(json_int(json_array_get(levels, 0), o->probe_volume_levels[0]), 0, BAKE_MAX_PROBE_LEVELS - 1);
+            o->probe_volume_levels[1] = SDL_clamp(json_int(json_array_get(levels, 1), o->probe_volume_levels[1]), o->probe_volume_levels[0], BAKE_MAX_PROBE_LEVELS - 1);
         }
 
         const JsonValue* physics = json_object_get(entry, "physics");
