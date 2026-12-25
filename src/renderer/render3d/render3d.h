@@ -209,11 +209,12 @@ typedef struct
 {
     GpuBuffer* buffer;
     float origin[3];         // the grid's corner
-    float cell_size;         // meters
-    int cells[3];
-    uint32_t table_offset;   // in the buffer, bytes : a brick index per cell
-    uint32_t coarse_offset;  // the coarse probes, (cells + 1) per axis
-    uint32_t bricks_offset;  // the bricks, 5 x 5 x 5 probes each
+    float spacing;           // the finest probes', meters ; a root cell is spacing * 3^levels wide
+    int levels;              // of density
+    int cells[3];            // root cells
+    uint32_t blocks_offset;  // in the buffer, bytes : the bricks' children
+    uint32_t probes_offset;  // the bricks' probes
+    float sky_sh[9][3];      // the sky it was baked with : the current one's difference is added at runtime
     int sun_shadows;         // the probes and lightmaps hold the sun's shadows from the static geometry :
                              // objects with static_shadows aren't drawn into the sun's shadow maps, and
                              // when none is left to draw, there are none at all

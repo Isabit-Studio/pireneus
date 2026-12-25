@@ -11,7 +11,7 @@ a scene's dozens of lamps cost one shadow ray, not dozens.
 | --- | --- | --- |
 | **Lightmaps** | Static editable meshes and models | Charts packed into pages: an editable mesh's faces, a model's flat surfaces. Every texel gathers the direct light of the baked lights, and the indirect light of all the lights and of the sky (path tracing, several bounces). |
 | **Static sun shadows** | Everything static | How much of the sun's disk each texel and each probe sees past the static geometry, in the lightmaps' alpha and in the probes. The sun's shadow maps then only draw what moves. |
-| **Probe volume** | Everything without a lightmap: models, anything moving | An adaptive grid: coarse cells everywhere, and a brick of 5 x 5 x 5 probes four times denser where there's geometry. Each probe holds L1 spherical harmonics of irradiance; probes buried in geometry are left out. |
+| **Probe volume** | Everything without a lightmap: anything moving, or the whole scene | [Adaptive](#adaptive-probe-volume): bricks of 4 x 4 x 4 probes, denser where there's geometry. Each probe holds L1 spherical harmonics of irradiance, and the share of the sky that reaches it. |
 | **Occlusion culling** | Every static object | The space is cut into cells. For each cell, rays sample which static objects are potentially visible from it. |
 | **Reflection probes** | Reflections | Captured by the renderer itself, after the rest: six faces, read back, turned into a prefiltered panorama. |
 
@@ -25,7 +25,10 @@ Everything is stored as irradiance / PI, the convention of the shaders' environm
 - **Lighting > Use baked lighting** and **Occlusion culling** turn each off, to compare.
 - The result is saved next to the scene, `Assets/Scenes/<scene>.bake`, and loaded with it.
 - Settings: **Project Settings > Lighting**: texels per meter, page size, samples, bounces, static sun
-  shadows, probe spacing, rays per probe, culling cell size.
+  shadows, probe spacing (min and max), rays per probe, culling cell size. **Bake lightmaps** off lights
+  the static geometry with the probes too.
+- **Lighting > Show probes** draws the probes around the point the camera looks at, in the color of their
+  light. Red: buried in geometry.
 
 What gets baked:
 
@@ -33,6 +36,48 @@ What gets baked:
 - Tool materials (nodraw, clip) neither block nor bounce light.
 - Alpha-tested materials (foliage) are lit but don't block light: the baker can't see their holes. Their
   shadows stay realtime, in the sun's shadow maps.
+
+## Adaptive probe volume
+
+After [Unity's adaptive probe volumes](https://docs.unity.com/en-us/engine/6000.3/manual/lighting-overview/lighting/probevolumes/concept).
+It only needs buffer reads in the shaders: global illumination for GPUs **without ray tracing** (where
+[realtime GI](3D-Rendering#realtime-gi) isn't available), on every backend and in both pipelines.
+
+- **Bricks**: 4 x 4 x 4 probes. Where a brick comes near geometry, it's split into 27 bricks three times
+  denser, down to the min spacing. With 1 m and three densities: 1, 3 and 9 m between probes. A scene that
+  would take more than 131,072 bricks is baked with a wider spacing.
+- **Per pixel**: each pixel finds the finest brick at its position (one read per density), and
+  interpolates its eight probes.
+- **No seams**: where two densities meet, the finer side's extra probes take the coarser side's
+  interpolated light, so that both agree along the whole face. Unity hides those seams with noise instead.
+
+Against light leaks:
+
+- lookups move a little along the normal and toward the eye;
+- probes behind the surface count little;
+- probes buried in geometry are left out. Near a surface, they're baked from just outside it (a virtual
+  offset), with a low weight: they may have come out on the wrong side of a wall. Deeper, they take their
+  neighbors' light (dilation), as a last resort;
+- walls thinner than the min spacing can still leak: make them thicker, or the spacing smaller.
+
+### Probes instead of lightmaps
+
+With **Bake lightmaps** off, the probes light everything. The Bistro, 2 m between probes and 64 rays each:
+12 seconds with the scene's loading, and an 8 MB file. Indirect light is less detailed, and the sun's
+shadows stay in the shadow maps (probes are too coarse for them).
+
+### What can change without baking again
+
+- **The sky** (its colors, its intensity). Each probe knows how much of the sky reaches it, bounces
+  included, and only the *difference* with the baked sky goes through it: exact while the sky doesn't
+  change, approximate after. Objects with a lightmap get it too. Bounces of the sky's light don't take the
+  surfaces' colors in that difference.
+- Not **the sun's bounces**, nor the lamps', nor moved static geometry: bake again.
+
+### Not there (yet), from Unity's
+
+Lighting scenarios (blending between several bakes), streaming, several volumes with their own density,
+adjustment volumes, rendering layers.
 
 ## Lightmaps on models
 
@@ -102,6 +147,8 @@ shadows included; what moves gets it from the probes.
 - An object's baked data is found by its name's hash (`bake_key()`).
 - A lightmap only applies if the mesh still has the same vertex count. After editing a mesh, bake again.
 - Files from before model lightmaps (`PIRBAKE1`) are still read: their lightmaps, without sun shadows.
+- Files from before the adaptive probe volume (`PIRBAKE1`, `PIRBAKE2`) lose their probes, and with them the
+  use of the sun's baked shadows, until the next bake. Their lightmaps still work.
 - Occlusion culling only hides objects from the camera: their shadows are still drawn. It adds to the
   [GPU's own](3D-Rendering#gpu-driven-rendering-and-occlusion-culling), which needs no bake.
 
@@ -116,6 +163,7 @@ bake_save(result, path);                      // and bake_load(path)
 bake_object_lightmap(result, key, vertex_count, &uvs, &part_pages, &part_count); // + bake_page_pixels()
 bake_sun_shadows(result, direction);          // whether the sun's static shadows are in, and where it was
 bake_probe_volume(result, &volume);           // the GPU buffer's contents and layout
+bake_probes_near(result, point, radius, probes, max); // to show them
 bake_object_visible(result, key, point);
 ```
 

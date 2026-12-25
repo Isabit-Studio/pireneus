@@ -154,7 +154,7 @@ float4 r3SkyPs(ScreenVaryings input) : SV_Target
 float sun_visibility(Frame frame, float3 world, float view_distance)
 {
     // The static geometry's shadows, when they're baked rather than in the cascades.
-    float baked = probe_sun_visibility(frame, world, float3(0.0, 1.0, 0.0));
+    float baked = probe_sun_visibility(frame, world, float3(0.0, 0.0, 0.0));
     int cascade_count = int(frame.shadow_params.z);
     int cascade = 0;
 

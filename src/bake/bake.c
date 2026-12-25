@@ -18,12 +18,21 @@
 #define FIXTURE_SIZE 0.3f // meters : a light shut in by geometry nearer than this is in its lamp
 #define CHART_REACH 1.5f      // texels : how far from its triangles a chart's texels are baked, past the
                               // farthest that bilinear filtering reads (a diagonal, 1.41)
-#define BRICK_PROBES 125      // 5 x 5 x 5
-#define PROBE_BYTES 64
+#define BRICK_PROBES 64       // 4 x 4 x 4
+#define BRICK_CHILDREN 27     // 3 x 3 x 3
+#define PROBE_BYTES 36        // 18 halves : light (12), the sky's share (4), validity, sun
+#define PROBE_VALUES 17       // a probe's, validity aside : the first 16 of those, and the sun
+#define PROBE_SUN 16
 #define NO_BRICK 0xFFFFFFFFu
-#define MAX_CELLS (96 * 96 * 96)
+#define MAX_BRICKS 131072     // 288 MB of probes
+#define BURIED_RAYS 64        // to tell whether a probe is inside geometry
+#define VIRTUAL_OFFSET 0.35f  // finest spacings : how far a buried probe may be moved out to be baked
+#define OFFSET_VALIDITY 0.05f // of those : they may have come out on the wrong side of a wall
+#define DILATION_PASSES 4
+#define DILATED_VALIDITY 0.002f
 #define CULLING_RAYS 48
-#define FILE_MAGIC "PIRBAKE2"
+#define FILE_MAGIC "PIRBAKE3"
+#define FILE_MAGIC_V2 "PIRBAKE2" // the probe volume : two densities, in another layout
 #define FILE_MAGIC_V1 "PIRBAKE1" // one lightmap page per object, no sun visibility
 #define MAX_PAGES 256
 #define SUN_SAMPLES 16        // rays toward the sun's disk, per texel or probe
@@ -678,13 +687,19 @@ static V3 sampled_direct_light(const Scene* scene, V3 p, V3 n, Random* random)
 }
 
 // The radiance coming back along a ray : the sky, or what a diffuse surface sends back, its own direct
-// light and, with bounces left, one more sample of its indirect light. `backface` : it hit the inside.
-static V3 radiance(const Scene* scene, V3 origin, V3 direction, int bounces, Random* random, int* backface)
+// light and, with bounces left, one more sample of its indirect light. `sky` (may be NULL), zero before :
+// how much of the sky's radiance comes back, along the same path.
+static V3 radiance(const Scene* scene, V3 origin, V3 direction, int bounces, Random* random, V3* sky)
 {
     Hit hit;
 
     if (!trace(scene, origin, direction, 1e30f, 0, &hit))
     {
+        if (sky)
+        {
+            *sky = v3(1.0f, 1.0f, 1.0f);
+        }
+
         return sky_radiance(scene, direction);
     }
 
@@ -693,11 +708,6 @@ static V3 radiance(const Scene* scene, V3 origin, V3 direction, int bounces, Ran
 
     if (dot(n, direction) > 0.0f)
     {
-        if (backface)
-        {
-            *backface = 1;
-        }
-
         return v3(0.0f, 0.0f, 0.0f);
     }
 
@@ -709,7 +719,12 @@ static V3 radiance(const Scene* scene, V3 origin, V3 direction, int bounces, Ran
     if (bounces > 0)
     {
         V3 next = cosine_sample(n, random);
-        light = add(light, radiance(scene, add(p, mul(n, 2e-3f)), next, bounces - 1, random, NULL));
+        light = add(light, radiance(scene, add(p, mul(n, 2e-3f)), next, bounces - 1, random, sky));
+    }
+
+    if (sky)
+    {
+        *sky = hadamard(albedo, *sky);
     }
 
     return add(t->emissive, hadamard(albedo, light));
@@ -767,6 +782,44 @@ typedef struct
     float face[3];       // the triangle's own
     float size;          // meters
 } Texel;
+
+// The probe volume while it's built (see "The probe volume").
+typedef struct
+{
+    int origin[3];       // finest spacings
+    int level;           // 0 : the finest
+    uint32_t block;      // its children, NO_BRICK : none
+} ProbeBrick;
+
+typedef struct
+{
+    int position[3];     // finest spacings
+    int level;           // of the coarsest leaf brick touching it
+    int base[3];         // the corner of that brick's interval around it
+    int hanging;         // that brick has no probe there : interpolated, not baked
+    float validity;
+    float values[PROBE_VALUES];
+} ProbeNode;
+
+typedef struct
+{
+    float origin[3];
+    float spacing;       // the finest probes'
+    int levels;
+    int cells[3];        // root bricks
+    ProbeBrick* bricks;  // the roots first
+    int brick_count;
+    int brick_capacity;
+    uint32_t* blocks;    // BRICK_CHILDREN bricks each, NO_BRICK : not subdivided there
+    int block_count;
+    int block_capacity;
+    ProbeNode* nodes;    // the distinct probe positions
+    int node_count;
+    int* map;            // position -> node, open addressing, -1 : empty
+    uint32_t map_mask;
+    int* to_bake;        // nodes
+    int bake_count;
+} ProbeTree;
 
 typedef struct
 {
@@ -826,9 +879,7 @@ struct BakeJob
     int* texel_map;       // a page's texel -> its index, -1 : none
     int denoise_step;     // texels between the filter's taps
     int texel_capacity;
-    float* probe_positions;   // 3 per probe
-    int probe_count;
-    float* probe_coefficients; // 16 per probe (r, g, b SH, validity)
+    ProbeTree tree;
     float* culling_objects_bounds; // 6 per mesh
 };
 
@@ -1802,161 +1853,423 @@ static void scene_bounds(const Scene* scene, float out_min[3], float out_max[3])
     }
 }
 
-static int build_probes(BakeJob* job)
-{
-    const Scene* scene = &job->scene;
-    float spacing = scene->settings.probe_spacing;
-    float lo[3], hi[3];
-    scene_bounds(scene, lo, hi);
+// Positions are integers here, in finest spacings from the volume's origin : a brick of level l has its
+// probes 3^l apart and is 3^(l + 1) wide, so that probes shared by several bricks have the same position.
+static const int level_step[BAKE_MAX_PROBE_LEVELS + 1] = { 1, 3, 9, 27, 81 };
 
-    if (scene->triangle_count == 0 || spacing <= 0.0f)
+static uint32_t new_brick(ProbeTree* tree, int level, const int origin[3])
+{
+    if (tree->brick_count == tree->brick_capacity)
+    {
+        tree->brick_capacity = SDL_max(256, tree->brick_capacity * 2);
+        tree->bricks = SDL_realloc(tree->bricks, sizeof(ProbeBrick) * (size_t)tree->brick_capacity);
+    }
+
+    ProbeBrick* brick = &tree->bricks[tree->brick_count];
+    SDL_memcpy(brick->origin, origin, sizeof(brick->origin));
+    brick->level = level;
+    brick->block = NO_BRICK;
+    return (uint32_t)tree->brick_count++;
+}
+
+// A brick's child, made if it isn't there yet.
+static uint32_t child_brick(ProbeTree* tree, uint32_t parent, const int cell[3])
+{
+    if (tree->bricks[parent].block == NO_BRICK)
+    {
+        if (tree->block_count == tree->block_capacity)
+        {
+            tree->block_capacity = SDL_max(64, tree->block_capacity * 2);
+            tree->blocks = SDL_realloc(tree->blocks, sizeof(uint32_t) * BRICK_CHILDREN * (size_t)tree->block_capacity);
+        }
+
+        for (int i = 0; i < BRICK_CHILDREN; i++)
+        {
+            tree->blocks[tree->block_count * BRICK_CHILDREN + i] = NO_BRICK;
+        }
+
+        tree->bricks[parent].block = (uint32_t)tree->block_count++;
+    }
+
+    size_t slot = (size_t)tree->bricks[parent].block * BRICK_CHILDREN + (size_t)((cell[2] * 3 + cell[1]) * 3 + cell[0]);
+
+    if (tree->blocks[slot] == NO_BRICK)
+    {
+        int level = tree->bricks[parent].level;
+        int origin[3];
+
+        for (int a = 0; a < 3; a++)
+        {
+            origin[a] = tree->bricks[parent].origin[a] + cell[a] * level_step[level];
+        }
+
+        uint32_t brick = new_brick(tree, level - 1, origin);
+        tree->blocks[slot] = brick;
+    }
+
+    return tree->blocks[slot];
+}
+
+// Down to the finest bricks, wherever they come within a finest spacing of the triangle : a surface, and
+// what's looked up a little off it, is always among the finest probes. 0 : too many bricks.
+static int subdivide(ProbeTree* tree, uint32_t index, const Triangle* t, const float lo[3], const float hi[3])
+{
+    ProbeBrick brick = tree->bricks[index];
+
+    if (brick.level == 0)
     {
         return 1;
     }
 
-    float cell = spacing * 4.0f;
-    int cells[3];
+    float size = tree->spacing * (float)level_step[brick.level]; // a child's
+    float corner[3];
+    int c0[3], c1[3];
 
-    for (;;)
+    for (int a = 0; a < 3; a++)
     {
-        for (int a = 0; a < 3; a++)
-        {
-            lo[a] -= 0.0f;
-            cells[a] = SDL_max(1, (int)SDL_ceilf((hi[a] - lo[a] + spacing * 2.0f) / cell));
-        }
-
-        if ((long long)cells[0] * cells[1] * cells[2] <= MAX_CELLS)
-        {
-            break;
-        }
-
-        cell *= 1.25f; // a huge scene : coarser
+        corner[a] = tree->origin[a] + (float)brick.origin[a] * tree->spacing;
+        c0[a] = SDL_max(0, (int)SDL_floorf((lo[a] - tree->spacing - corner[a]) / size));
+        c1[a] = SDL_min(2, (int)SDL_floorf((hi[a] + tree->spacing - corner[a]) / size));
     }
 
-    float origin[3] = { lo[0] - spacing, lo[1] - spacing, lo[2] - spacing };
-    int cell_count = cells[0] * cells[1] * cells[2];
-    uint32_t* table = SDL_malloc(sizeof(uint32_t) * (size_t)cell_count);
-    uint8_t* refined = SDL_calloc((size_t)cell_count, 1);
+    // How far a (margin included) child reaches from its center toward the triangle's plane.
+    float reach = (size * 0.5f + tree->spacing) * (SDL_fabsf(t->normal.x) + SDL_fabsf(t->normal.y) + SDL_fabsf(t->normal.z));
 
-    // Cells holding geometry get a brick.
-    for (int i = 0; i < scene->triangle_count; i++)
+    for (int z = c0[2]; z <= c1[2]; z++)
     {
-        float tlo[3], thi[3];
-        triangle_bounds(&scene->triangles[i], tlo, thi);
-        int c0[3], c1[3];
-
-        for (int a = 0; a < 3; a++)
+        for (int y = c0[1]; y <= c1[1]; y++)
         {
-            c0[a] = SDL_clamp((int)SDL_floorf((tlo[a] - spacing - origin[a]) / cell), 0, cells[a] - 1);
-            c1[a] = SDL_clamp((int)SDL_floorf((thi[a] + spacing - origin[a]) / cell), 0, cells[a] - 1);
-        }
-
-        for (int z = c0[2]; z <= c1[2]; z++)
-        {
-            for (int y = c0[1]; y <= c1[1]; y++)
+            for (int x = c0[0]; x <= c1[0]; x++)
             {
-                for (int x = c0[0]; x <= c1[0]; x++)
+                V3 center = v3(corner[0] + ((float)x + 0.5f) * size, corner[1] + ((float)y + 0.5f) * size, corner[2] + ((float)z + 0.5f) * size);
+
+                if (SDL_fabsf(dot(t->normal, sub(center, t->v0))) > reach)
                 {
-                    refined[(z * cells[1] + y) * cells[0] + x] = 1;
+                    continue;
+                }
+
+                int cell[3] = { x, y, z };
+                uint32_t child = child_brick(tree, index, cell);
+
+                if (tree->brick_count > MAX_BRICKS || !subdivide(tree, child, t, lo, hi))
+                {
+                    return 0;
                 }
             }
         }
     }
 
-    int brick_count = 0;
+    return 1;
+}
 
-    for (int i = 0; i < cell_count; i++)
+static void free_tree(ProbeTree* tree)
+{
+    SDL_free(tree->bricks);
+    SDL_free(tree->blocks);
+    SDL_free(tree->nodes);
+    SDL_free(tree->map);
+    SDL_free(tree->to_bake);
+    SDL_zerop(tree);
+}
+
+// The leaf holding the point just off `p` toward `side` (each -1 or 1) : its brick and, in out_base, the
+// corner of the interval of its probes around that point. NO_BRICK outside the volume.
+static uint32_t find_leaf(const ProbeTree* tree, const int p[3], const int side[3], int out_base[3])
+{
+    int root_size = level_step[tree->levels];
+    int inside[3], root[3];
+
+    for (int a = 0; a < 3; a++)
     {
-        table[i] = refined[i] ? (uint32_t)brick_count++ : NO_BRICK;
+        inside[a] = side[a] < 0 ? p[a] - 1 : p[a]; // the unit cell on that side
+
+        if (inside[a] < 0 || inside[a] >= tree->cells[a] * root_size)
+        {
+            return NO_BRICK;
+        }
+
+        root[a] = inside[a] / root_size;
     }
 
-    int coarse_count = (cells[0] + 1) * (cells[1] + 1) * (cells[2] + 1);
-    job->probe_count = coarse_count + brick_count * BRICK_PROBES;
-    job->probe_positions = SDL_malloc(sizeof(float) * 3 * (size_t)job->probe_count);
-    job->probe_coefficients = SDL_calloc((size_t)job->probe_count * 16, sizeof(float));
+    uint32_t brick = (uint32_t)((root[2] * tree->cells[1] + root[1]) * tree->cells[0] + root[0]); // roots come first
 
-    int p = 0;
-
-    for (int z = 0; z <= cells[2]; z++)
+    for (;;)
     {
-        for (int y = 0; y <= cells[1]; y++)
+        const ProbeBrick* b = &tree->bricks[brick];
+        int step = level_step[b->level];
+        int cell[3];
+
+        for (int a = 0; a < 3; a++)
         {
-            for (int x = 0; x <= cells[0]; x++)
+            cell[a] = (inside[a] - b->origin[a]) / step;
+            out_base[a] = b->origin[a] + cell[a] * step;
+        }
+
+        uint32_t child = b->block == NO_BRICK ? NO_BRICK : tree->blocks[(size_t)b->block * BRICK_CHILDREN + (size_t)((cell[2] * 3 + cell[1]) * 3 + cell[0])];
+
+        if (child == NO_BRICK)
+        {
+            return brick;
+        }
+
+        brick = child;
+    }
+}
+
+static uint32_t node_slot(const ProbeTree* tree, const int p[3])
+{
+    uint64_t h = (uint64_t)(uint32_t)p[0] * 0x9E3779B97F4A7C15ull ^ (uint64_t)(uint32_t)p[1] * 0xC2B2AE3D27D4EB4Full ^ (uint64_t)(uint32_t)p[2] * 0x165667B19E3779F9ull;
+    uint32_t slot = (uint32_t)((h ^ (h >> 32)) & tree->map_mask);
+
+    while (tree->map[slot] >= 0 && SDL_memcmp(tree->nodes[tree->map[slot]].position, p, sizeof(int) * 3) != 0)
+    {
+        slot = (slot + 1) & tree->map_mask;
+    }
+
+    return slot;
+}
+
+static int find_node(const ProbeTree* tree, const int p[3])
+{
+    return tree->map[node_slot(tree, p)];
+}
+
+static void brick_probe_position(const ProbeBrick* brick, int k, int out[3])
+{
+    int step = level_step[brick->level];
+    out[0] = brick->origin[0] + (k % 4) * step;
+    out[1] = brick->origin[1] + ((k / 4) % 4) * step;
+    out[2] = brick->origin[2] + (k / 16) * step;
+}
+
+// Every distinct probe position, once. Where bricks of different densities meet, the finer one's extra
+// probes would make a seam : they aren't baked, but interpolated from the coarser one's (fill_hanging()),
+// so that both sides agree all along the face.
+static void list_nodes(ProbeTree* tree)
+{
+    uint32_t map_size = 1024;
+
+    while (map_size < (uint32_t)tree->brick_count * BRICK_PROBES * 2u)
+    {
+        map_size *= 2;
+    }
+
+    tree->map_mask = map_size - 1;
+    tree->map = SDL_malloc(sizeof(int) * (size_t)map_size);
+    SDL_memset(tree->map, 0xFF, sizeof(int) * (size_t)map_size);
+    tree->nodes = SDL_calloc((size_t)tree->brick_count * BRICK_PROBES, sizeof(ProbeNode));
+
+    for (int b = 0; b < tree->brick_count; b++)
+    {
+        for (int k = 0; k < BRICK_PROBES; k++)
+        {
+            int p[3];
+            brick_probe_position(&tree->bricks[b], k, p);
+            uint32_t slot = node_slot(tree, p);
+
+            if (tree->map[slot] < 0)
             {
-                job->probe_positions[p * 3 + 0] = origin[0] + (float)x * cell;
-                job->probe_positions[p * 3 + 1] = origin[1] + (float)y * cell;
-                job->probe_positions[p * 3 + 2] = origin[2] + (float)z * cell;
-                p++;
+                SDL_memcpy(tree->nodes[tree->node_count].position, p, sizeof(p));
+                tree->map[slot] = tree->node_count++;
             }
         }
     }
 
-    for (int c = 0; c < cell_count; c++)
+    tree->nodes = SDL_realloc(tree->nodes, sizeof(ProbeNode) * (size_t)tree->node_count);
+    tree->to_bake = SDL_malloc(sizeof(int) * (size_t)tree->node_count);
+
+    for (int n = 0; n < tree->node_count; n++)
     {
-        if (table[c] == NO_BRICK)
+        ProbeNode* node = &tree->nodes[n];
+        node->level = -1;
+
+        // The coarsest leaf touching it decides.
+        for (int s = 0; s < 8; s++)
         {
-            continue;
+            int side[3] = { s & 1 ? 1 : -1, s & 2 ? 1 : -1, s & 4 ? 1 : -1 };
+            int base[3];
+            uint32_t leaf = find_leaf(tree, node->position, side, base);
+
+            if (leaf != NO_BRICK && tree->bricks[leaf].level > node->level)
+            {
+                node->level = tree->bricks[leaf].level;
+                SDL_memcpy(node->base, base, sizeof(base));
+            }
         }
 
-        int cx = c % cells[0];
-        int cy = (c / cells[0]) % cells[1];
-        int cz = c / (cells[0] * cells[1]);
+        int step = level_step[node->level];
+        node->hanging = node->position[0] % step != 0 || node->position[1] % step != 0 || node->position[2] % step != 0;
 
-        for (int k = 0; k < BRICK_PROBES; k++)
+        if (!node->hanging)
         {
-            int bx = k % 5, by = (k / 5) % 5, bz = k / 25;
-            int index = coarse_count + (int)table[c] * BRICK_PROBES + k;
-            job->probe_positions[index * 3 + 0] = origin[0] + ((float)cx + (float)bx * 0.25f) * cell;
-            job->probe_positions[index * 3 + 1] = origin[1] + ((float)cy + (float)by * 0.25f) * cell;
-            job->probe_positions[index * 3 + 2] = origin[2] + ((float)cz + (float)bz * 0.25f) * cell;
+            tree->to_bake[tree->bake_count++] = n;
+        }
+    }
+}
+
+static int build_probes(BakeJob* job)
+{
+    const Scene* scene = &job->scene;
+    ProbeTree* tree = &job->tree;
+    float lo[3], hi[3];
+
+    if (scene->triangle_count == 0 || scene->settings.probe_spacing <= 0.0f)
+    {
+        return 1;
+    }
+
+    scene_bounds(scene, lo, hi);
+    float spacing = scene->settings.probe_spacing;
+
+    for (;;)
+    {
+        SDL_zerop(tree);
+        tree->spacing = spacing;
+        tree->levels = SDL_clamp(scene->settings.probe_levels, 1, BAKE_MAX_PROBE_LEVELS);
+        float root = spacing * (float)level_step[tree->levels];
+        long long root_count = 1;
+
+        for (int a = 0; a < 3; a++)
+        {
+            float cells = SDL_max(1.0f, SDL_ceilf((hi[a] - lo[a] + spacing * 2.0f) / root));
+            tree->cells[a] = (int)SDL_min(cells, 1e5f);
+            tree->origin[a] = (lo[a] + hi[a]) * 0.5f - (float)tree->cells[a] * root * 0.5f; // centered on the scene
+            root_count = SDL_min(root_count * tree->cells[a], (long long)MAX_BRICKS + 1);
+        }
+
+        int fits = root_count <= MAX_BRICKS / 2;
+
+        if (fits)
+        {
+            for (int c = 0; c < (int)root_count; c++)
+            {
+                int size = level_step[tree->levels];
+                int origin[3] = { c % tree->cells[0] * size, c / tree->cells[0] % tree->cells[1] * size, c / (tree->cells[0] * tree->cells[1]) * size };
+                new_brick(tree, tree->levels - 1, origin);
+            }
+        }
+
+        for (int i = 0; i < scene->triangle_count && fits; i++)
+        {
+            const Triangle* t = &scene->triangles[i];
+            float tlo[3], thi[3];
+            int c0[3], c1[3];
+            triangle_bounds(t, tlo, thi);
+
+            for (int a = 0; a < 3; a++)
+            {
+                c0[a] = SDL_clamp((int)SDL_floorf((tlo[a] - spacing - tree->origin[a]) / root), 0, tree->cells[a] - 1);
+                c1[a] = SDL_clamp((int)SDL_floorf((thi[a] + spacing - tree->origin[a]) / root), 0, tree->cells[a] - 1);
+            }
+
+            for (int z = c0[2]; z <= c1[2] && fits; z++)
+            {
+                for (int y = c0[1]; y <= c1[1] && fits; y++)
+                {
+                    for (int x = c0[0]; x <= c1[0] && fits; x++)
+                    {
+                        fits = subdivide(tree, (uint32_t)((z * tree->cells[1] + y) * tree->cells[0] + x), t, tlo, thi);
+                    }
+                }
+            }
+        }
+
+        if (fits)
+        {
+            break;
+        }
+
+        free_tree(tree);
+        spacing *= 1.25f; // a huge scene : coarser
+    }
+
+    if (spacing > scene->settings.probe_spacing)
+    {
+        printf("Too many probes %.2f m apart for this scene : baked %.2f m apart.\n", (double)scene->settings.probe_spacing, (double)spacing);
+    }
+
+    list_nodes(tree);
+    return 1;
+}
+
+// The i-th of `count` directions evenly covering the sphere (spherical Fibonacci), turned by `rotation`.
+static V3 sphere_direction(int i, int count, float rotation)
+{
+    float z = 1.0f - (2.0f * (float)i + 1.0f) / (float)count;
+    float r = SDL_sqrtf(SDL_max(0.0f, 1.0f - z * z));
+    float phi = (float)i * 2.39996323f + rotation;
+    return v3(r * SDL_cosf(phi), z, r * SDL_sinf(phi));
+}
+
+// Whether a point is inside geometry (it sees the back of what's around), and the way out : past the
+// nearest of those back faces.
+static int buried(const Scene* scene, V3 p, float margin, float* out_distance, V3* out_exit)
+{
+    int backfaces = 0;
+    float nearest = 1e30f;
+
+    for (int i = 0; i < BURIED_RAYS; i++)
+    {
+        V3 d = sphere_direction(i, BURIED_RAYS, 0.0f);
+        Hit hit;
+
+        if (trace(scene, p, d, 1e30f, 0, &hit) && dot(scene->triangles[hit.triangle].normal, d) > 0.0f)
+        {
+            backfaces++;
+
+            if (hit.t < nearest)
+            {
+                nearest = hit.t;
+                *out_exit = add(p, mul(d, hit.t + margin));
+            }
         }
     }
 
-    // The blob the renderer reads : the table, the coarse probes, the bricks (filled after baking).
-    BakeResult* result = job->result;
-    uint32_t table_size = (uint32_t)cell_count * 4u;
-    uint32_t size = table_size + (uint32_t)job->probe_count * PROBE_BYTES;
-    result->probe_data = SDL_calloc(size, 1);
-    SDL_memcpy(result->probe_data, table, table_size);
-
-    result->has_probes = 1;
-    result->probes.size = size;
-    SDL_memcpy(result->probes.origin, origin, sizeof(origin));
-    result->probes.cell_size = cell;
-    SDL_memcpy(result->probes.cells, cells, sizeof(cells));
-    result->probes.table_offset = 0;
-    result->probes.coarse_offset = table_size;
-    result->probes.bricks_offset = table_size + (uint32_t)coarse_count * PROBE_BYTES;
-
-    SDL_free(table);
-    SDL_free(refined);
-
-    return 1;
+    *out_distance = nearest;
+    return (float)backfaces >= (float)BURIED_RAYS * 0.15f;
 }
 
 static void bake_probe(void* context, int index, Random* random)
 {
     BakeJob* job = (BakeJob*)context;
     const Scene* scene = &job->scene;
-    V3 p = v3(job->probe_positions[index * 3], job->probe_positions[index * 3 + 1], job->probe_positions[index * 3 + 2]);
+    const ProbeTree* tree = &job->tree;
+    ProbeNode* node = &job->tree.nodes[tree->to_bake[index]];
+    V3 p = v3(tree->origin[0] + (float)node->position[0] * tree->spacing, tree->origin[1] + (float)node->position[1] * tree->spacing,
+        tree->origin[2] + (float)node->position[2] * tree->spacing);
+
+    // Just inside a wall : baked from its surface instead (a virtual offset), when that's near, and only
+    // counting where the free probes don't reach. Deeper, the
+    // probe is left out, and dilate_probes() gives it its neighbors' light as a last resort.
+    float distance;
+    V3 exit = p;
+    float validity = 1.0f;
+
+    if (buried(scene, p, tree->spacing * 0.05f, &distance, &exit))
+    {
+        float ignored;
+        V3 unused;
+
+        if (distance > tree->spacing * VIRTUAL_OFFSET || buried(scene, exit, 0.0f, &ignored, &unused))
+        {
+            return;
+        }
+
+        p = exit;
+        validity = OFFSET_VALIDITY;
+    }
+
     int rays = scene->settings.probe_rays;
-    float coefficients[4][3];
+    float coefficients[4][4]; // red, green, blue, and the sky's share
     SDL_zeroa(coefficients);
-    int backfaces = 0;
     float rotation = random_float(random) * 2.0f * PI_F;
 
-    // Spherical Fibonacci directions, turned randomly per probe : even coverage, no common pattern.
     for (int i = 0; i < rays; i++)
     {
-        float z = 1.0f - (2.0f * (float)i + 1.0f) / (float)rays;
-        float r = SDL_sqrtf(SDL_max(0.0f, 1.0f - z * z));
-        float phi = (float)i * 2.39996323f + rotation;
-        V3 d = v3(r * SDL_cosf(phi), z, r * SDL_sinf(phi));
-
-        int backface = 0;
-        V3 L = radiance(scene, p, d, scene->settings.bounces - 1, random, &backface);
-        backfaces += backface;
-
+        V3 d = sphere_direction(i, rays, rotation);
+        V3 sky = v3(0.0f, 0.0f, 0.0f);
+        V3 L = radiance(scene, p, d, scene->settings.bounces - 1, random, &sky);
+        float share = 0.2126f * sky.x + 0.7152f * sky.y + 0.0722f * sky.z;
         float basis_values[4] = { 0.282095f, 0.488603f * d.y, 0.488603f * d.z, 0.488603f * d.x };
 
         for (int k = 0; k < 4; k++)
@@ -1964,6 +2277,7 @@ static void bake_probe(void* context, int index, Random* random)
             coefficients[k][0] += L.x * basis_values[k];
             coefficients[k][1] += L.y * basis_values[k];
             coefficients[k][2] += L.z * basis_values[k];
+            coefficients[k][3] += share * basis_values[k];
         }
     }
 
@@ -1971,7 +2285,7 @@ static void bake_probe(void* context, int index, Random* random)
 
     for (int k = 0; k < 4; k++)
     {
-        for (int c = 0; c < 3; c++)
+        for (int c = 0; c < 4; c++)
         {
             coefficients[k][c] *= weight;
         }
@@ -1998,22 +2312,226 @@ static void bake_probe(void* context, int index, Random* random)
         }
     }
 
-    // Convolved with the cosine lobe and divided by PI (Ramamoorthi & Hanrahan) : irradiance / PI.
-    float* out = &job->probe_coefficients[index * 16];
-
-    for (int c = 0; c < 3; c++)
+    // Convolved with the cosine lobe and divided by PI (Ramamoorthi & Hanrahan) : irradiance / PI, and for
+    // the sky, the share of its own that arrives.
+    for (int c = 0; c < 4; c++)
     {
-        out[c * 4 + 0] = coefficients[0][c];
-        out[c * 4 + 1] = coefficients[1][c] * (2.0f / 3.0f);
-        out[c * 4 + 2] = coefficients[2][c] * (2.0f / 3.0f);
-        out[c * 4 + 3] = coefficients[3][c] * (2.0f / 3.0f);
+        node->values[c * 4 + 0] = coefficients[0][c];
+        node->values[c * 4 + 1] = coefficients[1][c] * (2.0f / 3.0f);
+        node->values[c * 4 + 2] = coefficients[2][c] * (2.0f / 3.0f);
+        node->values[c * 4 + 3] = coefficients[3][c] * (2.0f / 3.0f);
     }
 
-    // Buried in geometry (seeing the inside of walls) : left out of the interpolation.
-    out[12] = (float)backfaces < (float)rays * 0.15f ? 1.0f : 0.0f;
-
     // What lights moving objects and those without a lightmap through the sun's baked shadows.
-    out[13] = scene->sun ? sun_visibility(scene, p, SUN_SAMPLES, random) : 1.0f;
+    node->values[PROBE_SUN] = scene->sun ? sun_visibility(scene, p, SUN_SAMPLES, random) : 1.0f;
+    node->validity = validity;
+}
+
+// Probes left out take the light of the valid ones around them, spreading a few probes deep, with a weight
+// so small that it only shows where there's nothing better : a point among buried probes alone would
+// otherwise get the open sky's light.
+static void dilate_probes(ProbeTree* tree)
+{
+    static const int offsets[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    int* filled = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, tree->bake_count));
+
+    for (int pass = 0; pass < DILATION_PASSES; pass++)
+    {
+        int filled_count = 0;
+
+        for (int i = 0; i < tree->bake_count; i++)
+        {
+            ProbeNode* node = &tree->nodes[tree->to_bake[i]];
+
+            if (node->validity > 0.0f)
+            {
+                continue;
+            }
+
+            float sum[PROBE_VALUES];
+            SDL_zeroa(sum);
+            int count = 0;
+
+            for (int o = 0; o < 6; o++)
+            {
+                int p[3];
+
+                for (int a = 0; a < 3; a++)
+                {
+                    p[a] = node->position[a] + offsets[o][a] * level_step[node->level];
+                }
+
+                int neighbor = find_node(tree, p);
+
+                if (neighbor < 0 || tree->nodes[neighbor].validity <= 0.0f)
+                {
+                    continue;
+                }
+
+                for (int v = 0; v < PROBE_VALUES; v++)
+                {
+                    sum[v] += tree->nodes[neighbor].values[v];
+                }
+
+                count++;
+            }
+
+            if (count > 0)
+            {
+                for (int v = 0; v < PROBE_VALUES; v++)
+                {
+                    node->values[v] = sum[v] / (float)count;
+                }
+
+                filled[filled_count++] = tree->to_bake[i];
+            }
+        }
+
+        // Only now : a pass spreads by one probe, whatever the order.
+        for (int i = 0; i < filled_count; i++)
+        {
+            tree->nodes[filled[i]].validity = DILATED_VALIDITY;
+        }
+
+        if (filled_count == 0)
+        {
+            break;
+        }
+    }
+
+    SDL_free(filled);
+}
+
+// The probes that only a finer brick has, on a face shared with a coarser one : the coarser one's own
+// interpolation there. Weighted by validity just as the shader does, which makes both sides equal along
+// the whole face, not only at the probes. From the coarsest down : they may depend on one another.
+static void fill_hanging(ProbeTree* tree)
+{
+    for (int level = tree->levels - 1; level > 0; level--)
+    {
+        for (int n = 0; n < tree->node_count; n++)
+        {
+            ProbeNode* node = &tree->nodes[n];
+
+            if (!node->hanging || node->level != level)
+            {
+                continue;
+            }
+
+            float sum[PROBE_VALUES];
+            SDL_zeroa(sum);
+            float total = 0.0f;
+
+            for (int c = 0; c < 8; c++)
+            {
+                int p[3];
+                float w = 1.0f;
+
+                for (int a = 0; a < 3; a++)
+                {
+                    int far_side = (c >> a) & 1;
+                    float t = (float)(node->position[a] - node->base[a]) / (float)level_step[level];
+                    p[a] = node->base[a] + far_side * level_step[level];
+                    w *= far_side ? t : 1.0f - t;
+                }
+
+                int source = w > 0.0f ? find_node(tree, p) : -1;
+
+                if (source < 0)
+                {
+                    continue;
+                }
+
+                w *= tree->nodes[source].validity;
+                total += w;
+
+                for (int v = 0; v < PROBE_VALUES; v++)
+                {
+                    sum[v] += tree->nodes[source].values[v] * w;
+                }
+            }
+
+            for (int v = 0; v < PROBE_VALUES; v++)
+            {
+                node->values[v] = total > 0.0f ? sum[v] / total : 0.0f;
+            }
+
+            node->validity = total;
+        }
+    }
+}
+
+// The blob the renderer reads (BakeProbeVolume) : the root cells' bricks, the blocks of children, the
+// bricks' probes.
+static void write_probes(BakeJob* job)
+{
+    ProbeTree* tree = &job->tree;
+    BakeResult* result = job->result;
+    const BakeSettings* settings = &job->scene.settings;
+
+    if (tree->brick_count == 0 || SDL_GetAtomicInt(&job->cancel))
+    {
+        return;
+    }
+
+    dilate_probes(tree);
+    fill_hanging(tree);
+
+    uint32_t root_count = (uint32_t)(tree->cells[0] * tree->cells[1] * tree->cells[2]);
+    uint32_t blocks_offset = root_count * 8u;
+    uint32_t probes_offset = blocks_offset + (uint32_t)tree->block_count * BRICK_CHILDREN * 8u;
+    uint32_t size = probes_offset + (uint32_t)tree->brick_count * BRICK_PROBES * PROBE_BYTES;
+    result->probe_data = SDL_calloc(size, 1);
+
+    uint32_t* references = (uint32_t*)result->probe_data;
+
+    for (uint32_t i = 0; i < root_count + (uint32_t)tree->block_count * BRICK_CHILDREN; i++)
+    {
+        uint32_t brick = i < root_count ? i : tree->blocks[i - root_count];
+        references[i * 2] = brick;
+        references[i * 2 + 1] = brick == NO_BRICK ? NO_BRICK : tree->bricks[brick].block;
+    }
+
+    uint16_t* out = (uint16_t*)(result->probe_data + probes_offset);
+
+    for (int b = 0; b < tree->brick_count; b++)
+    {
+        for (int k = 0; k < BRICK_PROBES; k++)
+        {
+            int p[3];
+            brick_probe_position(&tree->bricks[b], k, p);
+            const ProbeNode* node = &tree->nodes[find_node(tree, p)];
+
+            for (int v = 0; v < 16; v++)
+            {
+                *out++ = float_to_half(node->values[v]);
+            }
+
+            *out++ = float_to_half(node->validity);
+            *out++ = float_to_half(node->values[PROBE_SUN]);
+        }
+    }
+
+    BakeProbeVolume* volume = &result->probes;
+    result->has_probes = 1;
+    volume->size = size;
+    SDL_memcpy(volume->origin, tree->origin, sizeof(volume->origin));
+    SDL_memcpy(volume->cells, tree->cells, sizeof(volume->cells));
+    volume->levels = tree->levels;
+    volume->spacing = tree->spacing;
+    volume->blocks_offset = blocks_offset;
+    volume->probes_offset = probes_offset;
+
+    for (int i = 0; i < 9; i++)
+    {
+        for (int c = 0; c < 3; c++)
+        {
+            volume->sky_sh[i][c] = settings->sky_sh[i][c] * settings->sky_intensity;
+        }
+    }
+
+    DEBUG_LOG("[bake] probe volume : %d bricks, %d probes baked, %d interpolated between densities, %.1f MB\n", tree->brick_count, tree->bake_count,
+        tree->node_count - tree->bake_count, (double)size / 1048576.0);
 }
 
 // --- Occlusion culling --------------------------------------------------------------------------
@@ -2186,7 +2704,9 @@ void bake_default_settings(BakeSettings* out_settings)
     out_settings->page_size = 1024;
     out_settings->samples = 128;
     out_settings->bounces = 2;
+    out_settings->lightmaps = 1;
     out_settings->probe_spacing = 1.0f;
+    out_settings->probe_levels = 3;
     out_settings->probe_rays = 192;
     out_settings->culling_cell = 4.0f;
     out_settings->sun_shadows = 1;
@@ -2271,22 +2791,17 @@ static int SDLCALL bake_thread(void* data)
 
     job->stage = "Preparing";
 
-    if (build_scene(job) && build_lightmaps(job) && build_probes(job))
+    if (build_scene(job) && (!job->scene.settings.lightmaps || build_lightmaps(job)) && build_probes(job))
     {
         find_fixtures(&job->scene);
-        bake_lightmaps(job);
-        run_parallel(job, bake_probe, job, job->probe_count, "Probes", 0.6f, 0.3f);
 
-        // The probes, into their blob.
-        if (job->result->has_probes)
+        if (job->scene.settings.lightmaps)
         {
-            uint8_t* probes = job->result->probe_data + job->result->probes.coarse_offset;
-
-            for (int p = 0; p < job->probe_count; p++)
-            {
-                SDL_memcpy(probes + (size_t)p * PROBE_BYTES, &job->probe_coefficients[p * 16], PROBE_BYTES);
-            }
+            bake_lightmaps(job);
         }
+
+        run_parallel(job, bake_probe, job, job->tree.bake_count, "Probes", 0.6f, 0.3f);
+        write_probes(job);
 
         // Every object's bounds, for occlusion culling.
         job->culling_objects_bounds = SDL_malloc(sizeof(float) * 6 * (size_t)SDL_max(1, job->mesh_count));
@@ -2309,7 +2824,7 @@ static int SDLCALL bake_thread(void* data)
     }
 
     job->stage = SDL_GetAtomicInt(&job->cancel) ? "Cancelled" : "Done";
-    DEBUG_LOG("[bake] %d texels, %d probes, %d triangles : %.1f s\n", job->texel_count, job->probe_count, job->scene.triangle_count,
+    DEBUG_LOG("[bake] %d texels, %d probes, %d triangles : %.1f s\n", job->texel_count, job->tree.bake_count, job->scene.triangle_count,
         (double)(SDL_GetTicks() - start) / 1000.0);
 
     SDL_SetAtomicInt(&job->finished, 1);
@@ -2362,7 +2877,7 @@ BakeJob* bake_start(const BakeMesh* meshes, int mesh_count, const BakeLight* lig
     SDL_memcpy(job->scene.lights, lights, sizeof(BakeLight) * (size_t)light_count);
     job->scene.light_count = light_count;
 
-    for (int i = 0; i < light_count && !job->scene.sun && settings->sun_shadows; i++)
+    for (int i = 0; i < light_count && !job->scene.sun && settings->sun_shadows && settings->lightmaps; i++)
     {
         if (lights[i].type == BAKE_LIGHT_DIRECTIONAL && lights[i].static_shadows)
         {
@@ -2373,6 +2888,7 @@ BakeJob* bake_start(const BakeMesh* meshes, int mesh_count, const BakeLight* lig
     job->result = SDL_calloc(1, sizeof(BakeResult));
     job->result->objects = SDL_calloc((size_t)SDL_max(1, mesh_count), sizeof(ObjectEntry));
     job->result->object_count = mesh_count;
+    job->result->page_size = job->scene.settings.page_size; // even without any page : bake_load() checks it
 
     for (int m = 0; m < mesh_count; m++)
     {
@@ -2456,8 +2972,7 @@ BakeResult* bake_finish(BakeJob* job)
     SDL_free(job->scene.triangles);
     SDL_free(job->scene.nodes);
     SDL_free(job->texels);
-    SDL_free(job->probe_positions);
-    SDL_free(job->probe_coefficients);
+    free_tree(&job->tree);
     SDL_free(job->culling_objects_bounds);
     SDL_free(job);
 
@@ -2587,6 +3102,35 @@ int bake_save(const BakeResult* result, const char* path)
     return saved;
 }
 
+// BakeProbeVolume, as files before PIRBAKE3 have it.
+typedef struct
+{
+    const void* data;
+    uint32_t size;
+    float origin[3];
+    float cell_size;
+    int cells[3];
+    uint32_t offsets[3];
+} OldProbeVolume;
+
+static int valid_probe_volume(const BakeProbeVolume* volume)
+{
+    uint64_t roots = 1;
+
+    for (int a = 0; a < 3; a++)
+    {
+        if (volume->cells[a] < 1 || volume->cells[a] > MAX_BRICKS)
+        {
+            return 0;
+        }
+
+        roots = SDL_min(roots * (uint64_t)volume->cells[a], (uint64_t)MAX_BRICKS + 1);
+    }
+
+    return volume->levels >= 1 && volume->levels <= BAKE_MAX_PROBE_LEVELS && volume->spacing > 0.0f && volume->size <= (1u << 30) &&
+        roots <= MAX_BRICKS && volume->blocks_offset == roots * 8u && volume->probes_offset >= volume->blocks_offset && volume->probes_offset <= volume->size;
+}
+
 BakeResult* bake_load(const char* path)
 {
     Stream s;
@@ -2601,7 +3145,7 @@ BakeResult* bake_load(const char* path)
     char magic[8];
     get(&s, magic, 8);
 
-    int version = s.failed ? 0 : SDL_memcmp(magic, FILE_MAGIC, 8) == 0 ? 2 : SDL_memcmp(magic, FILE_MAGIC_V1, 8) == 0 ? 1 : 0;
+    int version = s.failed ? 0 : SDL_memcmp(magic, FILE_MAGIC, 8) == 0 ? 3 : SDL_memcmp(magic, FILE_MAGIC_V2, 8) == 0 ? 2 : SDL_memcmp(magic, FILE_MAGIC_V1, 8) == 0 ? 1 : 0;
 
     if (version == 0)
     {
@@ -2683,11 +3227,22 @@ BakeResult* bake_load(const char* path)
 
     result->has_probes = s.failed ? 0 : (int)get_u32(&s);
 
+    if (result->has_probes && version < 3)
+    {
+        // Another layout : skipped, everything else in the file is still good.
+        OldProbeVolume old;
+        get(&s, &old, sizeof(old));
+        s.failed |= old.size > s.size - s.read;
+        s.read += s.failed ? 0 : old.size;
+        result->has_probes = 0;
+        printf("The baked lighting '%s' has probes in an older format : bake again to get them back.\n", path);
+    }
+
     if (result->has_probes)
     {
         get(&s, &result->probes, sizeof(result->probes));
 
-        if (result->probes.size > (1u << 30))
+        if (!valid_probe_volume(&result->probes))
         {
             s.failed = 1;
         }
@@ -2910,6 +3465,112 @@ int bake_probe_volume(const BakeResult* result, BakeProbeVolume* out_volume)
     *out_volume = result->probes;
     out_volume->data = result->probe_data;
     return 1;
+}
+
+typedef struct
+{
+    const BakeProbeVolume* volume;
+    const uint8_t* data;
+    const float* point;
+    float radius;
+    BakeProbe* out;
+    int max;
+    int count;
+} ProbeSearch;
+
+static void search_brick(ProbeSearch* search, uint32_t brick, uint32_t block, const float corner[3], int level)
+{
+    const BakeProbeVolume* volume = search->volume;
+    float spacing = volume->spacing * (float)level_step[level];
+
+    if (brick == NO_BRICK || volume->probes_offset + ((uint64_t)brick + 1) * BRICK_PROBES * PROBE_BYTES > volume->size)
+    {
+        return;
+    }
+
+    for (int a = 0; a < 3; a++)
+    {
+        if (corner[a] > search->point[a] + search->radius || corner[a] + spacing * 3.0f < search->point[a] - search->radius)
+        {
+            return;
+        }
+    }
+
+    // The probes at the low corner of each of its intervals : the others are its neighbors'.
+    for (int i = 0; i < BRICK_CHILDREN; i++)
+    {
+        int cell[3] = { i % 3, i / 3 % 3, i / 9 };
+        float position[3];
+        float d2 = 0.0f;
+
+        for (int a = 0; a < 3; a++)
+        {
+            position[a] = corner[a] + (float)cell[a] * spacing;
+            d2 += (position[a] - search->point[a]) * (position[a] - search->point[a]);
+        }
+
+        uint64_t reference = volume->blocks_offset + ((uint64_t)block * BRICK_CHILDREN + (uint64_t)i) * 8u;
+
+        if (level > 0 && block != NO_BRICK && reference + 8u <= volume->probes_offset)
+        {
+            uint32_t child[2];
+            SDL_memcpy(child, search->data + reference, sizeof(child));
+
+            if (child[0] != NO_BRICK)
+            {
+                search_brick(search, child[0], child[1], position, level - 1);
+                continue;
+            }
+        }
+
+        if (d2 > search->radius * search->radius || search->count >= search->max)
+        {
+            continue;
+        }
+
+        uint16_t values[PROBE_BYTES / 2];
+        size_t index = (size_t)brick * BRICK_PROBES + (size_t)((cell[2] * 4 + cell[1]) * 4 + cell[0]);
+        SDL_memcpy(values, search->data + volume->probes_offset + index * PROBE_BYTES, sizeof(values));
+
+        BakeProbe* probe = &search->out[search->count++];
+        SDL_memcpy(probe->position, position, sizeof(position));
+        probe->spacing = spacing;
+        probe->valid = half_to_float(values[16]) > DILATED_VALIDITY * 2.0f;
+
+        for (int c = 0; c < 3; c++)
+        {
+            probe->irradiance[c] = SDL_max(0.0f, half_to_float(values[c * 4]) * 0.282095f);
+        }
+    }
+}
+
+int bake_probes_near(const BakeResult* result, const float point[3], float radius, BakeProbe* out_probes, int max)
+{
+    if (!result->has_probes)
+    {
+        return 0;
+    }
+
+    const BakeProbeVolume* volume = &result->probes;
+    ProbeSearch search = { volume, result->probe_data, point, radius, out_probes, max, 0 };
+    float size = volume->spacing * (float)level_step[volume->levels];
+
+    for (int c = 0; c < volume->cells[0] * volume->cells[1] * volume->cells[2]; c++)
+    {
+        int cell[3] = { c % volume->cells[0], c / volume->cells[0] % volume->cells[1], c / (volume->cells[0] * volume->cells[1]) };
+        float corner[3];
+        uint32_t reference[2];
+
+        for (int a = 0; a < 3; a++)
+        {
+            corner[a] = volume->origin[a] + (float)cell[a] * size;
+        }
+
+        SDL_memcpy(reference, result->probe_data + (size_t)c * 8, sizeof(reference));
+        search_brick(&search, reference[0], reference[1], corner, volume->levels - 1);
+    }
+
+    return search.count;
 }
 
 int bake_object_visible(const BakeResult* result, uint32_t key, const float point[3])

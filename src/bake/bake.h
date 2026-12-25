@@ -7,8 +7,10 @@
 //   charts packed into pages, a page per part (a material's triangles) ;
 //   every texel then gathers the direct light of the baked lights, and the indirect light of all of them
 //   and of the sky, bouncing around the scene (path tracing). Stored as irradiance / PI.
-// - A probe volume : an adaptive grid of irradiance probes (L1 spherical harmonics) for everything without
-//   a lightmap. Coarse cells everywhere, a brick of 5 x 5 x 5 finer probes where there's geometry.
+// - An adaptive probe volume (after Unity's) : irradiance probes (L1 spherical harmonics) for everything
+//   without a lightmap, or for the whole scene (BakeSettings::lightmaps). Bricks of 4 x 4 x 4 probes, each
+//   split into 27 three times denser ones where there's geometry, down to the finest spacing. Each probe
+//   also knows how much of the sky reaches it, so that the sky can change without baking again.
 // - The sun's static shadows : how much of its disk each texel and probe sees past the static geometry,
 //   so that the renderer needn't draw that geometry into its shadow maps.
 // - Occlusion culling : the space cut into cells, and for each the static objects visible from it
@@ -72,13 +74,18 @@ typedef struct
     float angular_radius;    // directional : the sun's disk, radians : how soft those shadows are
 } BakeLight;
 
+#define BAKE_MAX_PROBE_LEVELS 4
+
 typedef struct
 {
+    int lightmaps;           // 0 : none, the probes light the static objects too (a fast bake) ; the sun's
+                             // shadows then stay realtime, probes are too coarse for them
     float texels_per_meter;  // lightmap density
     int page_size;           // lightmap pages, texels per side
     int samples;             // rays per texel
     int bounces;
     float probe_spacing;     // the finest probes' spacing, meters ; 0 : no probe volume
+    int probe_levels;        // 1 to BAKE_MAX_PROBE_LEVELS densities, each three times coarser, away from geometry
     int probe_rays;
     float culling_cell;      // occlusion culling cells' size, meters ; 0 : none
     int sun_shadows;         // bake the sun's static shadows too (its light needs static_shadows)
@@ -112,24 +119,41 @@ int bake_object_lightmap(const BakeResult* result, uint32_t key, int vertex_coun
     int* out_part_count);
 
 // Whether the sun's shadows from the static geometry were baked : in the pages' alpha and the probes'
-// (validity, then visibility : the second float of their last float4). `out_direction` : toward the sun,
+// (BakeProbeVolume). `out_direction` : toward the sun,
 // as it was then. Only right while the sun stays there.
 int bake_sun_shadows(const BakeResult* result, float out_direction[3]);
 
 // The probe volume, laid out as render3d.h's Render3DProbeVolume reads it. 0 if there's none.
+//
+// `data` : a reference (its brick, its block of children, 2 uint32, ~0 : none) per root cell ; at
+// blocks_offset, blocks of 27 references, a brick's children (x first, then y, z) ; at probes_offset,
+// the bricks, 64 probes each, of 18 halves : red, green, blue and sky coefficients (4 each), validity,
+// sun. A brick's outer probes are at its faces, shared with its neighbors.
 typedef struct
 {
     const void* data;
     uint32_t size;
     float origin[3];
-    float cell_size;
-    int cells[3];
-    uint32_t table_offset;
-    uint32_t coarse_offset;
-    uint32_t bricks_offset;
+    float spacing;           // the finest probes' ; a root cell is spacing * 3^levels wide
+    int levels;
+    int cells[3];            // root bricks
+    uint32_t blocks_offset;
+    uint32_t probes_offset;
+    float sky_sh[9][3];      // the sky it was baked with, times its intensity
 } BakeProbeVolume;
 
 int bake_probe_volume(const BakeResult* result, BakeProbeVolume* out_volume);
+
+// The probes within `radius` of a point, to show them. Returns how many (at most `max`).
+typedef struct
+{
+    float position[3];
+    float irradiance[3];     // its average / PI
+    float spacing;           // to the next ones, meters
+    int valid;               // 0 : buried in geometry
+} BakeProbe;
+
+int bake_probes_near(const BakeResult* result, const float point[3], float radius, BakeProbe* out_probes, int max);
 
 // Occlusion culling : whether an object is potentially visible from a point. 1 when unknown (no data,
 // the point outside the cells, an object baked without culling data).

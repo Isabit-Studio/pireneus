@@ -1580,6 +1580,53 @@ static bool to_screen(const CameraMatrices* matrices, Vec3 p, ImVec2* out)
     return true;
 }
 
+// The baked probes around the point the camera looks at (Lighting > Show probes) : dots in the color of their light, larger
+// where they're farther apart.
+static void draw_probes(ImDrawList* draw_list, const CameraMatrices* matrices)
+{
+    static BakeProbe probes[2048]; // about as many as fit in the overlay's vertices
+    int count = lighting_shown_probes(camera.target, probes, (int)SDL_arraysize(probes));
+
+    if (count == 0)
+    {
+        return;
+    }
+
+    // Exposed as the view is (see render3d.c's automatic exposure).
+    const Render3DLook* look = &editor_project.settings.look;
+    const Environment* environment = editor_environment();
+    float average = environment ? SDL_max(environment->average_luminance * look->sky_intensity, 1e-3f) : 1.0f;
+    float exposure = 0.22f / average * SDL_powf(2.0f, look->exposure_ev);
+
+    draw_list->PushClipRect(central_node_min, ImVec2(central_node_min.x + central_node_size.x, central_node_min.y + central_node_size.y), true);
+
+    for (int i = 0; i < count; i++)
+    {
+        const BakeProbe* probe = &probes[i];
+        Vec3 position = vec3(probe->position[0], probe->position[1], probe->position[2]);
+        float distance = vec3_length(vec3_sub(position, matrices->eye));
+        ImVec2 center;
+
+        if (distance < 0.3f || !to_screen(matrices, position, &center))
+        {
+            continue;
+        }
+
+        int rgb[3];
+
+        for (int c = 0; c < 3; c++)
+        {
+            float light = probe->irradiance[c] * exposure;
+            rgb[c] = (int)(SDL_sqrtf(light / (1.0f + light)) * 255.0f);
+        }
+
+        float radius = SDL_clamp(probe->spacing * 0.05f / distance * central_node_size.y, 1.5f, 8.0f);
+        draw_list->AddCircleFilled(center, probe->valid ? radius : radius * 0.5f, probe->valid ? IM_COL32(rgb[0], rgb[1], rgb[2], 255) : IM_COL32(220, 40, 40, 160), 8);
+    }
+
+    draw_list->PopClipRect();
+}
+
 // Lights have nothing to draw : an icon in their color, and for the selected ones their reach.
 static void draw_light_icons(ImDrawList* draw_list, const CameraMatrices* matrices)
 {
@@ -1742,6 +1789,7 @@ static void draw_viewport(const CameraMatrices* matrices)
         return;
     }
 
+    draw_probes(draw_list, matrices);
     draw_light_icons(draw_list, matrices);
 
     ImGuizmo::SetDrawlist(draw_list);

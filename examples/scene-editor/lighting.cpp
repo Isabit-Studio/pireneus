@@ -34,6 +34,7 @@ static LightmapEntry* entries;
 static int entry_count;
 static int entry_capacity;
 static float culling_point[3];
+static bool show_probes;
 
 static Environment* probe_environments;   // one per baked reflection probe
 static int probe_environment_count;
@@ -176,17 +177,6 @@ static void use(BakeResult* result, const char* scene_path)
     if (bake_probe_volume(result, &volume))
     {
         probe_buffer = gpu_create_buffer(volume.data, volume.size);
-
-        Render3DProbeVolume probes;
-        SDL_zero(probes);
-        probes.buffer = probe_buffer;
-        SDL_memcpy(probes.origin, volume.origin, sizeof(probes.origin));
-        probes.cell_size = volume.cell_size;
-        SDL_memcpy(probes.cells, volume.cells, sizeof(probes.cells));
-        probes.table_offset = volume.table_offset;
-        probes.coarse_offset = volume.coarse_offset;
-        probes.bricks_offset = volume.bricks_offset;
-        render3d_set_probe_volume(&probes);
     }
 }
 
@@ -744,6 +734,9 @@ void lighting_draw_menu(void)
         editor_save_project();
     }
 
+    ImGui::MenuItem("Show probes", NULL, &show_probes, baked != NULL);
+    ImGui::SetItemTooltip("The baked probes around the point the camera looks at, in the color of their light ; in red, those buried in geometry");
+
     ImGui::Separator();
     ImGui::TextDisabled(baked ? "Baked : %d lightmap page(s)" : "Not baked", baked ? bake_page_count(baked) : 0);
 }
@@ -791,13 +784,20 @@ void lighting_prepare_frame(Vec3 eye)
     SDL_zero(probes);
     probes.buffer = probe_buffer;
     SDL_memcpy(probes.origin, volume.origin, sizeof(probes.origin));
-    probes.cell_size = volume.cell_size;
+    probes.spacing = volume.spacing;
+    probes.levels = volume.levels;
     SDL_memcpy(probes.cells, volume.cells, sizeof(probes.cells));
-    probes.table_offset = volume.table_offset;
-    probes.coarse_offset = volume.coarse_offset;
-    probes.bricks_offset = volume.bricks_offset;
+    probes.blocks_offset = volume.blocks_offset;
+    probes.probes_offset = volume.probes_offset;
+    SDL_memcpy(probes.sky_sh, volume.sky_sh, sizeof(probes.sky_sh));
     probes.sun_shadows = sun_shadows_valid();
     render3d_set_probe_volume(&probes);
+}
+
+int lighting_shown_probes(Vec3 center, BakeProbe* out_probes, int max)
+{
+    BakeProbeVolume volume;
+    return show_probes && active() && bake_probe_volume(baked, &volume) ? bake_probes_near(baked, &center.x, volume.spacing * 8.0f, out_probes, max) : 0;
 }
 
 int lighting_light_baked_out(const SceneObject* object)

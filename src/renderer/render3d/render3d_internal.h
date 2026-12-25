@@ -54,6 +54,8 @@ typedef struct
     float gi_origin[4];
     uint32_t gi_grid[4];
     uint32_t gi_textures[4];
+    float probe_params[4];
+    float probe_sky[9][4];
 } R3Frame;
 
 // Mirrors ReflectionProbe in render3d_common.slang.

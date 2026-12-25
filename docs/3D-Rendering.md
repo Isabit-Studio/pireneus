@@ -189,6 +189,9 @@ Against flickering:
 - the grid only moves when the scene no longer fits in it (with a cell of margin), by whole cells, and its
   probes keep their history. Only a grid of a new size starts again from nothing.
 
+On other GPUs, the baked [adaptive probe volume](Baked-Lighting#adaptive-probe-volume) is the alternative:
+static, but the sky can change.
+
 Realtime GI takes over from the baked lighting. Quality settings: rays per probe, spacing, and how many
 lights bounce.
 

@@ -117,14 +117,17 @@ struct Frame
     float4 clouds;                // x : coverage (0 = none) ; y : density ; z : altitude ; w : 1 / scale
     float4 clouds_motion;         // xy : the wind, in m/s ; z : how dark their shadows are ; w : seconds
     float4 volumetrics;           // x : 1 if the volumetric pass replaces the analytic fog ; y : anisotropy ; z : intensity
-    float4 probe_origin;          // xyz : the probe volume's corner ; w : its cells' size (0 : no volume)
-    uint4 probe_grid;             // xyz : cells across X, Y, Z ; w : its buffer
-    uint4 probe_layout;           // offsets in that buffer : x cell table ; y coarse probes ; z bricks ; w : 1 if
+    float4 probe_origin;          // xyz : the probe volume's corner ; w : its root cells' size (0 : no volume)
+    uint4 probe_grid;             // xyz : root cells across X, Y, Z ; w : its buffer
+    uint4 probe_layout;           // x : densities ; offsets in that buffer : y children, z probes ; w : 1 if
                                   // they hold the sun's static shadows (bake_sun_shadows()), then not in the cascades
     uint4 reflection_probes;      // x : how many ; y : their offset in g_buffers[ids.x]
     float4 gi_origin;             // realtime GI : xyz the probe grid's corner ; w its spacing (0 : off)
     uint4 gi_grid;                // xyz : probes across X, Y, Z ; w : rays per probe
     uint4 gi_textures;            // the probes : red, green, blue coefficients, state
+    float4 probe_params;          // meters, where the volume is looked up : x along the normal, y toward the eye ;
+                                  // z : 1 if the sky changed since it was baked
+    float4 probe_sky[9];          // that change : the current sky's spherical harmonics minus the baked one's
 };
 
 // Mirrors Render3DInstance in render3d_internal.h.
@@ -258,18 +261,23 @@ float2 panorama_uv(float3 d)
     return float2(0.5 + atan2(d.x, -d.z) / (2.0 * PI), acos(clamp(d.y, -1.0, 1.0)) / PI);
 }
 
+float3 sh_evaluate(float4 sh[9], float3 n)
+{
+    return
+        sh[0].xyz * 0.282095 +
+        sh[1].xyz * (0.488603 * n.y) +
+        sh[2].xyz * (0.488603 * n.z) +
+        sh[3].xyz * (0.488603 * n.x) +
+        sh[4].xyz * (1.092548 * n.x * n.y) +
+        sh[5].xyz * (1.092548 * n.y * n.z) +
+        sh[6].xyz * (0.315392 * (3.0 * n.z * n.z - 1.0)) +
+        sh[7].xyz * (1.092548 * n.x * n.z) +
+        sh[8].xyz * (0.546274 * (n.x * n.x - n.y * n.y));
+}
+
 float3 sh_irradiance(Frame frame, float3 n)
 {
-    return max(float3(0.0, 0.0, 0.0),
-        frame.sh[0].xyz * 0.282095 +
-        frame.sh[1].xyz * (0.488603 * n.y) +
-        frame.sh[2].xyz * (0.488603 * n.z) +
-        frame.sh[3].xyz * (0.488603 * n.x) +
-        frame.sh[4].xyz * (1.092548 * n.x * n.y) +
-        frame.sh[5].xyz * (1.092548 * n.y * n.z) +
-        frame.sh[6].xyz * (0.315392 * (3.0 * n.z * n.z - 1.0)) +
-        frame.sh[7].xyz * (1.092548 * n.x * n.z) +
-        frame.sh[8].xyz * (0.546274 * (n.x * n.x - n.y * n.y)));
+    return max(sh_evaluate(frame.sh, n), float3(0.0, 0.0, 0.0));
 }
 
 float d_ggx(float n_dot_h, float a)
@@ -667,119 +675,161 @@ float local_shadow(Frame frame, Light light, float3 world, float3 normal, float 
 
 // --- Baked probe volume ---------------------------------------------------------------------------------
 //
-// An adaptive grid of irradiance probes (after Unity's adaptive probe volumes), baked with the lightmaps :
-// coarse cells everywhere, and where there's geometry, a brick of 5 x 5 x 5 probes four times denser in
-// the cell. Each probe is L1 spherical harmonics of irradiance / PI, already convolved with the cosine
-// lobe, and a validity : probes buried in geometry don't count. What lights the objects that have no
-// lightmap (models, anything moving), in both pipelines.
+// An adaptive volume of irradiance probes (after Unity's adaptive probe volumes), baked with the lightmaps
+// (bake/bake.h has its layout) : bricks of 4 x 4 x 4 probes, each split into 27 bricks three times denser
+// where there's geometry. Each probe is L1 spherical harmonics of irradiance / PI, already convolved with
+// the cosine lobe ; the same for the share of the sky's that arrives ; and a validity : probes buried in
+// geometry don't count. What lights the objects that have no lightmap, in both pipelines, per pixel.
+//
+// Needs nothing of the GPU but buffer reads : no ray tracing.
 
-static const uint PROBE_SIZE = 64u;         // 3 float4 of coefficients (r, g, b), 1 float4 : validity in x, sun in y
+static const uint PROBE_SIZE = 36u;
+static const uint BRICK_PROBES = 64u;
 static const uint NO_BRICK = 0xFFFFFFFFu;
 
 struct ProbeSample
 {
     float3 irradiance;
+    float sky;         // the share of the sky's light that arrives, bounces included
     float sun;         // visibility of the sun past the static geometry
-    float weight;
+    float weight;      // 0 : outside the volume, the rest is meaningless
 };
 
-void add_probe(Frame frame, uint offset, float3 n, float weight, inout ProbeSample s)
+float4 unpack_halves(uint2 packed)
 {
+    return float4(f16tof32(packed.x & 0xFFFFu), f16tof32(packed.x >> 16), f16tof32(packed.y & 0xFFFFu), f16tof32(packed.y >> 16));
+}
+
+// At a point, facing n (zero : no surface, a point of the air).
+ProbeSample sample_probes(Frame frame, float3 world, float3 n)
+{
+    ProbeSample s;
+    s.irradiance = float3(0.0, 0.0, 0.0);
+    s.sky = 0.0;
+    s.sun = 0.0;
+    s.weight = 0.0;
+
+    float size = frame.probe_origin.w;
+
+    if (size <= 0.0)
+    {
+        return s;
+    }
+
+    // Off the surface a little, along its normal and toward the eye : lookups don't reach into the wall behind.
+    float3 biased = world;
+
+    if (any(n != 0.0))
+    {
+        biased += n * frame.probe_params.x + normalize(frame.camera_position.xyz - world + 1e-5) * frame.probe_params.y;
+    }
+
+    float3 local = (biased - frame.probe_origin.xyz) / size;
+    int3 cells = int3(frame.probe_grid.xyz);
+
+    if (any(local < 0.0) || any(local >= float3(cells)))
+    {
+        return s;
+    }
+
     uint buffer = frame.probe_grid.w;
-    float4 r = asfloat(g_buffers[buffer].Load4(offset));
-    float4 g = asfloat(g_buffers[buffer].Load4(offset + 16u));
-    float4 b = asfloat(g_buffers[buffer].Load4(offset + 32u));
-    float2 validity_sun = asfloat(g_buffers[buffer].Load2(offset + 48u));
-    float validity = validity_sun.x;
+    int3 cell = min(int3(floor(local)), cells - 1);
+    float3 f = saturate(local - float3(cell));
+    uint2 brick = g_buffers[buffer].Load2(uint((cell.z * cells.y + cell.y) * cells.x + cell.x) * 8u);
+
+    // Down to the finest brick there : x is a brick, y its block of children.
+    for (uint level = 1u; level < frame.probe_layout.x && brick.y != NO_BRICK; level++)
+    {
+        int3 c = min(int3(floor(f * 3.0)), int3(2, 2, 2));
+        uint2 child = g_buffers[buffer].Load2(frame.probe_layout.y + (brick.y * 27u + uint((c.z * 3 + c.y) * 3 + c.x)) * 8u);
+
+        if (child.x == NO_BRICK)
+        {
+            break;
+        }
+
+        brick = child;
+        f = saturate(f * 3.0 - float3(c));
+        size /= 3.0;
+    }
+
+    // Between its eight probes around the point, 3 intervals across.
+    float3 fine = f * 3.0;
+    int3 base = min(int3(floor(fine)), int3(2, 2, 2));
+    float3 t = fine - float3(base);
+    float spacing = size / 3.0;
+    uint brick_offset = frame.probe_layout.z + brick.x * BRICK_PROBES * PROBE_SIZE;
     float4 basis = float4(0.282095, 0.488603 * n.y, 0.488603 * n.z, 0.488603 * n.x);
 
-    float w = weight * validity;
-    s.irradiance += max(float3(dot(r, basis), dot(g, basis), dot(b, basis)), float3(0.0, 0.0, 0.0)) * w;
-    s.sun += validity_sun.y * w;
-    s.weight += w;
+    for (int i = 0; i < 8; i++)
+    {
+        int3 corner = base + int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+        float3 w3 = lerp(1.0 - t, t, float3(corner - base));
+        uint offset = brick_offset + uint((corner.z * 4 + corner.y) * 4 + corner.x) * PROBE_SIZE;
+        uint validity_sun = g_buffers[buffer].Load(offset + 32u);
+
+        // A probe behind the surface counts little (as for realtime GI) : it may be on a wall's other side.
+        float3 to_probe = normalize(biased + (float3(corner) - fine) * spacing - world + 1e-5);
+        float wrap = (dot(to_probe, n) + 1.0) * 0.5;
+        float w = w3.x * w3.y * w3.z * (wrap * wrap + 0.05) * f16tof32(validity_sun & 0xFFFFu);
+
+        if (w <= 0.0)
+        {
+            continue;
+        }
+
+        uint4 rg = g_buffers[buffer].Load4(offset);
+        uint4 b_sky = g_buffers[buffer].Load4(offset + 16u);
+        s.irradiance += float3(dot(unpack_halves(rg.xy), basis), dot(unpack_halves(rg.zw), basis), dot(unpack_halves(b_sky.xy), basis)) * w;
+        s.sky += dot(unpack_halves(b_sky.zw), basis) * w;
+        s.sun += f16tof32(validity_sun >> 16) * w;
+        s.weight += w;
+    }
+
+    if (s.weight <= 1e-7)
+    {
+        s.weight = 0.0;
+        return s;
+    }
+
+    s.irradiance = max(s.irradiance / s.weight, float3(0.0, 0.0, 0.0));
+    s.sky = max(s.sky / s.weight, 0.0);
+    s.sun /= s.weight;
+    return s;
+}
+
+// What the sky's change since the bake adds (or takes) there : only the difference goes through the
+// probes' share of the sky, an approximation, so that nothing is lost while the sky is the baked one.
+float3 probe_sky_change(Frame frame, ProbeSample s, float3 n)
+{
+    return s.weight > 0.0 ? sh_evaluate(frame.probe_sky, n) * s.sky : float3(0.0, 0.0, 0.0);
 }
 
 // Irradiance / PI at a point, facing n ; `found` stays false outside the volume (or among buried probes).
 // `sun` : how much of the sun the static geometry lets through there (1 where unknown).
 float3 probe_irradiance(Frame frame, float3 world, float3 n, out bool found, out float sun)
 {
-    found = false;
-    sun = 1.0;
-    float cell_size = frame.probe_origin.w;
+    ProbeSample s = sample_probes(frame, world, n);
+    found = s.weight > 0.0;
+    sun = found ? s.sun : 1.0;
 
-    if (cell_size <= 0.0)
+    if (found && frame.probe_params.z > 0.0)
     {
-        return float3(0.0, 0.0, 0.0);
+        s.irradiance = max(s.irradiance + probe_sky_change(frame, s, n), float3(0.0, 0.0, 0.0));
     }
 
-    // Pushed along the normal a little : lookups don't reach into the wall behind a surface.
-    float3 local = (world + n * (cell_size * 0.08) - frame.probe_origin.xyz) / cell_size;
-    int3 cells = int3(frame.probe_grid.xyz);
-
-    if (any(local < 0.0) || any(local >= float3(cells)))
-    {
-        return float3(0.0, 0.0, 0.0);
-    }
-
-    int3 cell = min(int3(floor(local)), cells - 1);
-    float3 f = local - float3(cell);
-    uint buffer = frame.probe_grid.w;
-    uint cell_index = uint((cell.z * cells.y + cell.y) * cells.x + cell.x);
-    uint brick = g_buffers[buffer].Load(frame.probe_layout.x + cell_index * 4u);
-
-    ProbeSample s;
-    s.irradiance = float3(0.0, 0.0, 0.0);
-    s.sun = 0.0;
-    s.weight = 0.0;
-
-    if (brick != NO_BRICK)
-    {
-        // Inside the cell's brick : 4 fine intervals across.
-        float3 fine = f * 4.0;
-        int3 base = min(int3(floor(fine)), int3(3, 3, 3));
-        float3 t = fine - float3(base);
-        uint brick_offset = frame.probe_layout.z + brick * 125u * PROBE_SIZE;
-
-        for (int i = 0; i < 8; i++)
-        {
-            int3 corner = base + int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
-            float3 w3 = lerp(1.0 - t, t, float3(corner - base));
-            uint probe = uint((corner.z * 5 + corner.y) * 5 + corner.x);
-            add_probe(frame, brick_offset + probe * PROBE_SIZE, n, w3.x * w3.y * w3.z, s);
-        }
-    }
-    else
-    {
-        int3 corners = cells + 1;
-
-        for (int i = 0; i < 8; i++)
-        {
-            int3 corner = cell + int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
-            float3 w3 = lerp(1.0 - f, f, float3(corner - cell));
-            uint probe = uint((corner.z * corners.y + corner.y) * corners.x + corner.x);
-            add_probe(frame, frame.probe_layout.y + probe * PROBE_SIZE, n, w3.x * w3.y * w3.z, s);
-        }
-    }
-
-    if (s.weight <= 1e-4)
-    {
-        return float3(0.0, 0.0, 0.0);
-    }
-
-    found = true;
-    sun = s.sun / s.weight;
-    return s.irradiance / s.weight;
+    return s.irradiance;
 }
 
 // The sun's static shadows from the probes alone, where the frame uses them (1 elsewhere).
 float probe_sun_visibility(Frame frame, float3 world, float3 n)
 {
-    bool found = false;
     float sun = 1.0;
 
     if (frame.probe_layout.w != 0u)
     {
-        probe_irradiance(frame, world, n, found, sun);
+        ProbeSample s = sample_probes(frame, world, n);
+        sun = s.weight > 0.0 ? s.sun : 1.0;
     }
 
     return sun;
@@ -1063,6 +1113,12 @@ float3 shade_surface_terms(Frame frame, Surface s, float ao, float3 V, float vie
     else if (baked)
     {
         irradiance = s.baked;
+
+        // The lightmap has the sky it was baked with : what changed since comes through the probes.
+        if (frame.probe_params.z > 0.0)
+        {
+            irradiance = max(irradiance + probe_sky_change(frame, sample_probes(frame, s.position, N), N), float3(0.0, 0.0, 0.0));
+        }
     }
     else
     {

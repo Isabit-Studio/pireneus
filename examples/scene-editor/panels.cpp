@@ -1385,6 +1385,16 @@ void editor_draw_project_settings(void)
             ImGui::TextWrapped("Baked with Lighting > Bake lighting : lightmaps on the static meshes and models, probes for the rest, occlusion culling. "
                 "Lights in Baked mode are then no longer drawn.");
             ImGui::SeparatorText("Lightmaps");
+            bool lightmaps = b->lightmaps != 0;
+
+            if (ImGui::Checkbox("Bake lightmaps", &lightmaps))
+            {
+                b->lightmaps = lightmaps;
+                changed = true;
+            }
+
+            ImGui::SetItemTooltip("Off : the probes light the static objects too. Much faster to bake, less detailed ; the sun's shadows stay realtime");
+            ImGui::BeginDisabled(!lightmaps);
             changed |= ImGui::SliderFloat("Texels per meter", &b->texels_per_meter, 0.5f, 32.0f, "%.1f");
             static const char* const page_sizes[] = { "256", "512", "1024", "2048", "4096" };
             int page_index = b->page_size <= 256 ? 0 : b->page_size <= 512 ? 1 : b->page_size <= 1024 ? 2 : b->page_size <= 2048 ? 3 : 4;
@@ -1396,7 +1406,6 @@ void editor_draw_project_settings(void)
             }
 
             changed |= ImGui::SliderInt("Samples", &b->samples, 8, 1024);
-            changed |= ImGui::SliderInt("Bounces", &b->bounces, 1, 6);
             bool sun_shadows = b->sun_shadows != 0;
 
             if (ImGui::Checkbox("Static sun shadows", &sun_shadows))
@@ -1407,9 +1416,33 @@ void editor_draw_project_settings(void)
 
             ImGui::SetItemTooltip("The sun's shadows from the static geometry, baked : the shadow maps then only draw what moves "
                 "(and alpha-tested foliage). Bake again after moving the sun");
-            ImGui::SeparatorText("Probe volume");
-            changed |= ImGui::SliderFloat("Spacing", &b->probe_spacing, 0.0f, 8.0f, "%.2f m");
-            ImGui::SetItemTooltip("Where there's geometry ; four times coarser elsewhere. 0 : no probes");
+            ImGui::EndDisabled();
+            changed |= ImGui::SliderInt("Bounces", &b->bounces, 1, 6);
+            ImGui::SeparatorText("Adaptive probe volume");
+            changed |= ImGui::SliderFloat("Min spacing", &b->probe_spacing, 0.0f, 8.0f, "%.2f m");
+            ImGui::SetItemTooltip("Between probes, where there's geometry. 0 : no probes");
+
+            // Each density is three times coarser : the maximum is one of a few multiples of the minimum.
+            char spacings[BAKE_MAX_PROBE_LEVELS][32];
+            const char* spacing_names[BAKE_MAX_PROBE_LEVELS];
+            float max_spacing = b->probe_spacing;
+
+            for (int l = 0; l < BAKE_MAX_PROBE_LEVELS; l++)
+            {
+                SDL_snprintf(spacings[l], sizeof(spacings[l]), "%.2f m", max_spacing);
+                spacing_names[l] = spacings[l];
+                max_spacing *= 3.0f;
+            }
+
+            int level = b->probe_levels - 1;
+
+            if (ImGui::Combo("Max spacing", &level, spacing_names, BAKE_MAX_PROBE_LEVELS))
+            {
+                b->probe_levels = level + 1;
+                changed = true;
+            }
+
+            ImGui::SetItemTooltip("Between probes, in the empty space far from any geometry");
             changed |= ImGui::SliderInt("Rays per probe", &b->probe_rays, 16, 1024);
             ImGui::SeparatorText("Occlusion culling");
             changed |= ImGui::SliderFloat("Cell size", &b->culling_cell, 0.0f, 32.0f, "%.1f m");

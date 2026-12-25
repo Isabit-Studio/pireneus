@@ -144,6 +144,7 @@ int lighting_light_baked_out(const SceneObject* object); // a baked light, alrea
 Render3DDrawOptions lighting_draw_options(const SceneObject* object, int vertex_count, int part, bool alpha_tested);
 int lighting_is_baking(void);
 void lighting_shutdown(void);
+int lighting_shown_probes(Vec3 center, BakeProbe* out_probes, int max); // the baked probes to draw over the view, 0 unless asked for
 void lighting_add_reflection_probes(void); // the baked ones, to this frame's render
 int lighting_capture_render(void);         // capturing reflection probes : renders a face instead of the view ; 1 if it did
 int editor_render_capture(const Render3DCamera* camera, int size); // main.cpp : the scene into render3d_hdr_image()

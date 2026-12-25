@@ -497,7 +497,7 @@ static uint32_t texture_index(Texture* texture)
 
 void render3d_set_probe_volume(const Render3DProbeVolume* volume)
 {
-    has_probe_volume = volume && volume->buffer && volume->cell_size > 0.0f;
+    has_probe_volume = volume && volume->buffer && volume->spacing > 0.0f;
 
     if (has_probe_volume)
     {
@@ -990,15 +990,40 @@ static void fill_frame(R3Frame* frame, const Mat4* view_projection, const Mat4* 
     if (has_probe_volume)
     {
         SDL_memcpy(frame->probe_origin, probe_volume.origin, sizeof(float) * 3);
-        frame->probe_origin[3] = probe_volume.cell_size;
+        frame->probe_origin[3] = probe_volume.spacing;
+
+        for (int l = 0; l < probe_volume.levels; l++)
+        {
+            frame->probe_origin[3] *= 3.0f;
+        }
+
         frame->probe_grid[0] = (uint32_t)probe_volume.cells[0];
         frame->probe_grid[1] = (uint32_t)probe_volume.cells[1];
         frame->probe_grid[2] = (uint32_t)probe_volume.cells[2];
         frame->probe_grid[3] = gpu_buffer_index(probe_volume.buffer);
-        frame->probe_layout[0] = probe_volume.table_offset;
-        frame->probe_layout[1] = probe_volume.coarse_offset;
-        frame->probe_layout[2] = probe_volume.bricks_offset;
+        frame->probe_layout[0] = (uint32_t)probe_volume.levels;
+        frame->probe_layout[1] = probe_volume.blocks_offset;
+        frame->probe_layout[2] = probe_volume.probes_offset;
         frame->probe_layout[3] = probe_volume.sun_shadows ? 1u : 0u;
+
+        // In meters, the same at every density : a bias following the spacing would show where it changes.
+        frame->probe_params[0] = probe_volume.spacing * 0.25f;
+        frame->probe_params[1] = probe_volume.spacing * 0.1f;
+
+        // How the sky changed since the bake. Nothing (or next to it) : the shaders skip it.
+        for (int i = 0; i < 9; i++)
+        {
+            for (int c = 0; c < 3; c++)
+            {
+                float change = environment->sh[i][c] * look->sky_intensity - probe_volume.sky_sh[i][c];
+                frame->probe_sky[i][c] = change;
+
+                if (SDL_fabsf(change) > 1e-3f)
+                {
+                    frame->probe_params[2] = 1.0f;
+                }
+            }
+        }
     }
 
     frame->volumetrics[0] = volumetrics_active() ? 1.0f : 0.0f;

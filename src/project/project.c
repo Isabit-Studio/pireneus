@@ -277,8 +277,8 @@ int project_save(const Project* project)
     const BakeSettings* b = &s->bake;
     write_text(&w, "  \"baking\": { \"use\": %d, \"culling\": %d, \"texels_per_meter\": %g, \"page_size\": %d, \"samples\": %d, \"bounces\": %d, ",
         s->use_baked_lighting, s->occlusion_culling, b->texels_per_meter, b->page_size, b->samples, b->bounces);
-    write_text(&w, "\"probe_spacing\": %g, \"probe_rays\": %d, \"culling_cell\": %g, \"sun_shadows\": %d },\n", b->probe_spacing, b->probe_rays, b->culling_cell,
-        b->sun_shadows);
+    write_text(&w, "\"lightmaps\": %d, \"probe_spacing\": %g, \"probe_levels\": %d, \"probe_rays\": %d, \"culling_cell\": %g, \"sun_shadows\": %d },\n",
+        b->lightmaps, b->probe_spacing, b->probe_levels, b->probe_rays, b->culling_cell, b->sun_shadows);
 
     write_text(&w, "  \"audio\": { \"master\": %g, \"music\": %g, \"sound\": %g }\n}\n", s->master_volume, s->music_volume, s->sound_volume);
 
@@ -522,6 +522,8 @@ int project_open(const char* path, Project* out_project)
     b->samples = SDL_clamp(read_int(baking, "samples", b->samples), 8, 4096);
     b->bounces = SDL_clamp(read_int(baking, "bounces", b->bounces), 1, 8);
     b->probe_spacing = SDL_clamp(read_float(baking, "probe_spacing", b->probe_spacing), 0.0f, 16.0f);
+    b->lightmaps = read_int(baking, "lightmaps", b->lightmaps);
+    b->probe_levels = SDL_clamp(read_int(baking, "probe_levels", b->probe_levels), 1, BAKE_MAX_PROBE_LEVELS);
     b->probe_rays = SDL_clamp(read_int(baking, "probe_rays", b->probe_rays), 16, 4096);
     b->culling_cell = SDL_clamp(read_float(baking, "culling_cell", b->culling_cell), 0.0f, 64.0f);
     b->sun_shadows = read_int(baking, "sun_shadows", b->sun_shadows);
