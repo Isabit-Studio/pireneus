@@ -15,6 +15,9 @@
 //     tilemap_editor.cpp          tilemaps
 //     lighting.cpp                baking the lighting
 //     build_game.cpp              making a standalone game
+//     scripts.cpp                 the project's scripts : compiled, loaded ; the menu and the panel of that name
+//     script_component.cpp        an object's scripts, in the inspector
+//     tool_process.cpp            running pireneus-build, for both
 //     hierarchy.cpp, inspector.cpp, environment_panel.cpp, tools_panel.cpp, project_settings_panel.cpp,
 //     asset_browser.cpp, asset_editor.cpp, profiler.cpp, render_debug.cpp : the panels of these names
 //
@@ -121,6 +124,7 @@ void editor_begin_frame(void);     // first thing in a frame : what an undo step
 void editor_end_frame(void);       // last : releases the meshes nothing refers to any more
 void editor_clear_history(void);
 void editor_keep_scene(void);      // for the play mode : the scene as it was, given back by the next one
+void editor_restart_scene(void);   // the kept one again : it stays kept
 void editor_restore_scene(void);
 
 void editor_begin_edit(void);      // records the scene as it was at the start of this frame, as one undo step (once per frame)
@@ -262,6 +266,42 @@ bool tilemap_component(SceneObject* object);   // the inspector's
 // --- Building the game (build_game.cpp) ---
 void build_game_update(void);
 void build_game_shutdown(void);
+bool build_game_running(void);
+int build_game_start(const char* output, int link); // `output` : NULL for the project's ; `link` : a ScriptLink. 0 : it can't
+
+// --- Scripts (scripts.cpp) ---
+void scripts_open_project(void);
+void scripts_close_project(void);
+void scripts_update(void);                  // every frame : compiles them when they change
+bool scripts_compiling(void);
+bool scripts_ready_to_play(void);           // else it compiles them, or shows what's wrong ; and plays the scene once it can
+void scripts_draw_menu(void);
+bool editor_script_link_combo(void);        // how a standalone game has them ; true : changed
+void scripts_open_new(void);                // asks for the name of a new one
+void scripts_draw_windows(void);            // that one's window
+
+// An object's (script_component.cpp).
+bool editor_draw_script_components(SceneObject* object); // whether a drag or a text edit started
+void editor_draw_add_script_items(SceneObject* object);  // of the "Add Component" menu
+bool editor_script_makes_body(const SceneObject* object); // rather than a Rigid Body component
+bool editor_add_script(SceneObject* object, const char* name); // false : it has too many
+void editor_draw_collision(SceneObject* object);          // its layer, and in which physics it is (inspector.cpp)
+
+// --- Running pireneus-build (tool_process.cpp) ---
+typedef struct
+{
+    SDL_Process* process;    // NULL : it isn't running
+    ImGuiTextBuffer output;
+    char line[1024];         // the one being read
+    int line_length;
+    bool succeeded;
+} ToolProcess;
+
+void tool_project_folder(char* out, size_t size); // the project's, as an argument
+bool tool_start(ToolProcess* tool, const char* const* arguments); // up to NULL
+bool tool_update(ToolProcess* tool, void (*read_line)(const char* line)); // true, once : it's over
+void tool_stop(ToolProcess* tool);
+void editor_open_in_system(const char* path); // a folder, or a file with its own program
 
 // --- Panels ---
 bool editor_toggle_button(const char* label, bool active, const char* tooltip);
@@ -278,6 +318,7 @@ void editor_draw_2d_views(bool* open);
 void editor_draw_tilemap_panel(bool* open);
 void editor_draw_project_settings(bool* open);
 void editor_draw_build_panel(bool* open);
+void editor_draw_scripts_panel(bool* open);
 
 // The names of the probes' densities, from the finest one's spacing (inspector.cpp).
 void editor_name_spacings(float spacing, char out_texts[BAKE_MAX_PROBE_LEVELS][32], const char* out_names[BAKE_MAX_PROBE_LEVELS]);

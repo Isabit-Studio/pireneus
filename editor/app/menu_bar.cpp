@@ -261,6 +261,12 @@ void editor_draw_main_menu(void)
             ImGui::EndMenu();
         }
 
+        if (ImGui::BeginMenu("Scripts"))
+        {
+            scripts_draw_menu();
+            ImGui::EndMenu();
+        }
+
         if (ImGui::BeginMenu("Lighting"))
         {
             lighting_draw_menu();

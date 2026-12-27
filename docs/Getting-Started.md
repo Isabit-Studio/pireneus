@@ -41,13 +41,13 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ```
 
-Every program is written to `build/bin/<Config>/` (here `build/bin/Debug/`), next to the compiled `shaders/` and the
-`resources/`:
+Every program is written to `build/bin/<Config>/` (here `build/bin/Debug/`), next to the compiled `shaders/`, the
+`resources/`, and the `sdk/` that projects' scripts are compiled with:
 
 | Program | |
 | --- | --- |
 | `pireneus-editor` | The [editor](Editor) |
-| `pireneus-build` | Makes [standalone games](Standalone-Games) from the command line |
+| `pireneus-build` | Makes [standalone games](Standalone-Games), and compiles [scripts](Scripting), from the command line |
 | `pireneus-runtime` | The standalone runtime, copied into every game. It needs a pack to run. |
 | `pireneus-examples` | The [examples](Examples) |
 
@@ -64,6 +64,7 @@ The configuration works differently depending on the generator:
 | `PIRENEUS_RENDERER` | `dx12` | Backend selected by default at startup (`vulkan` or `dx12`). Both are always compiled on Windows. On macOS, Metal unless this is `vulkan`. |
 | `PIRENEUS_BUILD_EDITOR` | `ON` | Off: only the engine and the standalone runtime, with only the dependencies they need. |
 | `PIRENEUS_UWP` | `OFF` | UWP build, see [UWP](UWP). |
+| `PIRENEUS_SCRIPTS` | | The `Scripts` folder of a project, to link its [scripts](Scripting) into `pireneus-runtime` (UWP). Elsewhere, `pireneus-build` does it. |
 
 In Debug, the `DEBUG` macro is defined for the whole engine, which turns `DEBUG_LOG()` on
 (`src/debug.h`).

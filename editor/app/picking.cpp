@@ -98,7 +98,12 @@ static void flat_bounds(const SceneObject* object, float out[6])
 
 bool editor_object_hidden(const SceneObject* object)
 {
-    return object->hidden && !editor_is_playing();
+    if (editor_is_playing())
+    {
+        return object->state != SCENE_OBJECT_ACTIVE;
+    }
+
+    return object->hidden != 0;
 }
 
 int editor_object_bounds(const SceneObject* object, float out[6])

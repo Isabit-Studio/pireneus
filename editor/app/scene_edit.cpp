@@ -163,9 +163,14 @@ void editor_keep_scene(void)
     edit_mesh_store_freeze_all(); // shared from now on
 }
 
-void editor_restore_scene(void)
+void editor_restart_scene(void)
 {
     copy_scene(&editor_scene, &kept_scene);
+}
+
+void editor_restore_scene(void)
+{
+    editor_restart_scene();
     kept_scene.count = 0;
 }
 
@@ -430,7 +435,8 @@ int editor_selection_count(void)
 
 void editor_fix_selection(void)
 {
-    if (editor_scene.selected >= editor_scene.count)
+    if (editor_scene.selected >= editor_scene.count ||
+        (editor_scene.selected >= 0 && editor_scene.objects[editor_scene.selected].state == SCENE_OBJECT_DESTROYED))
     {
         editor_scene.selected = -1;
     }

@@ -1,6 +1,8 @@
 // A standalone game : plays the pack next to the executable (assets/pak.h), made by the editor's "Build Game" or by
 // pireneus-build. No editor, no importer, no file format but its own.
 //
+// The project's scripts are in a library next to it too, or, compiled with PIRENEUS_STATIC_SCRIPTS, linked with this.
+//
 //     game                        the game, from its startup scene
 //     game --scene <path>         from another of its scenes
 //     game --pack <file>          another pack
@@ -21,17 +23,19 @@
 #include "scene/scene_lighting.h"
 #include "scene/scene_render.h"
 #include "scene/scene_runtime.h"
+#include "script/script_registry.h"
 
 #define MAX_FRAME_TIME 0.1f // a slower frame slows the game down, rather than making it jump
 
 static const PakGame* game;
 static Scene scene;
+static char scene_path[SCENE_PATH_SIZE];
 static Uint64 last_time;
-static int plays_character; // the mouse is the character's, until Escape gives it back (and takes it again)
+static int mouse_released; // Escape gives the mouse back to the player, when a script has it (and takes it again)
 static int mouse_captured;
 static int escape_was_down;
 
-// The character's camera, or where the scene was last seen from in the editor.
+// What a script chose, or where the scene was last seen from in the editor.
 static void find_camera(SceneCamera* camera)
 {
     if (scene_runtime_camera(camera))
@@ -39,6 +43,7 @@ static void find_camera(SceneCamera* camera)
         return;
     }
 
+    SDL_zerop(camera);
     Vec3 target = vec3(scene.view_target[0], scene.view_target[1], scene.view_target[2]);
     float distance = scene.has_view ? scene.view_distance : 10.0f;
     int is_2d = game->settings.render_path == RENDER_PATH_2D;
@@ -48,6 +53,93 @@ static void find_camera(SceneCamera* camera)
         scene_view_orbit(target, scene.view_yaw, scene.has_view ? scene.view_pitch : 0.3f, distance);
     camera->orthographic = is_2d;
     camera->half_height = distance * 0.5f;
+}
+
+static void capture_mouse(void)
+{
+    int escape = input_is_key_down(SCANCODE_ESCAPE);
+    int wanted = scene_runtime_wants_mouse();
+
+    if (!wanted)
+    {
+        mouse_released = 0;
+    }
+    else if (escape && !escape_was_down)
+    {
+        mouse_released = !mouse_released;
+    }
+
+    escape_was_down = escape;
+
+    if (mouse_captured != (wanted && !mouse_released))
+    {
+        mouse_captured = !mouse_captured;
+        input_set_mouse_captured(mouse_captured);
+    }
+}
+
+static int play_scene(const char* path)
+{
+    if (!pak_load_scene(path, &scene))
+    {
+        return 0;
+    }
+
+    SDL_strlcpy(scene_path, path, sizeof(scene_path));
+    return scene_runtime_start(&scene, scene_path, &game->settings);
+}
+
+// What the scripts asked for, during the last frame. 0 : to stop there.
+static int follow_scripts(void)
+{
+    if (scene_runtime_quits())
+    {
+        return 0;
+    }
+
+    const char* next = scene_runtime_next_scene();
+
+    if (!next)
+    {
+        return 1;
+    }
+
+    char path[SCENE_PATH_SIZE];
+    SDL_strlcpy(path, next, sizeof(path));
+
+    if (!pak_has_scene(path))
+    {
+        printf("The scene '%s' isn't in the game : add it to the ones it's made of (Build Game), or to a script's property.\n", path);
+        SDL_strlcpy(path, scene_path, sizeof(path)); // the same one again, rather than one where nothing goes on
+    }
+
+    scene_runtime_stop();
+
+    if (!play_scene(path))
+    {
+        return 0;
+    }
+
+    last_time = SDL_GetPerformanceCounter(); // loading isn't time spent playing
+    return 1;
+}
+
+static int open_scripts(void)
+{
+#ifdef PIRENEUS_STATIC_SCRIPTS
+    extern const ScriptLibrary* pireneus_scripts_main(const ScriptEngine* engine);
+    return scripts_open_linked(pireneus_scripts_main);
+#else
+    if (game->scripts == PAK_NO_SCRIPTS)
+    {
+        return 1;
+    }
+
+    char path[1024];
+    const char* base_path = SDL_GetBasePath();
+    SDL_snprintf(path, sizeof(path), "%s" SCRIPT_LIBRARY_FILE_NAME, base_path ? base_path : "");
+    return game->scripts == PAK_SCRIPTS_IN_LIBRARY && scripts_open(path);
+#endif
 }
 
 static void frame(void)
@@ -66,33 +158,26 @@ static void frame(void)
     last_time = now;
     delta_time = SDL_min(delta_time, MAX_FRAME_TIME);
 
-    int escape = input_is_key_down(SCANCODE_ESCAPE);
-
-    if (plays_character && escape && !escape_was_down)
-    {
-        mouse_captured = !mouse_captured;
-        input_set_mouse_captured(mouse_captured);
-    }
-
-    escape_was_down = escape;
+    capture_mouse();
 
     RuntimeInput input;
     scene_runtime_read_input(&input);
 
-    if (!mouse_captured)
+    if (mouse_released)
     {
-        input.look_x = input.look_y = 0.0f;
+        input.mouse_dx = input.mouse_dy = 0.0f;
     }
 
     scene_runtime_update(&input, delta_time);
-    scene_animation_update(&scene, delta_time);
+    scene_animation_update(&scene, delta_time * scene_runtime_time_scale());
 
     SceneCamera camera;
     SceneView view;
     const float area[4] = { 0.0f, 0.0f, (float)width, (float)height };
     find_camera(&camera);
     scene_view_compute(&view, &camera, area, width, height);
-    scene_render_prepare(&scene, &game->settings, &view, 0);
+    scene_runtime_set_view(&view);
+    scene_render_prepare(&scene, &game->settings, &view, scene_runtime_changed() ? SCENE_RENDER_LIVE : 0);
 
     if (begin_frame())
     {
@@ -151,6 +236,11 @@ int main(int argc, char** argv)
         return fail("The game's data (game.pak) can't be opened.");
     }
 
+    if (!open_scripts())
+    {
+        return fail("The game's scripts can't be opened.");
+    }
+
     const ProjectSettings* settings = &game->settings;
 
     if (settings->graphics_api != GRAPHICS_API_AUTO)
@@ -187,15 +277,10 @@ int main(int argc, char** argv)
     audio_init();
     audio_set_volumes(settings->master_volume, settings->music_volume, settings->sound_volume);
 
-    int loaded = pak_load_scene(start_scene ? start_scene : game->startup_scene, &scene);
+    int loaded = play_scene(start_scene ? start_scene : game->startup_scene);
 
     if (loaded)
     {
-        SceneCamera camera;
-        scene_runtime_start(&scene, settings);
-        plays_character = mouse_captured = scene_runtime_camera(&camera);
-        input_set_mouse_captured(mouse_captured);
-
         if (settings->fullscreen)
         {
             set_window_fullscreen(1);
@@ -222,6 +307,11 @@ int main(int argc, char** argv)
                 printf("%d frames, %.3f ms each.\n", frames - 1, seconds * 1000.0 / (double)(frames - 1));
                 break;
             }
+
+            if (!follow_scripts())
+            {
+                break;
+            }
         }
 
         scene_runtime_stop();
@@ -237,6 +327,7 @@ int main(int argc, char** argv)
         fail("The game's first scene can't be loaded.");
     }
 
+    scripts_close();
     pak_close();
     render2d_shutdown();
 

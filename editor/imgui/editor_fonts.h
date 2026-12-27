@@ -69,6 +69,7 @@
 #define ICON_FLIP "\xee\x8d\xa0"            // U+E360 flip-vertical-2
 #define ICON_EXTRUDE "\xee\x91\x8e"         // U+E44E arrow-up-from-dot
 #define ICON_INSET "\xee\x88\xa0"           // U+E220 shrink
+#define ICON_CODE "\xee\x88\x86"            // U+E206 code-xml
 #define ICON_MINUS "\xee\x84\x9c"           // U+E11C
 
 #define UI_FONT_SIZE 13.0f

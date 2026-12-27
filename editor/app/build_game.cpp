@@ -1,94 +1,72 @@
-// The "Build Game" panel : runs pireneus-build (editor/build-tool/), a program of its own, so that the editor stays
-// usable meanwhile and scripts can do the same.
+// The "Build Game" panel : runs pireneus-build (editor/build-tool/), as anything else can.
 
 #include "editor.h"
 
+#include "script/script_project.h"
+
 #ifndef PIRENEUS_UWP // a sandboxed app can't start other programs
 
-#ifdef _WIN32
-#define EXECUTABLE_EXTENSION ".exe"
-#else
-#define EXECUTABLE_EXTENSION ""
-#endif
+#define PROGRAM_PREFIX "Program: "
 
-static SDL_Process* process;
-static ImGuiTextBuffer output;
-static char line[1024];          // the one being read
-static int line_length;
+static ToolProcess builder;
+static char built_program[PROJECT_PATH_SIZE * 2]; // the last one's
 static int percent;
 static char stage[512];
-static bool succeeded;
 static bool finished;            // there's a result to show
 static bool run_after;
 
-static void output_folder(char* out, size_t size)
+static void output_folder(const char* wanted, char* out, size_t size)
 {
-    const char* wanted = editor_project.build.output;
     bool absolute = wanted[0] == '/' || (wanted[0] && wanted[1] == ':');
     SDL_snprintf(out, size, "%s%s", absolute ? "" : editor_project.root, wanted[0] ? wanted : "Build");
 }
 
 static void run_game(void)
 {
-    char folder[PROJECT_PATH_SIZE * 2];
-    char program[PROJECT_PATH_SIZE * 2 + 80];
-    output_folder(folder, sizeof(folder));
-    SDL_snprintf(program, sizeof(program), "%s/%s" EXECUTABLE_EXTENSION, folder, editor_project.name);
-
-    const char* arguments[] = { program, NULL };
+    const char* arguments[] = { built_program, NULL };
     SDL_Process* game = SDL_CreateProcess(arguments, false);
 
     if (!game)
     {
-        editor_set_status("Could not start '%s' : %s", program, SDL_GetError());
+        editor_set_status("Could not start '%s' : %s", built_program, SDL_GetError());
     }
 
     SDL_DestroyProcess(game); // it goes on by itself
 }
 
-static void start_build(bool run)
+// `output` : "" for the project's own choice ; `link` : a ScriptLink.
+static bool start_build(const char* output, int link, bool run)
 {
-    if (process || (editor_dirty && !editor_save_scene()))
+    if (builder.process || scripts_compiling() || editor_is_playing() || lighting_is_baking() || (editor_dirty && !editor_save_scene()))
     {
-        return;
+        return false;
     }
 
     editor_save_project();
 
-    char program[1024];
-    const char* base_path = SDL_GetBasePath();
-    SDL_snprintf(program, sizeof(program), "%spireneus-build" EXECUTABLE_EXTENSION, base_path ? base_path : "");
+    char folder[PROJECT_PATH_SIZE * 2];
+    char project[PROJECT_PATH_SIZE];
+    output_folder(output[0] ? output : editor_project.build.output, folder, sizeof(folder));
+    tool_project_folder(project, sizeof(project));
+    const char* arguments[] = { project, folder, "--link", link == SCRIPT_LINK_STATIC ? "static" : "dynamic", NULL };
 
-    // A folder ending with a backslash would escape the quote that follows it in the command line.
-    char root[PROJECT_PATH_SIZE];
-    SDL_snprintf(root, sizeof(root), "%s", editor_project.root);
-
-    for (size_t length = SDL_strlen(root); length > 1 && (root[length - 1] == '\\' || root[length - 1] == '/'); length--)
-    {
-        root[length - 1] = '\0';
-    }
-
-    const char* arguments[] = { program, root, NULL };
-    SDL_PropertiesID properties = SDL_CreateProperties();
-    SDL_SetPointerProperty(properties, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void*)arguments);
-    SDL_SetNumberProperty(properties, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
-    SDL_SetBooleanProperty(properties, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
-    process = SDL_CreateProcessWithProperties(properties);
-    SDL_DestroyProperties(properties);
-
-    output.clear();
-    line_length = 0;
     percent = 0;
     stage[0] = '\0';
-    finished = false;
     run_after = run;
+    finished = !tool_start(&builder, arguments);
 
-    if (!process)
-    {
-        output.appendf("Could not start '%s' : %s\n", program, SDL_GetError());
-        finished = true;
-        succeeded = false;
-    }
+    return !finished;
+}
+
+int build_game_start(const char* output, int link)
+{
+    *editor_panel_open(editor_draw_build_panel) = true;
+    return start_build(output ? output : "", link, false);
+}
+
+bool build_game_running(void)
+{
+    return builder.process != NULL;
 }
 
 // "[ 42%] what it's doing", or anything else.
@@ -100,54 +78,25 @@ static void read_line(const char* text)
     {
         percent = value;
         const char* rest = SDL_strchr(text, ']');
-        SDL_snprintf(stage, sizeof(stage), "%s", rest ? rest + 2 : "");
+        SDL_snprintf(stage, sizeof(stage), "%s", rest[1] ? rest + 2 : "");
     }
-
-    output.appendf("%s\n", text);
+    else if (SDL_strncmp(text, PROGRAM_PREFIX, SDL_strlen(PROGRAM_PREFIX)) == 0)
+    {
+        SDL_snprintf(built_program, sizeof(built_program), "%s", text + SDL_strlen(PROGRAM_PREFIX));
+    }
 }
 
 void build_game_update(void)
 {
-    if (!process)
+    if (!tool_update(&builder, read_line))
     {
         return;
     }
 
-    char bytes[4096];
-    int exit_code = 0;
-    bool exited = SDL_WaitProcess(process, false, &exit_code); // before reading : nothing comes after it
-    SDL_IOStream* stream = SDL_GetProcessOutput(process);
-    size_t count;
-
-    while (stream && (count = SDL_ReadIO(stream, bytes, sizeof(bytes))) > 0)
-    {
-        for (size_t i = 0; i < count; i++)
-        {
-            if (bytes[i] == '\n' || line_length == (int)sizeof(line) - 1)
-            {
-                line[line_length] = '\0';
-                line_length = 0;
-                read_line(line);
-            }
-            else if (bytes[i] != '\r')
-            {
-                line[line_length++] = bytes[i];
-            }
-        }
-    }
-
-    if (!exited)
-    {
-        return;
-    }
-
-    SDL_DestroyProcess(process);
-    process = NULL;
     finished = true;
-    succeeded = exit_code == 0;
-    editor_set_status(succeeded ? "The game is built." : "The game couldn't be built.");
+    editor_set_status(builder.succeeded ? "The game is built." : "The game couldn't be built.");
 
-    if (succeeded && run_after)
+    if (builder.succeeded && run_after)
     {
         run_game();
     }
@@ -155,15 +104,7 @@ void build_game_update(void)
 
 void build_game_shutdown(void)
 {
-    if (process)
-    {
-        SDL_KillProcess(process, true);
-        SDL_WaitProcess(process, true, NULL);
-        SDL_DestroyProcess(process);
-        process = NULL;
-    }
-
-    output.clear();
+    tool_stop(&builder);
     finished = false;
 }
 
@@ -254,6 +195,7 @@ void editor_draw_build_panel(bool* open)
     }
 
     ImGui::SetItemTooltip("To BC1, BC3 and BC5 : four to eight times less memory, a little less precise. Sprites never are");
+    changed |= editor_script_link_combo();
 
     if (ImGui::Button("Window and graphics settings..."))
     {
@@ -261,11 +203,11 @@ void editor_draw_build_panel(bool* open)
     }
 
     ImGui::Separator();
-    ImGui::BeginDisabled(process != NULL || editor_is_playing() || lighting_is_baking());
+    ImGui::BeginDisabled(builder.process != NULL || scripts_compiling() || editor_is_playing() || lighting_is_baking());
 
     if (ImGui::Button("Build"))
     {
-        start_build(false);
+        start_build("", build->script_link, false);
     }
 
     ImGui::SetItemTooltip("Saves the scene first");
@@ -273,12 +215,12 @@ void editor_draw_build_panel(bool* open)
 
     if (ImGui::Button(ICON_PLAY " Build and Run"))
     {
-        start_build(true);
+        start_build("", build->script_link, true);
     }
 
     ImGui::EndDisabled();
 
-    if (finished && succeeded)
+    if (finished && builder.succeeded)
     {
         ImGui::SameLine();
 
@@ -287,31 +229,31 @@ void editor_draw_build_panel(bool* open)
             run_game();
         }
 
-        char folder[PROJECT_PATH_SIZE * 2];
-        output_folder(folder, sizeof(folder));
         ImGui::SameLine();
 
         if (ImGui::Button(ICON_FOLDER_OPEN " Open the folder"))
         {
-            char url[PROJECT_PATH_SIZE * 2 + 16];
-            SDL_snprintf(url, sizeof(url), folder[0] == '/' ? "file://%s" : "file:///%s", folder);
+            char folder[PROJECT_PATH_SIZE * 2];
+            SDL_snprintf(folder, sizeof(folder), "%s", built_program);
+            char* end = SDL_strrchr(folder, '/');
 
-            for (char* c = url; *c; c++)
+            if (end)
             {
-                *c = *c == '\\' ? '/' : *c;
+                *end = '\0';
             }
 
-            SDL_OpenURL(url);
+            editor_open_in_system(folder);
         }
     }
 
-    if (process || finished)
+    if (builder.process || finished)
     {
+        bool running = builder.process != NULL;
         char label[560];
-        SDL_snprintf(label, sizeof(label), process ? "%d %%  %s" : succeeded ? "Built" : "Failed", percent, stage);
-        ImGui::ProgressBar(process ? (float)percent / 100.0f : succeeded ? 1.0f : 0.0f, ImVec2(-1.0f, 0.0f), label);
+        SDL_snprintf(label, sizeof(label), running ? "%d %%  %s" : builder.succeeded ? "Built" : "Failed", percent, stage);
+        ImGui::ProgressBar(running ? (float)percent / 100.0f : builder.succeeded ? 1.0f : 0.0f, ImVec2(-1.0f, 0.0f), label);
         ImGui::BeginChild("output", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
-        ImGui::TextUnformatted(output.begin(), output.end());
+        ImGui::TextUnformatted(builder.output.begin(), builder.output.end());
 
         if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY())
         {
@@ -333,5 +275,7 @@ void editor_draw_build_panel(bool* open)
 
 void build_game_update(void) {}
 void build_game_shutdown(void) {}
+bool build_game_running(void) { return false; }
+int build_game_start(const char*, int) { return 0; }
 
 #endif

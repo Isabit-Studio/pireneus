@@ -6,7 +6,11 @@
 #include "bake/bake_data.h"
 #include "json/json.h"
 #include "meshedit/edit_mesh.h"
+#include "script/script_registry.h"
 #include "debug.h"
+
+// What a character controller was before being a script : a field of its own, in the object's "physics".
+#define CHARACTER_SCRIPT "Character Controller"
 
 // --- Saving -------------------------------------------------------------------------------------
 
@@ -77,6 +81,41 @@ static void write_string(Writer* w, const char* key, const char* value)
     write_text(w, "\"%s\": \"%s\"", key, clean);
 }
 
+// Only the values given to the object : the others stay their class's, whatever that becomes.
+static void write_scripts(Writer* w, const SceneObject* object)
+{
+    int count = scene_object_script_count(object);
+
+    for (int i = 0; i < count; i++)
+    {
+        const SceneScript* script = &object->scripts[i];
+        char name[SCENE_SCRIPT_NAME_SIZE];
+        char text[SCENE_SCRIPT_VALUES_SIZE];
+        int position = 0;
+
+        write_text(w, i == 0 ? ", \"scripts\": [ { " : ", { ");
+        write_string(w, "class", script->name);
+
+        if (script->disabled)
+        {
+            write_text(w, ", \"disabled\": 1");
+        }
+
+        for (int v = 0; script_next_text(script, &position, name, text); v++)
+        {
+            write_text(w, v == 0 ? ", \"values\": { " : ", ");
+            write_string(w, name, text);
+        }
+
+        write_text(w, position > 0 ? " } }" : " }");
+    }
+
+    if (count > 0)
+    {
+        write_text(w, " ]");
+    }
+}
+
 int scene_save(const Scene* scene, const char* path)
 {
     Writer w = { 0 };
@@ -125,6 +164,11 @@ int scene_save(const Scene* scene, const char* path)
         if (o->hidden)
         {
             write_text(&w, ", \"hidden\": 1");
+        }
+
+        if (o->state == SCENE_OBJECT_INACTIVE)
+        {
+            write_text(&w, ", \"inactive\": 1");
         }
 
         if (o->sprite[0] || o->is_2d)
@@ -189,10 +233,16 @@ int scene_save(const Scene* scene, const char* path)
                 o->probe_volume_levels[1]);
         }
 
-        if (o->body_type != SCENE_BODY_NONE || o->is_character)
+        // A script may make the body : then only the layer, and being in 2D, come from here.
+        if (o->body_type != SCENE_BODY_NONE || o->layer != 0 || (o->is_2d && o->scripts[0].name[0]))
         {
-            write_text(&w, ", \"physics\": { \"body\": %d, \"collider\": %d, \"is_2d\": %d, \"density\": %g, \"friction\": %g, \"restitution\": %g, \"layer\": %d, \"character\": %d",
-                o->body_type, o->collider, o->is_2d, o->density, o->friction, o->restitution, o->layer, o->is_character);
+            write_text(&w, ", \"physics\": { \"body\": %d, \"collider\": %d, \"is_2d\": %d, \"density\": %g, \"friction\": %g, \"restitution\": %g, \"layer\": %d",
+                o->body_type, o->collider, o->is_2d, o->density, o->friction, o->restitution, o->layer);
+
+            if (o->is_trigger)
+            {
+                write_text(&w, ", \"trigger\": 1");
+            }
 
             if (o->physics_material[0])
             {
@@ -202,6 +252,8 @@ int scene_save(const Scene* scene, const char* path)
 
             write_text(&w, " }");
         }
+
+        write_scripts(&w, o);
 
         if (o->audio[0])
         {
@@ -249,6 +301,28 @@ static void read_string(const JsonValue* object, const char* key, char* out, siz
     if (value)
     {
         SDL_snprintf(out, out_size, "%s", value);
+    }
+}
+
+static void read_scripts(const JsonValue* scripts, SceneObject* object)
+{
+    for (size_t i = 0; i < json_array_count(scripts); i++)
+    {
+        const JsonValue* entry = json_array_get(scripts, i);
+        const JsonValue* values = json_object_get(entry, "values");
+        SceneScript* script = scene_object_add_script(object, json_string(json_object_get(entry, "class"), ""));
+
+        if (!script)
+        {
+            continue;
+        }
+
+        script->disabled = json_int(json_object_get(entry, "disabled"), 0) != 0;
+
+        for (size_t v = 0; values && values->type == JSON_OBJECT && v < values->as.object.count; v++)
+        {
+            script_set_text(script, values->as.object.keys[v], json_string(values->as.object.values[v], ""));
+        }
     }
 }
 
@@ -318,6 +392,7 @@ int scene_load(Scene* scene, const char* path)
         read_floats(json_object_get(entry, "tint"), o->base_color, 4);
         o->is_2d = json_int(json_object_get(entry, "is_2d"), 0);
         o->hidden = json_int(json_object_get(entry, "hidden"), 0);
+        o->state = json_int(json_object_get(entry, "inactive"), 0) ? SCENE_OBJECT_INACTIVE : SCENE_OBJECT_ACTIVE;
 
         const JsonValue* tilemap = json_object_get(entry, "tilemap");
 
@@ -429,7 +504,16 @@ int scene_load(Scene* scene, const char* path)
             o->restitution = (float)json_number(json_object_get(physics, "restitution"), o->restitution);
             read_string(physics, "material", o->physics_material, sizeof(o->physics_material));
             o->layer = json_int(json_object_get(physics, "layer"), 0);
-            o->is_character = json_int(json_object_get(physics, "character"), 0);
+            o->is_trigger = json_int(json_object_get(physics, "trigger"), 0) != 0;
+        }
+
+        read_scripts(json_object_get(entry, "scripts"), o);
+
+        // Scenes from before scripts.
+        if (json_int(json_object_get(physics, "character"), 0) && !scene_object_find_script(o, CHARACTER_SCRIPT))
+        {
+            scene_object_add_script(o, CHARACTER_SCRIPT);
+            o->body_type = SCENE_BODY_NONE;
         }
 
         const JsonValue* audio = json_object_get(entry, "audio");

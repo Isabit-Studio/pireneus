@@ -27,16 +27,26 @@ extern "C" {
 
 #define PAK_FILE_NAME "game.pak"
 
+// Where the project's scripts are (script/pireneus_script.h).
+typedef enum
+{
+    PAK_NO_SCRIPTS,
+    PAK_SCRIPTS_IN_LIBRARY,  // SCRIPT_LIBRARY_FILE_NAME, next to the executable
+    PAK_SCRIPTS_IN_PROGRAM   // linked into it
+} PakScripts;
+
 typedef struct
 {
     char name[64];
     char startup_scene[SCENE_PATH_SIZE];
     ProjectSettings settings;
+    int scripts;             // PakScripts
 } PakGame;
 
 const PakGame* pak_open(const char* path); // NULL on failure : no such file, or another version of the engine's. Becomes the assets' source
 void pak_close(void);                      // the GPU must be idle, and the scene's rendering cleared
 
+int pak_has_scene(const char* path);
 int pak_load_scene(const char* path, Scene* out_scene); // 0 : the game has no such scene. Waits for the GPU
 
 // --- The file ---------------------------------------------------------------------------------------------

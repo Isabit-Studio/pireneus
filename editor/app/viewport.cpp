@@ -20,7 +20,7 @@
 //   Ctrl+Z / Ctrl+Y         undo / redo             Ctrl+S         save
 //   Ctrl+P                  play / stop
 //
-// In play mode : click the view to control the character (W/A/S/D, mouse, Space, Shift), Escape to release.
+// In play mode : click the view to give the game the keyboard and the mouse, Escape to take them back.
 
 #include "editor.h"
 
@@ -427,7 +427,7 @@ static void handle_viewport_drop(const SceneView* matrices)
     {
         int target = editor_raycast(a, direction, RAYCAST_ALL, NULL, NULL);
 
-        if (target >= 0 && !editor_scene.objects[target].is_character)
+        if (target >= 0 && !editor_script_makes_body(&editor_scene.objects[target]))
         {
             editor_begin_edit();
             SceneObject* body = &editor_scene.objects[target];
@@ -794,10 +794,11 @@ void editor_draw_viewport(void)
 
     if (editor_is_playing())
     {
-        // Click to give the game the mouse and keyboard ; Escape takes them back.
-        if (hovered && !editor_game_has_input() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        // Click to give the game the mouse and keyboard ; Escape takes them back, or a click elsewhere if it left the
+        // mouse free.
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && (editor_game_has_input() ? !hovered && !scene_runtime_wants_mouse() : hovered))
         {
-            editor_give_input(true);
+            editor_give_input(!editor_game_has_input());
         }
 
         if (editor_game_has_input() && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
@@ -807,7 +808,7 @@ void editor_draw_viewport(void)
 
         if (!editor_game_has_input())
         {
-            const char* hint = "Click to control the character  -  Escape to release";
+            const char* hint = "Click to play  -  Escape to release";
             ImVec2 size = ImGui::CalcTextSize(hint);
             ImVec2 position(view_min.x + (view_size.x - size.x) * 0.5f, view_min.y + 12.0f);
             draw_list->AddRectFilled(ImVec2(position.x - 8, position.y - 4), ImVec2(position.x + size.x + 8, position.y + size.y + 4), IM_COL32(0, 0, 0, 160), 4.0f);

@@ -23,11 +23,14 @@
 #include "renderer/render3d/half_float.h"
 #include "scene/scene_file.h"
 #include "scene/scene_tilemap.h"
+#include "script/script_registry.h"
+#include "script_compiler.h"
 #include "texture_compiler.h"
 #include "tiled/tiled_map_internal.h"
 
 #define RUNTIME_NAME "pireneus-runtime"
 #define PATH_SIZE (PROJECT_PATH_SIZE + ASSET_PATH_SIZE)
+#define MAX_ADDED_FILES 256
 #define PCM_MAX_SECONDS 8.0f // sounds longer than this stay compressed, and are decoded while playing
 
 #ifdef _WIN32
@@ -68,10 +71,21 @@ typedef struct
     int dependency_capacity;
 } CompiledScene;
 
-static const Project* project;
+// What a build script added.
+typedef struct
+{
+    char source[ASSET_PATH_SIZE];
+    char destination[ASSET_PATH_SIZE]; // "" : an asset, for the pack
+} AddedFile;
+
+static Project* project;     // a copy : build scripts can change it
+static ScriptBuild script_build;
+static AddedFile added_files[MAX_ADDED_FILES];
+static int added_file_count;
 static PakWriter* writer;
 static CompiledModel* models;
 static int model_count;
+static int model_capacity;
 static CompiledTexture* textures;
 static int texture_count;
 static int texture_capacity;
@@ -143,6 +157,23 @@ static int find_model(const char* path)
     }
 
     return -1;
+}
+
+static void add_model_path(const char* path)
+{
+    if (find_model(path) >= 0)
+    {
+        return;
+    }
+
+    if (model_count == model_capacity)
+    {
+        model_capacity = SDL_max(64, model_capacity * 2);
+        models = SDL_realloc(models, sizeof(CompiledModel) * (size_t)model_capacity);
+    }
+
+    SDL_zero(models[model_count]);
+    SDL_snprintf(models[model_count++].path, sizeof(models[0].path), "%s", path);
 }
 
 static int add_texture(const char* name, const char* absolute, const void* data, size_t data_size, int srgb, int is_normal_map)
@@ -266,7 +297,8 @@ static void need_collision(CompiledScene* scene, const SceneObject* object, cons
 {
     int collider = physics_collider(object);
 
-    if ((object->body_type == SCENE_BODY_NONE && !object->is_character) || object->is_2d ||
+    // Its scripts may give it a body.
+    if ((object->body_type == SCENE_BODY_NONE && scene_object_script_count(object) == 0) || object->is_2d ||
         (collider != SCENE_COLLIDER_CONVEX && collider != SCENE_COLLIDER_MESH))
     {
         return;
@@ -439,31 +471,36 @@ static void add_environment(const char* name, EnvironmentData* data)
     pak_writer_add(writer, PAK_ENVIRONMENT, name, blob.data, blob.size, NULL);
 }
 
+static int need_skybox(CompiledScene* compiled, const char* path)
+{
+    if (!pak_writer_has(writer, pak_key(PAK_ENVIRONMENT, path)))
+    {
+        EnvironmentData data;
+        char absolute[PATH_SIZE];
+        asset_absolute_path(path, absolute, sizeof(absolute));
+
+        if (!environment_build_file(absolute, &data))
+        {
+            warn("the skybox '%s' can't be read.", path);
+            return 0;
+        }
+
+        add_environment(path, &data);
+        environment_data_free(&data);
+    }
+
+    depend(compiled, PAK_ENVIRONMENT, path);
+    return 1;
+}
+
 static void need_environment(CompiledScene* compiled)
 {
     const Scene* scene = compiled->scene;
     EnvironmentData data;
 
-    if (scene->skybox[0])
+    if (scene->skybox[0] && need_skybox(compiled, scene->skybox))
     {
-        char absolute[PATH_SIZE];
-        asset_absolute_path(scene->skybox, absolute, sizeof(absolute));
-
-        if (pak_writer_has(writer, pak_key(PAK_ENVIRONMENT, scene->skybox)))
-        {
-            depend(compiled, PAK_ENVIRONMENT, scene->skybox);
-            return;
-        }
-
-        if (environment_build_file(absolute, &data))
-        {
-            add_environment(scene->skybox, &data);
-            environment_data_free(&data);
-            depend(compiled, PAK_ENVIRONMENT, scene->skybox);
-            return;
-        }
-
-        warn("the skybox '%s' can't be read.", scene->skybox);
+        return;
     }
 
     char name[SCENE_PATH_SIZE + 16];
@@ -539,6 +576,73 @@ static void add_level_mesh(CompiledScene* scene, const char* name, uint32_t hand
     edit_mesh_geometry_free(&geometry);
 }
 
+static void need_model(CompiledScene* compiled, const char* path)
+{
+    const CompiledModel* model = &models[find_model(path)];
+
+    if (!model->loaded)
+    {
+        return;
+    }
+
+    for (int t = 0; t < model->data.texture_count; t++)
+    {
+        if (model->textures[t] >= 0)
+        {
+            depend_texture(compiled, model->textures[t]);
+        }
+    }
+
+    depend(compiled, PAK_MODEL, path);
+}
+
+static void need_physics_material(CompiledScene* compiled, const char* path)
+{
+    const PhysicsMaterial* material = asset_get_physics_material(path);
+
+    if (!material)
+    {
+        return;
+    }
+
+    if (!pak_writer_has(writer, pak_key(PAK_PHYSICS_MATERIAL, path)))
+    {
+        pak_writer_add(writer, PAK_PHYSICS_MATERIAL, path, SDL_memcpy(SDL_malloc(sizeof(PhysicsMaterial)), material, sizeof(PhysicsMaterial)),
+            sizeof(PhysicsMaterial), NULL);
+    }
+
+    depend(compiled, PAK_PHYSICS_MATERIAL, path);
+}
+
+// What only a script refers to : one of its properties, or a build script. Scenes are already there (load_scenes()).
+static void need_asset(CompiledScene* compiled, const char* path, AssetType type)
+{
+    switch (type)
+    {
+    case ASSET_MODEL:
+    {
+        // It may well give it a body.
+        SceneObject object;
+        scene_object_init(&object, "");
+        SDL_snprintf(object.model, sizeof(object.model), "%s", path);
+        object.body_type = SCENE_BODY_DYNAMIC;
+        need_model(compiled, path);
+        need_collision(compiled, &object, "");
+        break;
+    }
+
+    case ASSET_TEXTURE: need_texture(compiled, path, 1, 0); break;
+    case ASSET_SPRITE: need_sprite(compiled, path); break;
+    case ASSET_AUDIO: need_audio(compiled, path, 0); break;
+    case ASSET_MATERIAL: need_surface(compiled, path); break;
+    case ASSET_PHYSICS_MATERIAL: need_physics_material(compiled, path); break;
+    case ASSET_TILEMAP: need_tilemap(compiled, path); break;
+    case ASSET_SKYBOX: need_skybox(compiled, path); break;
+    case ASSET_SCENE: break;
+    default: warn("'%s' isn't an asset the game can load : see add_file().", path); break;
+    }
+}
+
 // Everything but the models and their textures, which are the longest to import : those are done together.
 static void gather(CompiledScene* compiled)
 {
@@ -566,21 +670,7 @@ static void gather(CompiledScene* compiled)
         }
         else if (object->model[0])
         {
-            int index = find_model(object->model);
-            CompiledModel* model = &models[index];
-
-            for (int t = 0; model->loaded && t < model->data.texture_count; t++)
-            {
-                if (model->textures[t] >= 0)
-                {
-                    depend_texture(compiled, model->textures[t]);
-                }
-            }
-
-            if (model->loaded)
-            {
-                depend(compiled, PAK_MODEL, object->model);
-            }
+            need_model(compiled, object->model);
         }
         else if (object->tilemap[0])
         {
@@ -607,17 +697,25 @@ static void gather(CompiledScene* compiled)
             need_audio(compiled, object->audio, object->audio_is_music);
         }
 
-        const PhysicsMaterial* physics_material = object->physics_material[0] ? asset_get_physics_material(object->physics_material) : NULL;
-
-        if (physics_material)
+        if (object->physics_material[0])
         {
-            if (!pak_writer_has(writer, pak_key(PAK_PHYSICS_MATERIAL, object->physics_material)))
+            need_physics_material(compiled, object->physics_material);
+        }
+
+        for (int s = 0; s < scene_object_script_count(object); s++)
+        {
+            char path[SCENE_PATH_SIZE];
+            int position = 0;
+
+            for (const ScriptProperty* property; (property = script_next_asset(&object->scripts[s], &position, path)) != NULL; )
             {
-                pak_writer_add(writer, PAK_PHYSICS_MATERIAL, object->physics_material,
-                    SDL_memcpy(SDL_malloc(sizeof(PhysicsMaterial)), physics_material, sizeof(PhysicsMaterial)), sizeof(PhysicsMaterial), NULL);
+                need_asset(compiled, path, script_asset_type(property->asset));
             }
 
-            depend(compiled, PAK_PHYSICS_MATERIAL, object->physics_material);
+            if (!script_find_class(object->scripts[s].name))
+            {
+                warn("'%s', in '%s', has a script that the project doesn't : '%s'.", object->name, compiled->path, object->scripts[s].name);
+            }
         }
 
         need_collision(compiled, object, mesh_name);
@@ -629,6 +727,14 @@ static void gather(CompiledScene* compiled)
         }
 
         object->hidden = object->selected = 0;
+    }
+
+    for (int i = 0; i < added_file_count; i++)
+    {
+        if (!added_files[i].destination[0])
+        {
+            need_asset(compiled, added_files[i].source, asset_type_for_path(added_files[i].source));
+        }
     }
 
     if (is_3d)
@@ -974,92 +1080,161 @@ static SDL_EnumerationResult SDLCALL add_shader(void* user_data, const char* dir
     return SDL_ENUM_CONTINUE;
 }
 
+// 0 : it can't be read. One that's already there isn't added again.
+static int add_scene_file(const char* path)
+{
+    char absolute[PATH_SIZE];
+
+    for (int s = 0; s < scene_count; s++)
+    {
+        if (SDL_strcmp(scenes[s].path, path) == 0)
+        {
+            return 1;
+        }
+    }
+
+    if (scene_count == (int)SDL_arraysize(scenes))
+    {
+        warn("a game has no more than %d scenes : '%s' is left out.", scene_count, path);
+        return 1;
+    }
+
+    CompiledScene* compiled = &scenes[scene_count];
+    SDL_zerop(compiled);
+    SDL_snprintf(compiled->path, sizeof(compiled->path), "%s", path);
+    asset_absolute_path(path, absolute, sizeof(absolute));
+    compiled->scene = SDL_calloc(1, sizeof(Scene));
+
+    if (!scene_load(compiled->scene, absolute))
+    {
+        SDL_free(compiled->scene);
+        return 0;
+    }
+
+    scene_count++;
+    return 1;
+}
+
+// The project's, then those that their scripts refer to.
 static int load_scenes(void)
 {
-    for (int i = -1; i < project->build.scene_count; i++)
+    if (!add_scene_file(project->settings.startup_scene))
     {
-        const char* path = i < 0 ? project->settings.startup_scene : project->build.scenes[i];
-        int known = path[0] == '\0';
+        printf("Error: the project's startup scene '%s' can't be read.\n", project->settings.startup_scene);
+        return 0;
+    }
 
-        for (int s = 0; s < scene_count; s++)
+    for (int i = 0; i < project->build.scene_count; i++)
+    {
+        if (project->build.scenes[i][0] && !add_scene_file(project->build.scenes[i]))
         {
-            known |= SDL_strcmp(scenes[s].path, path) == 0;
+            warn("the scene '%s' can't be read : it's left out.", project->build.scenes[i]);
         }
+    }
 
-        if (known)
+    for (int i = 0; i < added_file_count; i++)
+    {
+        const char* path = added_files[i].source;
+
+        if (!added_files[i].destination[0] && asset_type_for_path(path) == ASSET_SCENE && !add_scene_file(path))
         {
-            continue;
-        }
-
-        CompiledScene* compiled = &scenes[scene_count];
-        char absolute[PATH_SIZE];
-        SDL_zerop(compiled);
-        SDL_snprintf(compiled->path, sizeof(compiled->path), "%s", path);
-        asset_absolute_path(path, absolute, sizeof(absolute));
-        compiled->scene = SDL_calloc(1, sizeof(Scene));
-
-        if (scene_load(compiled->scene, absolute))
-        {
-            scene_count++;
-        }
-        else
-        {
-            SDL_free(compiled->scene);
-
-            if (i < 0)
-            {
-                printf("Error: the project's startup scene '%s' can't be read.\n", path);
-                return 0;
-            }
-
             warn("the scene '%s' can't be read : it's left out.", path);
         }
     }
 
-    return scene_count > 0;
+    const ScriptLibrary* library = scripts_library();
+
+    for (int s = 0; s < scene_count; s++) // more come as it goes
+    {
+        Scene* scene = scenes[s].scene;
+
+        for (int i = 0; library && library->build_scripts[i]; i++)
+        {
+            if (library->build_scripts[i]->scene)
+            {
+                library->build_scripts[i]->scene(&script_build, scenes[s].path, scene);
+            }
+        }
+
+        for (int i = 0; i < scene->count * SCENE_MAX_SCRIPTS; i++)
+        {
+            const SceneScript* script = &scene->objects[i / SCENE_MAX_SCRIPTS].scripts[i % SCENE_MAX_SCRIPTS];
+            char path[SCENE_PATH_SIZE];
+            int position = 0;
+
+            for (const ScriptProperty* property; (property = script_next_asset(script, &position, path)) != NULL; )
+            {
+                if (property->asset == SCRIPT_ASSET_SCENE && !add_scene_file(path))
+                {
+                    warn("the scene '%s' can't be read : it's left out.", path);
+                }
+            }
+        }
+    }
+
+    return 1;
 }
 
 static void find_models(void)
 {
-    int capacity = 0;
-
-    for (int s = 0; s < scene_count; s++)
-    {
-        capacity += scenes[s].scene->count;
-    }
-
-    models = SDL_calloc((size_t)SDL_max(1, capacity), sizeof(CompiledModel));
-
     for (int s = 0; s < scene_count; s++)
     {
         for (int i = 0; i < scenes[s].scene->count; i++)
         {
             const SceneObject* object = &scenes[s].scene->objects[i];
 
-            if (object->model[0] && !object->mesh && find_model(object->model) < 0)
+            if (object->model[0] && !object->mesh)
             {
-                SDL_snprintf(models[model_count++].path, sizeof(models[0].path), "%s", object->model);
+                add_model_path(object->model);
             }
+
+            for (int k = 0; k < scene_object_script_count(object); k++)
+            {
+                char path[SCENE_PATH_SIZE];
+                int position = 0;
+
+                for (const ScriptProperty* property; (property = script_next_asset(&object->scripts[k], &position, path)) != NULL; )
+                {
+                    if (property->asset == SCRIPT_ASSET_MODEL)
+                    {
+                        add_model_path(path);
+                    }
+                }
+            }
+        }
+    }
+
+    for (int i = 0; i < added_file_count; i++)
+    {
+        if (!added_files[i].destination[0] && asset_type_for_path(added_files[i].source) == ASSET_MODEL)
+        {
+            add_model_path(added_files[i].source);
         }
     }
 }
 
-static int copy_runtime(const char* folder)
+static int copy_file(const char* from, const char* to)
 {
-    char from[1024];
-    char to[1024];
-    const char* base_path = SDL_GetBasePath();
-    SDL_snprintf(from, sizeof(from), "%s" RUNTIME_NAME EXECUTABLE_EXTENSION, base_path ? base_path : "");
-    SDL_snprintf(to, sizeof(to), "%s%s" EXECUTABLE_EXTENSION, folder, project->name);
-
     size_t size = 0;
-    void* program = SDL_LoadFile(from, &size);
-    int copied = program && SDL_SaveFile(to, program, size);
-    SDL_free(program);
+    void* data = SDL_LoadFile(from, &size);
+    int copied = data && SDL_SaveFile(to, data, size);
+    SDL_free(data);
 
     if (!copied)
     {
-        printf("Error: could not copy the runtime '%s' to '%s': %s\n", from, to, SDL_GetError());
+        printf("Error: could not copy '%s' to '%s': %s\n", from, to, SDL_GetError());
+    }
+
+    return copied;
+}
+
+static int copy_program(const char* from, const char* folder)
+{
+    char to[PATH_SIZE + 80];
+    SDL_snprintf(to, sizeof(to), "%s%s" EXECUTABLE_EXTENSION, folder, project->name);
+
+    if (!copy_file(from, to))
+    {
         return 0;
     }
 
@@ -1071,6 +1246,192 @@ static int copy_runtime(const char* folder)
 #endif
 
     return 1;
+}
+
+// --- Scripts --------------------------------------------------------------------------------------------------------
+
+static int add_file(const char* source, const char* destination)
+{
+    if (added_file_count == MAX_ADDED_FILES || !source[0] || SDL_strlen(source) >= ASSET_PATH_SIZE || SDL_strlen(destination) >= ASSET_PATH_SIZE)
+    {
+        warn("'%s' can't be added to the game.", source);
+        return 0;
+    }
+
+    AddedFile* file = &added_files[added_file_count++];
+    SDL_snprintf(file->source, sizeof(file->source), "%s", source);
+    SDL_snprintf(file->destination, sizeof(file->destination), "%s", destination);
+    return 1;
+}
+
+static int host_add_asset(const char* path)
+{
+    return add_file(path, "");
+}
+
+static int host_add_file(const char* source, const char* destination)
+{
+    const char* name = SDL_strrchr(source, '/');
+    return add_file(source, destination && destination[0] ? destination : name ? name + 1 : source);
+}
+
+static int copy_added_files(const char* folder)
+{
+    for (int i = 0; i < added_file_count; i++)
+    {
+        const AddedFile* file = &added_files[i];
+        char from[PATH_SIZE];
+        char to[PATH_SIZE * 2];
+
+        if (!file->destination[0])
+        {
+            continue;
+        }
+
+        SDL_snprintf(from, sizeof(from), "%s%s", project->root, file->source);
+        SDL_snprintf(to, sizeof(to), "%s%s", folder, file->destination);
+        char* end = SDL_strrchr(to, '/');
+        *end = '\0';
+        SDL_CreateDirectory(to);
+        *end = '/';
+
+        if (!copy_file(from, to))
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+static void add_separator(char* folder, size_t size)
+{
+    for (char* c = folder; *c; c++)
+    {
+        *c = *c == '\\' ? '/' : *c;
+    }
+
+    if (folder[0] && folder[SDL_strlen(folder) - 1] != '/')
+    {
+        SDL_strlcat(folder, "/", size);
+    }
+}
+
+// Compiles the scripts, for this program to know what they need, and lets the build scripts change what they want.
+// `folder` : the game's.
+static int prepare_scripts(char* folder, size_t folder_size)
+{
+    char library_path[1024];
+
+    if (!scripts_compile(project, SCRIPT_LINK_DYNAMIC, library_path, sizeof(library_path)) || !scripts_open(library_path))
+    {
+        return 0;
+    }
+
+    ScriptHost host = { 0 };
+    host.add_asset = host_add_asset;
+    host.add_file = host_add_file;
+    scripts_set_host(&host);
+
+    ScriptBuild* build = &script_build;
+    ProjectSettings* settings = &project->settings;
+    SDL_zerop(build);
+    build->project = project->root;
+    SDL_snprintf(build->name, sizeof(build->name), "%s", project->name);
+    SDL_snprintf(build->output, sizeof(build->output), "%s", folder);
+    SDL_snprintf(build->startup_scene, sizeof(build->startup_scene), "%s", settings->startup_scene);
+    build->scene_count = SDL_min(project->build.scene_count, SCRIPT_BUILD_MAX_SCENES);
+
+    for (int i = 0; i < build->scene_count; i++)
+    {
+        SDL_snprintf(build->scenes[i], sizeof(build->scenes[i]), "%s", project->build.scenes[i]);
+    }
+
+    build->link = project->build.script_link;
+    build->compress_textures = project->build.compress_textures;
+    build->window_width = settings->window_width;
+    build->window_height = settings->window_height;
+    build->fullscreen = settings->fullscreen;
+#ifdef DEBUG
+    build->is_debug = 1;
+#endif
+
+    const ScriptBuildHooks* const* hooks = scripts_library()->build_scripts;
+
+    for (int i = 0; hooks[i]; i++)
+    {
+        if (hooks[i]->before)
+        {
+            hooks[i]->before(build);
+        }
+    }
+
+    SDL_snprintf(project->name, sizeof(project->name), "%s", build->name);
+    SDL_snprintf(folder, folder_size, "%s", build->output);
+    SDL_snprintf(settings->startup_scene, sizeof(settings->startup_scene), "%s", build->startup_scene);
+    project->build.scene_count = SDL_clamp(build->scene_count, 0, PROJECT_MAX_BUILD_SCENES);
+
+    for (int i = 0; i < project->build.scene_count; i++)
+    {
+        SDL_snprintf(project->build.scenes[i], sizeof(project->build.scenes[i]), "%s", build->scenes[i]);
+    }
+
+    project->build.script_link = build->link;
+    project->build.compress_textures = build->compress_textures;
+    settings->window_width = build->window_width;
+    settings->window_height = build->window_height;
+    settings->fullscreen = build->fullscreen;
+
+    return 1;
+}
+
+static void finish_scripts(const char* folder, int succeeded)
+{
+    const ScriptLibrary* library = scripts_library();
+    SDL_snprintf(script_build.output, sizeof(script_build.output), "%s", folder);
+
+    for (int i = 0; library && library->build_scripts[i]; i++)
+    {
+        if (library->build_scripts[i]->after)
+        {
+            library->build_scripts[i]->after(&script_build, succeeded);
+        }
+    }
+
+    scripts_close();
+}
+
+// The runtime, or the one linked for this project ; and its scripts, if they aren't in it.
+static int copy_programs(const char* folder, int has_scripts)
+{
+    char from[1024];
+    char library[PATH_SIZE + 32];
+    int is_static = has_scripts && project->build.script_link == SCRIPT_LINK_STATIC;
+    SDL_snprintf(library, sizeof(library), "%s" SCRIPT_LIBRARY_FILE_NAME, folder);
+
+    if (is_static)
+    {
+        script_project_output(project, SCRIPT_LINK_STATIC, from, sizeof(from));
+    }
+    else
+    {
+        const char* base_path = SDL_GetBasePath();
+        SDL_snprintf(from, sizeof(from), "%s" RUNTIME_NAME EXECUTABLE_EXTENSION, base_path ? base_path : "");
+    }
+
+    if (!copy_program(from, folder))
+    {
+        return 0;
+    }
+
+    if (!has_scripts || is_static)
+    {
+        SDL_RemovePath(library); // a previous build's
+        return 1;
+    }
+
+    script_project_output(project, SCRIPT_LINK_DYNAMIC, from, sizeof(from));
+    return copy_file(from, library);
 }
 
 static void compile_assets(void)
@@ -1157,57 +1518,20 @@ static void release(void)
     SDL_free(textures);
     models = NULL;
     textures = NULL;
-    model_count = texture_count = texture_capacity = scene_count = 0;
+    model_count = model_capacity = texture_count = texture_capacity = scene_count = 0;
     asset_database_close();
 }
 
-int game_compile(const Project* source, const char* output)
+static int compile_pack(const char* folder, const char* path, int has_scripts)
 {
-    Uint64 start = SDL_GetTicks();
-    char folder[PATH_SIZE];
-    char path[PATH_SIZE + 32];
     char shaders[1024];
     int shader_count = 0;
-    project = source;
-    warning_count = 0;
-    SDL_SetAtomicInt(&textures_done, 0);
 
-    // The folder : absolute, or in the project.
-    const char* wanted = output && output[0] ? output : project->build.output;
-
-    if (output && output[0])
-    {
-        SDL_snprintf(folder, sizeof(folder), "%s", output);
-    }
-    else if (wanted[0] == '/' || (wanted[0] && wanted[1] == ':'))
-    {
-        SDL_snprintf(folder, sizeof(folder), "%s", wanted);
-    }
-    else
-    {
-        SDL_snprintf(folder, sizeof(folder), "%s%s", project->root, wanted[0] ? wanted : "Build");
-    }
-
-    size_t length = SDL_strlen(folder);
-
-    if (folder[length - 1] != '/' && folder[length - 1] != '\\')
-    {
-        SDL_strlcat(folder, "/", sizeof(folder));
-    }
-
-    if (!SDL_CreateDirectory(folder))
-    {
-        printf("Error: could not create '%s': %s\n", folder, SDL_GetError());
-        return 0;
-    }
-
-    progress(0, "%s", project->name);
     MIX_Init();
     asset_database_open(project);
 
     // Written next to the previous one, which it replaces only once it's complete.
-    char temporary[PATH_SIZE + 32];
-    SDL_snprintf(path, sizeof(path), "%s" PAK_FILE_NAME, folder);
+    char temporary[PATH_SIZE + 64];
     SDL_snprintf(temporary, sizeof(temporary), "%s.tmp", path);
 
     int compiled = load_scenes() && (writer = pak_writer_open(temporary)) != NULL;
@@ -1218,6 +1542,7 @@ int game_compile(const Project* source, const char* output)
         SDL_snprintf(game->name, sizeof(game->name), "%s", project->name);
         SDL_snprintf(game->startup_scene, sizeof(game->startup_scene), "%s", project->settings.startup_scene);
         game->settings = project->settings;
+        game->scripts = !has_scripts ? PAK_NO_SCRIPTS : project->build.script_link == SCRIPT_LINK_STATIC ? PAK_SCRIPTS_IN_PROGRAM : PAK_SCRIPTS_IN_LIBRARY;
         pak_writer_add(writer, PAK_GAME, "", game, sizeof(PakGame), NULL);
 
         const char* base_path = SDL_GetBasePath();
@@ -1238,7 +1563,81 @@ int game_compile(const Project* source, const char* output)
     release();
     MIX_Quit();
 
-    if (!compiled || !copy_runtime(folder))
+    return compiled && copy_programs(folder, has_scripts) && copy_added_files(folder);
+}
+
+int game_compile(const Project* source, const char* output, int link)
+{
+    Uint64 start = SDL_GetTicks();
+    char folder[PATH_SIZE];
+    char path[PATH_SIZE + 32];
+    project = SDL_malloc(sizeof(Project));
+    *project = *source;
+    warning_count = 0;
+    added_file_count = 0;
+    SDL_SetAtomicInt(&textures_done, 0);
+
+    if (link >= 0)
+    {
+        project->build.script_link = link;
+    }
+
+    // The folder : absolute, or in the project.
+    const char* wanted = output && output[0] ? output : project->build.output;
+
+    if (output && output[0])
+    {
+        SDL_snprintf(folder, sizeof(folder), "%s", output);
+    }
+    else if (wanted[0] == '/' || (wanted[0] && wanted[1] == ':'))
+    {
+        SDL_snprintf(folder, sizeof(folder), "%s", wanted);
+    }
+    else
+    {
+        SDL_snprintf(folder, sizeof(folder), "%s%s", project->root, wanted[0] ? wanted : "Build");
+    }
+
+    add_separator(folder, sizeof(folder));
+    progress(0, "%s", project->name);
+
+    int has_scripts = script_project_exists(project);
+    int compiled = 1;
+
+    if (has_scripts)
+    {
+        char program[1024];
+        progress(1, "Scripts");
+        compiled = prepare_scripts(folder, sizeof(folder));
+        add_separator(folder, sizeof(folder));
+
+        // Now rather than last : that's where there can be mistakes to fix.
+        if (compiled && project->build.script_link == SCRIPT_LINK_STATIC)
+        {
+            progress(1, "The game's program");
+            compiled = scripts_compile(project, SCRIPT_LINK_STATIC, program, sizeof(program));
+        }
+    }
+
+    if (compiled && !SDL_CreateDirectory(folder))
+    {
+        printf("Error: could not create '%s': %s\n", folder, SDL_GetError());
+        compiled = 0;
+    }
+
+    SDL_snprintf(path, sizeof(path), "%s" PAK_FILE_NAME, folder);
+    compiled = compiled && compile_pack(folder, path, has_scripts);
+    finish_scripts(folder, compiled);
+
+    if (compiled)
+    {
+        printf("Program: %s%s" EXECUTABLE_EXTENSION "\n", folder, project->name); // build scripts may have changed both
+    }
+
+    SDL_free(project);
+    project = NULL;
+
+    if (!compiled)
     {
         printf("Error: the game couldn't be built.\n");
         return 0;

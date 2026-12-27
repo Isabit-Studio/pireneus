@@ -50,6 +50,7 @@ const char* input_key_label(Scancode scancode)
 
 static float mouse_dx;
 static float mouse_dy;
+static float mouse_wheel;
 
 extern SDL_Window* window;
 
@@ -57,6 +58,7 @@ void platform_input_begin_frame(void)
 {
     mouse_dx = 0.0f;
     mouse_dy = 0.0f;
+    mouse_wheel = 0.0f;
 }
 
 void platform_input_process_event(const SDL_Event* event)
@@ -65,6 +67,10 @@ void platform_input_process_event(const SDL_Event* event)
     {
         mouse_dx += event->motion.xrel;
         mouse_dy += event->motion.yrel;
+    }
+    else if (event->type == SDL_EVENT_MOUSE_WHEEL)
+    {
+        mouse_wheel += event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event->wheel.y : event->wheel.y;
     }
 }
 
@@ -77,4 +83,25 @@ void input_get_mouse_delta(float* out_dx, float* out_dy)
 {
     *out_dx = mouse_dx;
     *out_dy = mouse_dy;
+}
+
+void input_get_mouse_position(float* out_x, float* out_y)
+{
+    // SDL's are in the window's coordinates : the engine's sizes are in pixels.
+    float density = SDL_GetWindowPixelDensity(window);
+    SDL_GetMouseState(out_x, out_y);
+    *out_x *= density;
+    *out_y *= density;
+}
+
+int input_is_mouse_down(MouseButton button)
+{
+    static const SDL_MouseButtonFlags masks[MOUSE_BUTTON_COUNT] = { SDL_BUTTON_LMASK, SDL_BUTTON_RMASK, SDL_BUTTON_MMASK };
+
+    return button >= 0 && button < MOUSE_BUTTON_COUNT && (SDL_GetMouseState(NULL, NULL) & masks[button]) != 0;
+}
+
+float input_get_mouse_wheel(void)
+{
+    return mouse_wheel;
 }

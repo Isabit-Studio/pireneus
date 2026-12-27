@@ -1,9 +1,25 @@
 # Demo scenes
 
-Demo projects test the engine on real content, too large to live in the repository. They are ordinary
-projects, in `demos/`, and the editor's hub lists them under **Projects > Demos**. They're opened where they
+Demo projects show how the engine is used, or test it on real content, too large to live in the repository. They are
+ordinary projects, in `demos/`, and the editor's hub lists them under **Projects > Demos**. They're opened where they
 are, in the source tree: `resources/` is copied next to the executable at every build, but not their
 assets (see `cmake/copy_resources.cmake`).
+
+## Scripting
+
+`demos/Scripting` is a small game made with the [scripting API](Scripting), and needs no download. Pick up the coins of
+the 3D scene to go to the 2D one, and back.
+
+| Script | Shows |
+| --- | --- |
+| `coin.c` | The same script in 2D and 3D, triggers, sounds, messages |
+| `game.c` | Rules: a score, slow motion, starting again, changing scenes |
+| `moving_platform.c` | A kinematic body, that carries what's on it |
+| `thrower.c` | Copies of an inactive object, impulses, aiming with the camera (3D) or the mouse (2D) |
+| `sentry.cpp` | C++, ray casts, changing a material |
+| `build.c` | Build hooks, and commands in the **Scripts** menu for both kinds of linking |
+
+The player is the engine's character controller, with a value of its own (`turn_speed`), and the thrower.
 
 ## Bistro
 

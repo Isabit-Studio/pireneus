@@ -31,6 +31,7 @@ typedef struct
     char scenes[PROJECT_MAX_BUILD_SCENES][192]; // the other scenes it has
     int scene_count;
     int compress_textures;           // to BC formats : four to eight times smaller, for the GPU too
+    int script_link;                 // ScriptLink (script/pireneus_script.h) : its scripts as a library, or in its program
 } BuildSettings;
 
 typedef struct

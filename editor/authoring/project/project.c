@@ -5,6 +5,7 @@
 
 #include "json/json.h"
 #include "platforms/platforms_paths.h"
+#include "script/pireneus_script.h"
 #include "debug.h"
 
 static const char* const asset_folders[] = {
@@ -197,7 +198,8 @@ int project_save(const Project* project)
     clean_string(build->output, output, sizeof(output));
     write_text(&w, "  \"application\": { \"width\": %d, \"height\": %d, \"fullscreen\": %d, \"graphics_api\": \"%s\" },\n",
         s->window_width, s->window_height, s->fullscreen, graphics_apis[SDL_clamp(s->graphics_api, 0, GRAPHICS_API_COUNT - 1)]);
-    write_text(&w, "  \"build\": { \"output\": \"%s\", \"compress_textures\": %d, \"scenes\": [", output, build->compress_textures);
+    write_text(&w, "  \"build\": { \"output\": \"%s\", \"compress_textures\": %d, \"scripts\": \"%s\", \"scenes\": [", output, build->compress_textures,
+        build->script_link == SCRIPT_LINK_STATIC ? "static" : "dynamic");
 
     for (int i = 0; i < build->scene_count; i++)
     {
@@ -471,6 +473,7 @@ int project_open(const char* path, Project* out_project)
     BuildSettings* build = &out_project->build;
     SDL_snprintf(build->output, sizeof(build->output), "%s", json_string(json_object_get(building, "output"), ""));
     build->compress_textures = read_int(building, "compress_textures", build->compress_textures);
+    build->script_link = SDL_strcmp(json_string(json_object_get(building, "scripts"), ""), "static") == 0 ? SCRIPT_LINK_STATIC : SCRIPT_LINK_DYNAMIC;
 
     for (size_t i = 0; i < json_array_count(scenes) && build->scene_count < PROJECT_MAX_BUILD_SCENES; i++)
     {

@@ -60,6 +60,8 @@ What it includes:
   | Sounds | WAV, AIFF, MP3, FLAC, Ogg |
 
 - **Physics**: Box3D for 3D, Box2D for 2D, with a dynamic character controller.
+- **[Scripting](docs/Scripting.md)**: C or C++ in the project, for 2D and 3D alike: objects, physics, animation, camera,
+  audio, input, and making the standalone game. Linked in a library or in the game's program, as the project chooses.
 - **Editor**: projects, asset browser, hierarchy, inspector, gizmos, play mode, tilemap painting.
   - **Level design tools (whiteboxing / greyboxing) inspired by Valve's Hammer (Source 2)**: editable
     polygon meshes, block tool, clipping tool, 2D views, "dev" textures.
@@ -114,6 +116,7 @@ CMake options:
 | `PIRENEUS_RENDERER` | `dx12` | Backend selected by default at startup (`vulkan` or `dx12`; on macOS, Metal unless `vulkan`) |
 | `PIRENEUS_BUILD_EDITOR` | `ON` | Off: only the engine and the standalone runtime |
 | `PIRENEUS_UWP` | `OFF` | Universal Windows Platform build (see below) |
+| `PIRENEUS_SCRIPTS` | | A project's `Scripts` folder, to link into the runtime (UWP) |
 
 ### Running
 
@@ -123,6 +126,8 @@ build/bin/Debug/pireneus-editor.exe
 
 On Windows, a dialog first asks for the graphics backend (Enter picks the default). Then the hub opens:
 create or open a project, or a demo project. **File > Build Game** turns it into a standalone game.
+
+The **Scripting** demo (`demos/Scripting`) is a small game to try the scripting API with.
 
 The **Bistro** demo (`demos/Bistro`) needs Amazon Lumberyard Bistro, which isn't in the repository:
 download it from [NVIDIA ORCA](https://developer.nvidia.com/orca/amazon-lumberyard-bistro) and extract

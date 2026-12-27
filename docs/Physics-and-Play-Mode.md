@@ -9,13 +9,18 @@ Two engines simulate the scene. Both are built as static libraries from their so
 
 ```c
 PhysicsWorld* world = physics_create(&scene, &project.settings);
-physics_step(world, &input, 1.0f / rate);      // at a fixed rate
+physics_set_body(world, object, &def);         // an object's body : its component's, or a script's
+physics_step(world, 1.0f / rate);              // at a fixed rate
 physics_update_scene(world, alpha);            // interpolated transforms, written back to the scene
 physics_destroy(world);
 ```
 
-- **Bodies**: one body is created per object that has a body (static, kinematic, dynamic) or a
-  character controller.
+[Scripts](Scripting#physics-enginephysics) have all of it through `engine->physics`: bodies, forces, velocities, casts,
+contacts.
+
+- **Bodies**: one per object that has a **Rigid Body** component (static, kinematic, dynamic), or that a script gives
+  one to.
+- **Triggers**: bodies that stop nothing, and tell scripts what goes in and out of them.
 - **Collider**: chosen per object (box, sphere or circle, capsule, convex hull, triangles). In
   automatic mode, it comes from the model, the editable mesh or the sprite:
   - a static editable mesh gets an exact collider (its triangles);
@@ -27,6 +32,9 @@ physics_destroy(world);
 - **Layers**: collisions are filtered by the project's layers and their matrix.
 
 ### Character controller
+
+It's a [script](Scripting#the-character-controller), built into the engine
+(`src/script/builtin/character_controller.c`): to be used as it is, or copied into a project and changed.
 
 The character is a real dynamic body, a capsule with locked rotation, not a kinematic shape moved by
 hand. It falls, gets pushed by what hits it, pushes what it walks into according to their masses, and
@@ -43,7 +51,9 @@ rides moving platforms.
 - **Starting**: **Ctrl+P** or the Play button. `editor_play()` copies the scene and starts
   `scene_runtime_start`.
 - **While playing**: Pause and Step are available, and the menu bar is tinted.
-- **Controls**: click in the view to take control of the character; Escape releases it.
+- **Scripts**: playing waits for the project's [scripts](Scripting#in-the-editor) to be compiled.
+- **Controls**: click in the view to give the game the keyboard and the mouse; Escape takes them back.
+- **Changing scenes**: a script may load others. Stopping comes back to the one being edited.
 - **Stopping**: Stop (`editor_stop()`) restores the copy, so nothing that moved in game stays in the
   scene.
 - **Same as the game**: `editor/app/play_mode.cpp` only starts, feeds and stops `scene_runtime`, which

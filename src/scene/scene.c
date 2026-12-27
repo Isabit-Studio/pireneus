@@ -52,6 +52,66 @@ void scene_object_init(SceneObject* object, const char* name)
     object->probe_volume_levels[1] = BAKE_MAX_PROBE_LEVELS - 1;
 }
 
+int scene_object_is_static(const SceneObject* object)
+{
+    return (object->body_type == SCENE_BODY_NONE || object->body_type == SCENE_BODY_STATIC) && !object->animation[0] && !object->scripts[0].name[0];
+}
+
+int scene_object_script_count(const SceneObject* object)
+{
+    int count = 0;
+
+    while (count < SCENE_MAX_SCRIPTS && object->scripts[count].name[0])
+    {
+        count++;
+    }
+
+    return count;
+}
+
+SceneScript* scene_object_find_script(SceneObject* object, const char* name)
+{
+    int count = scene_object_script_count(object);
+
+    for (int i = 0; i < count; i++)
+    {
+        if (SDL_strcmp(object->scripts[i].name, name) == 0)
+        {
+            return &object->scripts[i];
+        }
+    }
+
+    return NULL;
+}
+
+SceneScript* scene_object_add_script(SceneObject* object, const char* name)
+{
+    int count = scene_object_script_count(object);
+
+    if (count == SCENE_MAX_SCRIPTS || !name[0])
+    {
+        return NULL;
+    }
+
+    SceneScript* script = &object->scripts[count];
+    SDL_zerop(script);
+    SDL_snprintf(script->name, sizeof(script->name), "%s", name);
+    return script;
+}
+
+void scene_object_remove_script(SceneObject* object, int index)
+{
+    int count = scene_object_script_count(object);
+
+    if (index < 0 || index >= count)
+    {
+        return;
+    }
+
+    SDL_memmove(&object->scripts[index], &object->scripts[index + 1], sizeof(SceneScript) * (size_t)(count - index - 1));
+    SDL_zero(object->scripts[count - 1]);
+}
+
 void scene_rotation_from_euler(const float degrees[3], float out[9])
 {
     float cx = SDL_cosf(degrees[0] * DEG_TO_RAD), sx = SDL_sinf(degrees[0] * DEG_TO_RAD);

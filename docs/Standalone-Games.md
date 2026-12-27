@@ -1,11 +1,12 @@
 # Standalone games
 
-A finished game is two files, which need nothing else:
+A finished game is two files, or three with [scripts](Scripting) in a library, which need nothing else:
 
 ```
 Build/
   My Game.exe     the runtime: the engine without any editor code (about 4 MB)
   game.pak        its settings, scenes, assets and shaders, compiled for the engine
+  scripts.dll     its scripts, unless they're linked into the program
 ```
 
 ## Making one
@@ -17,8 +18,12 @@ API are in **Project Settings > Application**.
 **From a script**, with `pireneus-build`, next to the editor. That's what the editor runs:
 
 ```bash
-pireneus-build <project folder> [output folder]
+pireneus-build <project folder> [output folder] [--link dynamic|static]
 ```
+
+`--link` overrides how the project has its scripts: in a library, or in the program (see
+[Scripting](Scripting#dynamic-or-static-linking)). Scripts can change how the game is made, and start it:
+[Scripting the build](Scripting#scripting-the-build).
 
 It prints its progress, warnings and errors, and returns 0, or 1 if the game couldn't be made (2: wrong arguments).
 A missing texture or scene is a warning: the game is made without it. No GPU is needed.
@@ -68,10 +73,10 @@ Tests and measurements can use the runtime's options:
 ## The runtime (`runtime/main.c`)
 
 It opens the pack, creates the window and the renderer, loads the startup scene and plays it with `scene_runtime`, the
-way the editor's play mode does. In a scene with a character, the mouse is captured; Escape releases it, and takes it
-back. Without one, the camera is where the editor's view was when the scene was saved.
+way the editor's play mode does. When a script captures the mouse (the character controller does), Escape releases it,
+and takes it back. Until a script sets a camera, it is where the editor's view was when the scene was saved.
 
-It is short, and is the place to start from for a game's own code: a game is C code using `src/`'s API.
+A game's own code is in its [scripts](Scripting), rather than there.
 
 `cmake -DPIRENEUS_BUILD_EDITOR=OFF` builds the runtime alone, without downloading the importers, Dear ImGui or Slang.
 
@@ -99,9 +104,7 @@ result. It happens again after a driver update.
 
 ## Limits
 
-- There is no scripting: what a scene does beyond physics, animations, sounds and the character is C code, in
-  `runtime/`.
-- The runtime plays a scene until it's closed: changing scenes is up to the game's code (`pak_load_scene()`).
+- Games with scripts take a compiler to be made (see [Scripting](Scripting#in-the-editor)), not to be played.
 - On UWP, the editor can't start other programs, so it has no Build Game: use `pireneus-build` from a desktop build,
   then add the pack to the runtime's package (see [UWP](UWP)).
 - On macOS and Linux, a game is made for the platform it's built on.

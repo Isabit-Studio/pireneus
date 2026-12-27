@@ -19,7 +19,8 @@ It is written in simple C++, on Dear ImGui and ImGuizmo, in `editor/app/`. Each 
 | `level_editor.cpp` | Level design tools (see [Level editing](Level-Editing)) |
 | `tilemap_editor.cpp` | [Tilemaps](Tilemaps) |
 | `lighting.cpp` | Bakes, reflection probe captures (see [Baked lighting](Baked-Lighting)) |
-| `build_game.cpp` | Making a [standalone game](Standalone-Games) |
+| `scripts.cpp`, `script_component.cpp` | [Scripts](Scripting): compiling and loading them; their properties in the inspector |
+| `build_game.cpp`, `tool_process.cpp` | Making a [standalone game](Standalone-Games); running `pireneus-build` |
 | `profiler.cpp`, `render_debug.cpp` | [Profiler](#profiler), [rendering debug](#rendering-debug) |
 | `editor.h` | What those files share |
 
@@ -31,13 +32,14 @@ What a scene looks like and how it plays isn't in the editor: it's the engine's 
   `editor_panels[]` table of `editor.cpp`. It is then in the Window menu, and drawn while it's open.
 - **A new component**: its fields in `SceneObject` (`src/scene/scene.h`), saved in
   `editor/authoring/scene/scene_file.c`, and a line in the `components[]` table of `inspector.cpp`: its name, whether an
-  object has it, how to draw, add and remove it. It is then in the inspector and in *Add Component*.
+  object has it, how to draw, add and remove it. It is then in the inspector and in *Add Component*. What a component
+  does in the game alone is better done by a [script](Scripting), which takes none of this.
 - **A change to the scene** starts with `editor_begin_edit()`, which makes the undo step. In the inspector, a field
   being dragged returns `true` once, when the drag starts.
 
 ## Layout
 
-- **Menu bar**: File, Edit, View, Assets, Object, Tilemap, Lighting, Window, with Play, Pause and Step in the middle
+- **Menu bar**: File, Edit, View, Assets, Object, Tilemap, Scripts, Lighting, Window, with Play, Pause and Step in the middle
   (Ctrl+P). Object adds empties, point and spot lights, reflection probes, [adaptive probe
   volumes](Baked-Lighting#volumes), meshes and the
   built-in primitives, flat or smooth shaded. Window opens and closes every panel; its Profiler submenu has the
@@ -50,9 +52,9 @@ What a scene looks like and how it plays isn't in the editor: it's the engine's 
   - Hierarchy: Ctrl for multiple selection, eye icon to hide;
   - Inspector: Transform, Model or Mesh, Animation, Sprite, Tilemap, Material, Light, Reflection Probe,
     Adaptive Probe Volume, Rigid Body,
-    Character Controller, Audio Source, Add Component;
+    Audio Source, Character Controller and the project's [scripts](Scripting), Add Component;
   - Assets;
-  - and, closed at first: Tilemap, Project Settings, Build Game.
+  - and, closed at first: Tilemap, Project Settings, Build Game, Scripts.
 - **Asset browser**:
   - folder tree, thumbnails, search;
   - import (an image can become a Texture, a Sprite or a Skybox);
@@ -100,7 +102,7 @@ Renaming an asset doesn't change what refers to it.
 | Play, stop | Ctrl+P |
 
 The positional keys are grouped in `#define KEY_*` at the top of `viewport.cpp` and `level_editor.cpp` (the
-character's, in `src/scene/scene_runtime.c`).
+character's, in `src/script/builtin/character_controller.c`).
 
 Picking (and the highlight of what's under the mouse, every frame) casts a ray into each object's local
 space: its box first, then each submesh's box (skipped if it starts behind the best hit so far), then the

@@ -1,0 +1,6 @@
+{
+  "name": "Scripting",
+  "template": "3d",
+  "startup_scene": "Assets/Scenes/Level3D.scene",
+  "build": { "output": "", "compress_textures": 1, "scripts": "dynamic", "scenes": [] }
+}

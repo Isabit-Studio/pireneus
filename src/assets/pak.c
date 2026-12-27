@@ -818,6 +818,11 @@ static void load_lighting(void)
     scene_lighting_set(&lighting);
 }
 
+int pak_has_scene(const char* path)
+{
+    return find_entry(pak_key(PAK_SCENE, path)) >= 0;
+}
+
 int pak_load_scene(const char* path, Scene* out_scene)
 {
     Uint64 start = SDL_GetTicks();

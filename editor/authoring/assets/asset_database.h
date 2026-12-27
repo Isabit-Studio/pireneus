@@ -54,6 +54,9 @@ const char* asset_type_name(AssetType type);
 
 // What kind of asset a file would be, from its extension.
 AssetType asset_type_for_file(const char* path);
+// The same for one of the project's, whose folder decides between what shares a format : images under Sprites are
+// sprites, under Skyboxes panoramas.
+AssetType asset_type_for_path(const char* path);
 
 // Where a type of asset is imported by default.
 const char* asset_default_folder(AssetType type);

@@ -56,6 +56,10 @@ static float dpi_scale = 1.0f;
 static bool keys[SCANCODE_COUNT];
 static float mouse_dx;
 static float mouse_dy;
+static float mouse_x;
+static float mouse_y;
+static float mouse_wheel;
+static bool mouse_buttons[MOUSE_BUTTON_COUNT];
 static bool mouse_captured;
 static event_token mouse_moved_token;
 
@@ -118,19 +122,18 @@ static void on_pointer(PointerEventArgs const& args)
 
     UwpEvent event = {};
     event.type = UWP_EVENT_MOUSE_MOVE;
-    event.x = position.X * dpi_scale;
-    event.y = position.Y * dpi_scale;
+    event.x = mouse_x = position.X * dpi_scale;
+    event.y = mouse_y = position.Y * dpi_scale;
     send_event(event);
 
-    static bool buttons[3];
     auto properties = point.Properties();
-    const bool now[3] = { properties.IsLeftButtonPressed(), properties.IsRightButtonPressed(), properties.IsMiddleButtonPressed() };
+    const bool now[MOUSE_BUTTON_COUNT] = { properties.IsLeftButtonPressed(), properties.IsRightButtonPressed(), properties.IsMiddleButtonPressed() };
 
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
     {
-        if (now[i] != buttons[i])
+        if (now[i] != mouse_buttons[i])
         {
-            buttons[i] = now[i];
+            mouse_buttons[i] = now[i];
 
             UwpEvent button = {};
             button.type = UWP_EVENT_MOUSE_BUTTON;
@@ -173,6 +176,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView>
             UwpEvent event = {};
             event.type = UWP_EVENT_MOUSE_WHEEL;
             event.wheel = (float)args.CurrentPoint().Properties().MouseWheelDelta() / 120.0f;
+            mouse_wheel += event.wheel;
             send_event(event);
         });
 
@@ -235,6 +239,7 @@ int handle_events(void)
 {
     mouse_dx = 0.0f;
     mouse_dy = 0.0f;
+    mouse_wheel = 0.0f;
 
     platform_uwp_pump_results();
     core_window.Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
@@ -362,6 +367,22 @@ void input_get_mouse_delta(float* out_dx, float* out_dy)
 {
     *out_dx = mouse_dx;
     *out_dy = mouse_dy;
+}
+
+void input_get_mouse_position(float* out_x, float* out_y)
+{
+    *out_x = mouse_x;
+    *out_y = mouse_y;
+}
+
+int input_is_mouse_down(MouseButton button)
+{
+    return button >= 0 && button < MOUSE_BUTTON_COUNT && mouse_buttons[button];
+}
+
+float input_get_mouse_wheel(void)
+{
+    return mouse_wheel;
 }
 
 } // extern "C"

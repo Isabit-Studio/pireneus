@@ -19,7 +19,7 @@ and `BuildSettings`, that only the editor uses. They hold:
 
 - **Physics**: 3D and 2D gravity, rate and substeps, default friction and restitution.
 - **Collision**: up to 16 named layers and their collision matrix.
-- **Character controller**: speed, sprint, jump, acceleration, air control, maximum slope, mass.
+- **Character controller** (the defaults of the [script](Scripting#the-character-controller)): speed, sprint, jump, acceleration, air control, maximum slope, mass.
 - **Rendering**:
   - the render path: `RENDER_PATH_DEFERRED_PLUS`, `RENDER_PATH_FORWARD_PLUS` or `RENDER_PATH_2D`;
   - the look: exposure, tone mapping, fog and volumetrics, reflections...;
@@ -112,8 +112,9 @@ A scene (`Scene`) is plain data, saved as JSON (`Assets/Scenes/*.scene`). Its ob
 - an adaptive probe volume: local, scene or world, its box, its densities;
 - a physics body (static, kinematic or dynamic, 2D or 3D), its collider, its layer, and its physics material (an
   asset, or its own values);
-- an optional character controller;
+- its [scripts](Scripting), 4 at most, with the values of their properties;
 - an audio source;
+- its state: active or not;
 - two editor-only fields, which aren't saved: `hidden` and `selected`.
 
 Every component is stored flat in the struct, so a whole scene can be copied with `=`. Undo and the
@@ -145,8 +146,8 @@ probe captures and the standalone games all use it.
 `scene_runtime` plays a scene:
 
 - fixed-step physics, interpolated for display;
-- the player drives the character controller;
-- a third-person camera in 3D, an orthographic one in 2D;
+- its [scripts](Scripting), the character controller among them, in turn;
+- the objects they create and destroy, the camera they set, the scene they ask for next;
 - audio sources.
 
 Objects move inside the scene it is given. A caller that wants the original back plays a copy.

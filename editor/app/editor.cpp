@@ -26,6 +26,7 @@ EditorPanel editor_panels[] = {
 #ifndef PIRENEUS_UWP
     { "Build Game", editor_draw_build_panel, false },
 #endif
+    { "Scripts", editor_draw_scripts_panel, false },
 };
 
 const int editor_panel_count = (int)(sizeof(editor_panels) / sizeof(editor_panels[0]));
@@ -167,6 +168,7 @@ void editor_update(void)
         editor_set_view_rect(central_node->Pos, central_node->Size);
     }
 
+    scripts_update();
     editor_update_play_mode();
     editor_update_view();
     tilemap_editor_update();
@@ -181,6 +183,7 @@ void editor_update(void)
     }
 
     editor_draw_asset_editor();
+    scripts_draw_windows();
     build_game_update();
     profiler_draw();
     lighting_update();
@@ -229,6 +232,7 @@ bool editor_open(const char* project_path)
     editor_view_2d = editor_project.template_kind == PROJECT_TEMPLATE_2D;
     editor_reset_view();
     editor_apply_settings();
+    scripts_open_project();
     editor_asset_browser_init();
     level_editor_init();
 
@@ -258,6 +262,7 @@ void editor_close(void)
 {
     editor_stop();
     build_game_shutdown();
+    scripts_close_project();
     wait_renderer_idle();
     scene_animation_clear();
     editor_clear_history();

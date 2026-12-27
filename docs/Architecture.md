@@ -49,7 +49,8 @@ table of functions (`AssetSource`) with two implementations:
 | `scene` | Scenes and everything done with one: its data (`scene.h`), camera (`scene_view`), drawing (`scene_render`), baked lighting (`scene_lighting`), tilemaps (`scene_tilemap`), animations (`scene_animation`), playing it (`scene_runtime`). |
 | `bake` | Baked lighting's data: finding a lightmap, a probe, what's visible from a cell. |
 | `animation` | [Skeletal animation](Animation): rigs, clips, animators. |
-| `physics` | Box3D and Box2D physics, character controller. |
+| `physics` | Box3D and Box2D physics. |
+| `script` | [Scripts](Scripting): the API (`pireneus_script.h`), the classes there are, those of the scene being played, and the engine's own (`builtin/`). |
 | `audio` | Clips, 2D and 3D voices, buses. |
 | `tiled` | Tile maps in memory, and their culled drawing. |
 | `project` | `ProjectSettings`: what a game is configured with. |
@@ -68,6 +69,7 @@ unique across the two.
 | `assets` | A project's asset database, its caches, thumbnails, built-in and `.material` materials, images, HDR and EXR. |
 | `model` | 3D model import (ufbx, cgltf), flattened into per-material submeshes, with their skeletons and clips. |
 | `scene` | Scenes as JSON. |
+| `script` | A project's scripts: its `Scripts` folder, templates, where they're compiled. |
 | `tiled` | Tiled maps: loading, editing, saving. |
 | `meshedit` | The level editor's editable polygon meshes, their triangles, their GPU version. |
 | `bake` | The lighting baker, and `.bake` files. |

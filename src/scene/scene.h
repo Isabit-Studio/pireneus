@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 // A game scene : plain data. Objects carry a transform and optional "components" (a model, a level mesh, a sprite
-// or a tilemap, a material, a light, a rigid body, a character controller, a sound), all stored flat in one struct,
+// or a tilemap, a material, a light, a rigid body, a sound, scripts), all stored flat in one struct,
 // so that a whole scene can be copied with `=`, for undo and for the play mode's snapshot, and stored as it is in a
 // game's pack. Level meshes are the exception : they're referred to by handle (assets_level_mesh()).
 //
@@ -23,6 +23,11 @@ extern "C" {
 // "builtin/sphere_smooth".
 #define SCENE_BUILTIN_PREFIX "builtin/"
 #define SCENE_BUILTIN_SMOOTH "_smooth"
+
+// Scripts an object may have (script/pireneus_script.h).
+#define SCENE_MAX_SCRIPTS 4
+#define SCENE_SCRIPT_NAME_SIZE 64
+#define SCENE_SCRIPT_VALUES_SIZE 512
 
 typedef enum
 {
@@ -64,9 +69,24 @@ typedef enum
     SCENE_PROBE_VOLUME_WORLD  // everything in the scene, what moves included
 } SceneProbeVolume;
 
+typedef enum
+{
+    SCENE_OBJECT_ACTIVE,
+    SCENE_OBJECT_INACTIVE,  // not in the game : there for scripts to activate it, or to make copies of it
+    SCENE_OBJECT_DESTROYED  // while playing only : nothing anymore, a hole in the scene's objects
+} SceneObjectState;
+
+typedef struct
+{
+    char name[SCENE_SCRIPT_NAME_SIZE];     // of its class ; "" : no script
+    int disabled;
+    char values[SCENE_SCRIPT_VALUES_SIZE]; // the properties that were given one, a "name=value" line each
+} SceneScript;
+
 typedef struct
 {
     char name[64];
+    int state;              // SceneObjectState
     float position[3];
     float rotation[3];      // Euler angles in degrees : R = Rz * Ry * Rx
     float scale[3];
@@ -131,8 +151,10 @@ typedef struct
     float friction;
     float restitution;
     int layer;              // collision layer, see ProjectSettings
+    int is_trigger;         // it stops nothing : only scripts know of what goes through it
 
-    int is_character;       // a character controller, driven by the player in play mode
+    // What it does : see script/pireneus_script.h. Without holes : the first one without a name ends them.
+    SceneScript scripts[SCENE_MAX_SCRIPTS];
 
     // Sound
     char audio[SCENE_PATH_SIZE];
@@ -182,6 +204,16 @@ typedef struct
 
 void scene_init(Scene* scene);
 void scene_object_init(SceneObject* object, const char* name);
+
+// Whether it stays as it is while the scene is played : no script, no animation, and no body that moves. What can be
+// baked, and what a game computes only once.
+int scene_object_is_static(const SceneObject* object);
+
+// An object's scripts, by the name of their class.
+int scene_object_script_count(const SceneObject* object);
+SceneScript* scene_object_find_script(SceneObject* object, const char* name); // NULL : it has none
+SceneScript* scene_object_add_script(SceneObject* object, const char* name);  // NULL : it has SCENE_MAX_SCRIPTS
+void scene_object_remove_script(SceneObject* object, int index);
 
 // The object's world matrix, row-major.
 Mat4 scene_object_matrix(const SceneObject* object);

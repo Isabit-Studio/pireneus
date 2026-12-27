@@ -36,6 +36,9 @@ Each program has a package layout of its own, `build-uwp/uwp_layout/<program>`: 
 To package a game: make it with a desktop build's `pireneus-build`, copy its `game.pak` into the
 `pireneus-runtime` layout, and set the package's name and logos.
 
+If the game has [scripts](Scripting), link them into the runtime when configuring:
+`-DPIRENEUS_SCRIPTS=<project>/Scripts`. The `game.pak` has to be made with `--link static`.
+
 ## Installing and running
 
 Turn on Windows' "Developer Mode", then run from PowerShell:
@@ -60,7 +63,8 @@ To distribute the package:
 - **Log**: standard output goes to `log.txt`, in the app's `LocalState` folder
   (`%LOCALAPPDATA%\Packages\Pireneus.Editor_<id>\LocalState\`).
 - **Projects**: there is no folder picker, so projects are created in `LocalState\Projects`.
-- **Build Game** isn't there: a sandboxed app can't start `pireneus-build`.
+- **Build Game** isn't there: a sandboxed app can't start `pireneus-build`. Nor can it compile [scripts](Scripting): the
+  editor keeps their values, but plays the scene without them.
 - **Deleting**: deleting an asset is permanent (there is no recycle bin).
 - **Key labels**: `input_key_label` returns US keyboard labels.
 - **Mouse**: mouse input comes from the `CoreWindow`'s `Pointer*` events.

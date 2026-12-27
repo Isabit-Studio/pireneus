@@ -155,9 +155,7 @@ const char* asset_default_folder(AssetType type)
     }
 }
 
-// The folder decides between what shares a file format : images under Sprites are sprites, under
-// Skyboxes panoramas.
-static AssetType classify(const char* relative_path)
+AssetType asset_type_for_path(const char* relative_path)
 {
     AssetType type = asset_type_for_file(relative_path);
 
@@ -200,7 +198,7 @@ static SDL_EnumerationResult SDLCALL scan_entry(void* userdata, const char* dirn
     SDL_snprintf(entry->path, sizeof(entry->path), "%s/%s", relative_directory, fname);
     SDL_snprintf(entry->name, sizeof(entry->name), "%s", fname);
     entry->size = info.size;
-    entry->type = info.type == SDL_PATHTYPE_DIRECTORY ? ASSET_FOLDER : classify(entry->path);
+    entry->type = info.type == SDL_PATHTYPE_DIRECTORY ? ASSET_FOLDER : asset_type_for_path(entry->path);
 
     if (info.type == SDL_PATHTYPE_DIRECTORY)
     {

@@ -18,6 +18,7 @@
 - [macOS](macOS)
 - [Projects, assets, scenes](Projects-Assets-and-Scenes)
 - [Physics and play mode](Physics-and-Play-Mode)
+- [Scripting](Scripting)
 - [Audio](Audio)
 - [Dear ImGui](Dear-ImGui)
 

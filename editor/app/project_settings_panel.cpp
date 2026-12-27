@@ -417,6 +417,19 @@ void editor_draw_project_settings(bool* open)
             ImGui::EndTabItem();
         }
 
+        if (ImGui::BeginTabItem("Scripts"))
+        {
+            changed |= editor_script_link_combo();
+            ImGui::TextWrapped("How the standalone game has the project's scripts, the C and C++ sources of its Scripts folder.");
+
+            if (ImGui::Button("Scripts panel..."))
+            {
+                *editor_panel_open(editor_draw_scripts_panel) = true;
+            }
+
+            ImGui::EndTabItem();
+        }
+
         if (ImGui::BeginTabItem("Application"))
         {
             ImGui::InputText("Project name", editor_project.name, sizeof(editor_project.name));

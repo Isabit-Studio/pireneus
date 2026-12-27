@@ -1,6 +1,5 @@
-// Box3D (3D) and Box2D (2D) behind physics.h : one body per scene object that has a rigid body or a
-// character controller, with a collider resolved from its model, editable mesh or sprite, filtered
-// by the project's collision layers. The character controller logic is at the end of this file.
+// Box3D (3D) and Box2D (2D) behind physics.h : one body per scene object that has one, with a collider resolved
+// from its model, level mesh or sprite, filtered by the project's collision layers.
 
 #include "physics/physics.h"
 
@@ -14,12 +13,17 @@
 #include "scene/scene_tilemap.h"
 #include "debug.h"
 
-#define JUMP_COOLDOWN 0.2f // seconds during which a jumping character doesn't count as grounded
+#define DEGREES (180.0f / SDL_PI_F)
+
+// What queries are filtered as : every shape accepts them, whatever layers it collides with.
+#define QUERY_CATEGORY (1ull << 63)
 
 typedef struct
 {
-    int object;      // index in the scene
+    int exists;
+    int enabled;
     int is_2d;
+    PhysicsBodyDef def;
     b3BodyId body3;
     b2BodyId body2;
     float previous_position[3];
@@ -30,37 +34,69 @@ typedef struct
 
 typedef struct
 {
-    const char* model;   // what it was made from : a model's path (an object's, in the scene), or a level mesh
+    char model[SCENE_PATH_SIZE]; // what it was made from : a model, or a level mesh
     uint32_t mesh;
     CollisionKind kind;
-    void* data;          // NULL : it couldn't be made
+    void* data;                  // NULL : it couldn't be made
 } CollisionData;
+
+typedef struct
+{
+    int objects[2];
+    int is_trigger;
+} Touching;
 
 struct PhysicsWorld
 {
     Scene* scene;
     const ProjectSettings* settings;
 
+    // Created with their first body.
     int has_3d;
     int has_2d;
     b3WorldId world3;
     b2WorldId world2;
+    Vec3 gravity_3d;
+    Vec3 gravity_2d;
 
-    PhysicsBody* bodies;
-    int body_count;
+    PhysicsBody* bodies;     // SCENE_MAX_OBJECTS : one per object of the scene
 
     // The collision geometry in use : one for all the objects sharing it. Meshes must outlive their shapes.
     CollisionData* collisions;
     int collision_count;
+    int collision_capacity;
 
-    int character;        // index in bodies, -1 if none
-    float character_radius;
-    float character_half_segment;
-    float character_center[3]; // of the capsule, relative to the body
-    float character_mass;
-    int character_grounded;
-    float jump_cooldown;
+    // What's touching what. The libraries say when it ends, but no longer between what once one is gone.
+    Touching* touching;
+    int touching_count;
+    int touching_capacity;
+
+    PhysicsContact* contacts; // not taken yet : from contact_first to contact_count
+    int contact_first;
+    int contact_count;
+    int contact_capacity;
 };
+
+// Room for one more element. 0 : there's no memory left.
+static int grow(void** elements, int count, int* capacity, size_t size)
+{
+    if (count < *capacity)
+    {
+        return 1;
+    }
+
+    int grown_capacity = SDL_max(64, *capacity * 2);
+    void* grown = SDL_realloc(*elements, size * (size_t)grown_capacity);
+
+    if (!grown)
+    {
+        return 0;
+    }
+
+    *elements = grown;
+    *capacity = grown_capacity;
+    return 1;
+}
 
 // --- Rotations ----------------------------------------------------------------------------------
 
@@ -210,22 +246,29 @@ static int is_builtin(const char* model, const char* name)
     return rest[0] == '\0' || SDL_strcmp(rest, SCENE_BUILTIN_SMOOTH) == 0;
 }
 
-int physics_collider(const SceneObject* object)
+// What SCENE_COLLIDER_AUTO means for an object, as this type of body.
+static int resolve_collider(const SceneObject* object, int collider, int body_type, int is_trigger)
 {
-    if (object->collider != SCENE_COLLIDER_AUTO)
+    if (collider != SCENE_COLLIDER_AUTO)
     {
-        return object->collider;
-    }
-
-    if (object->mesh)
-    {
-        // Level geometry : its exact faces when it doesn't move, its convex hull when it does.
-        return object->body_type == SCENE_BODY_STATIC ? SCENE_COLLIDER_MESH : SCENE_COLLIDER_CONVEX;
+        return collider;
     }
 
     if (is_builtin(object->model, "sphere") || is_builtin(object->model, "ico-sphere"))
     {
         return SCENE_COLLIDER_SPHERE;
+    }
+
+    // A trigger is a volume : triangles only have a surface.
+    if (is_trigger)
+    {
+        return SCENE_COLLIDER_BOX;
+    }
+
+    if (object->mesh)
+    {
+        // Level geometry : its exact faces when it doesn't move, its convex hull when it does.
+        return body_type == SCENE_BODY_STATIC ? SCENE_COLLIDER_MESH : SCENE_COLLIDER_CONVEX;
     }
 
     if (is_builtin(object->model, "cube") || is_builtin(object->model, "plane") || !object->model[0])
@@ -234,7 +277,19 @@ int physics_collider(const SceneObject* object)
     }
 
     // Anything else : its triangles when it doesn't move, its convex hull when it does.
-    return object->body_type == SCENE_BODY_STATIC ? SCENE_COLLIDER_MESH : SCENE_COLLIDER_CONVEX;
+    return body_type == SCENE_BODY_STATIC ? SCENE_COLLIDER_MESH : SCENE_COLLIDER_CONVEX;
+}
+
+int physics_collider(const SceneObject* object)
+{
+    return resolve_collider(object, object->collider, object->body_type, object->is_trigger);
+}
+
+void physics_object_extent(const SceneObject* object, float out_half[3], float out_center[3])
+{
+    ObjectExtent extent = object_extent(object);
+    SDL_memcpy(out_half, extent.half, sizeof(extent.half));
+    SDL_memcpy(out_center, extent.center, sizeof(extent.center));
 }
 
 // The object's collision geometry, already cooked for Box3D ; NULL if it can't be made.
@@ -252,18 +307,23 @@ static const void* collision_data(PhysicsWorld* world, const SceneObject* object
         }
     }
 
+    if (!grow((void**)&world->collisions, world->collision_count, &world->collision_capacity, sizeof(CollisionData)))
+    {
+        return NULL;
+    }
+
     CollisionData* added = &world->collisions[world->collision_count++];
-    added->model = model;
+    SDL_snprintf(added->model, sizeof(added->model), "%s", model);
     added->mesh = object->mesh;
     added->kind = kind;
     added->data = assets_collision(model, object->mesh, kind);
     return added->data;
 }
 
-static void add_shape_3d(PhysicsWorld* world, b3BodyId body, const SceneObject* object, const b3ShapeDef* def)
+// `collider` : already resolved.
+static void add_shape_3d(PhysicsWorld* world, b3BodyId body, const SceneObject* object, int collider, const b3ShapeDef* def)
 {
     ObjectExtent extent = object_extent(object);
-    int collider = physics_collider(object);
     b3Vec3 center = { extent.center[0], extent.center[1], extent.center[2] };
 
     if ((collider == SCENE_COLLIDER_CONVEX || collider == SCENE_COLLIDER_MESH) && !extent.has_geometry)
@@ -340,10 +400,9 @@ static void add_shape_3d(PhysicsWorld* world, b3BodyId body, const SceneObject* 
     }
 }
 
-static void add_shape_2d(b2BodyId body, const SceneObject* object, const b2ShapeDef* def)
+static void add_shape_2d(b2BodyId body, const SceneObject* object, int collider, const b2ShapeDef* def)
 {
     ObjectExtent extent = object_extent(object);
-    int collider = physics_collider(object);
     b2Vec2 center = { extent.center[0], extent.center[1] };
 
     switch (collider)
@@ -359,6 +418,15 @@ static void add_shape_2d(b2BodyId body, const SceneObject* object, const b2Shape
     {
         float radius = SDL_max(0.01f, extent.half[0]);
         float segment = SDL_max(0.0f, extent.half[1] - radius);
+
+        // As wide as it's high : Box2D makes nothing of a capsule without a length.
+        if (segment < 0.01f)
+        {
+            b2Circle circle = { center, radius };
+            b2CreateCircleShape(body, def, &circle);
+            break;
+        }
+
         b2Capsule capsule = { { center.x, center.y - segment }, { center.x, center.y + segment }, radius };
         b2CreateCapsuleShape(body, def, &capsule);
         break;
@@ -371,6 +439,63 @@ static void add_shape_2d(b2BodyId body, const SceneObject* object, const b2Shape
         break;
     }
     }
+}
+
+// --- Bodies -------------------------------------------------------------------------------------
+
+static PhysicsBody* find_body(const PhysicsWorld* world, int object)
+{
+    return world && object >= 0 && object < SCENE_MAX_OBJECTS && world->bodies[object].exists ? &world->bodies[object] : NULL;
+}
+
+static b3Vec3 to_b3(Vec3 v)
+{
+    b3Vec3 r = { v.x, v.y, v.z };
+    return r;
+}
+
+static b3Pos to_b3_pos(const float v[3])
+{
+    b3Pos r = { v[0], v[1], v[2] };
+    return r;
+}
+
+static b2Vec2 to_b2(Vec3 v)
+{
+    b2Vec2 r = { v.x, v.y };
+    return r;
+}
+
+static b2Pos to_b2_pos(const float v[3])
+{
+    b2Pos r = { v[0], v[1] };
+    return r;
+}
+
+static void quaternion_from_euler(const float degrees[3], int is_2d, float out[4])
+{
+    if (is_2d)
+    {
+        out[0] = out[1] = 0.0f;
+        out[2] = SDL_sinf(degrees[2] / DEGREES * 0.5f);
+        out[3] = SDL_cosf(degrees[2] / DEGREES * 0.5f);
+        return;
+    }
+
+    float rotation[9];
+    scene_rotation_from_euler(degrees, rotation);
+    quaternion_from_matrix(rotation, out);
+}
+
+static b3Quat to_b3_quaternion(const float q[4])
+{
+    b3Quat r = { { q[0], q[1], q[2] }, q[3] };
+    return r;
+}
+
+static b2Rot to_b2_rotation(const float q[4])
+{
+    return b2MakeRot(2.0f * SDL_atan2f(q[2], q[3]));
 }
 
 static void read_body(PhysicsBody* body)
@@ -403,184 +528,545 @@ static void read_body(PhysicsBody* body)
     }
 }
 
-static void create_body(PhysicsWorld* world, int object_index)
+void physics_default_body(const SceneObject* object, PhysicsBodyDef* out)
 {
-    SceneObject* object = &world->scene->objects[object_index];
-    const ProjectSettings* settings = world->settings;
-    PhysicsBody* body = &world->bodies[world->body_count];
-
-    SDL_zerop(body);
-    body->object = object_index;
-    body->is_2d = object->is_2d;
-    SDL_memcpy(body->current_position, object->position, sizeof(body->current_position));
-
-    int layer = SDL_clamp(object->layer, 0, PROJECT_MAX_LAYERS - 1);
-    uint64_t category = 1ull << layer;
-    uint64_t mask = settings->layer_masks[layer];
-
     // Its physics material's values, or its own without one.
     const PhysicsMaterial* material = assets_physics_material(object->physics_material);
-    float density = material ? material->density : object->density;
-    float friction = material ? material->friction : object->friction;
-    float restitution = material ? material->restitution : object->restitution;
 
-    int is_character = object->is_character;
-    int type = is_character ? SCENE_BODY_DYNAMIC : object->body_type;
+    SDL_zerop(out);
+    out->type = object->body_type;
+    out->collider = object->collider;
+    out->is_trigger = object->is_trigger;
+    out->layer = object->layer;
+    out->density = material ? material->density : object->density;
+    out->friction = material ? material->friction : object->friction;
+    out->restitution = material ? material->restitution : object->restitution;
+    out->gravity_scale = 1.0f;
+}
 
-    float rotation[9];
-    scene_rotation_from_euler(object->rotation, rotation);
-
-    if (object->is_2d)
+static void ensure_world(PhysicsWorld* world, int is_2d)
+{
+    if (is_2d && !world->has_2d)
     {
-        b2BodyDef def = b2DefaultBodyDef();
-        def.type = type == SCENE_BODY_DYNAMIC ? b2_dynamicBody : type == SCENE_BODY_KINEMATIC ? b2_kinematicBody : b2_staticBody;
-        def.position.x = object->position[0];
-        def.position.y = object->position[1];
-        def.rotation = b2MakeRot(object->rotation[2] * SDL_PI_F / 180.0f);
-        def.motionLocks.angularZ = is_character != 0;
-        def.enableSleep = !is_character;
+        b2WorldDef def = b2DefaultWorldDef();
+        def.gravity = to_b2(world->gravity_2d);
+        world->world2 = b2CreateWorld(&def);
+        world->has_2d = 1;
+    }
+    else if (!is_2d && !world->has_3d)
+    {
+        b3WorldDef def = b3DefaultWorldDef();
+        def.gravity = to_b3(world->gravity_3d);
+        world->world3 = b3CreateWorld(&def);
+        world->has_3d = 1;
+    }
+}
 
-        body->body2 = b2CreateBody(world->world2, &def);
+static void create_body_2d(PhysicsWorld* world, int index, PhysicsBody* body, const SceneObject* object)
+{
+    const PhysicsBodyDef* from = &body->def;
 
-        b2ShapeDef shape = b2DefaultShapeDef();
-        shape.density = is_character ? 1.0f : density;
-        shape.material.friction = is_character ? 0.0f : friction;
-        shape.material.restitution = is_character ? 0.0f : restitution;
-        shape.filter.categoryBits = category;
-        shape.filter.maskBits = mask;
+    b2BodyDef def = b2DefaultBodyDef();
+    def.type = from->type == SCENE_BODY_DYNAMIC ? b2_dynamicBody : from->type == SCENE_BODY_KINEMATIC ? b2_kinematicBody : b2_staticBody;
+    def.position = to_b2_pos(body->current_position);
+    def.rotation = to_b2_rotation(body->current_rotation);
+    def.linearDamping = from->linear_damping;
+    def.angularDamping = from->angular_damping;
+    def.gravityScale = from->gravity_scale;
+    def.motionLocks.linearX = (from->locks & PHYSICS_LOCK_MOVE_X) != 0;
+    def.motionLocks.linearY = (from->locks & PHYSICS_LOCK_MOVE_Y) != 0;
+    def.motionLocks.angularZ = (from->locks & PHYSICS_LOCK_TURN_Z) != 0;
+    def.enableSleep = !from->never_sleeps;
+    def.isBullet = from->continuous != 0;
+    def.userData = (void*)(intptr_t)index;
 
-        if (is_character)
+    body->body2 = b2CreateBody(world->world2, &def);
+
+    b2ShapeDef shape = b2DefaultShapeDef();
+    shape.density = from->density;
+    shape.material.friction = from->friction;
+    shape.material.restitution = from->restitution;
+    shape.filter.categoryBits = 1ull << from->layer;
+    shape.filter.maskBits = physics_layers(world, from->layer) | QUERY_CATEGORY;
+    shape.isSensor = from->is_trigger != 0;
+    shape.enableSensorEvents = true;
+    shape.enableContactEvents = true;
+    shape.enableHitEvents = true;
+
+    add_shape_2d(body->body2, object, resolve_collider(object, from->collider, from->type, from->is_trigger), &shape);
+
+    if (from->mass > 0.0f && from->type == SCENE_BODY_DYNAMIC)
+    {
+        b2MassData data = b2Body_GetMassData(body->body2);
+        float ratio = data.mass > 0.0f ? from->mass / data.mass : 0.0f;
+        data.mass = from->mass;
+        data.rotationalInertia *= ratio;
+        b2Body_SetMassData(body->body2, data);
+    }
+}
+
+static void create_body_3d(PhysicsWorld* world, int index, PhysicsBody* body, const SceneObject* object)
+{
+    const PhysicsBodyDef* from = &body->def;
+
+    b3BodyDef def = b3DefaultBodyDef();
+    def.type = from->type == SCENE_BODY_DYNAMIC ? b3_dynamicBody : from->type == SCENE_BODY_KINEMATIC ? b3_kinematicBody : b3_staticBody;
+    def.position = to_b3_pos(body->current_position);
+    def.rotation = to_b3_quaternion(body->current_rotation);
+    def.linearDamping = from->linear_damping;
+    def.angularDamping = from->angular_damping;
+    def.gravityScale = from->gravity_scale;
+    def.motionLocks.linearX = (from->locks & PHYSICS_LOCK_MOVE_X) != 0;
+    def.motionLocks.linearY = (from->locks & PHYSICS_LOCK_MOVE_Y) != 0;
+    def.motionLocks.linearZ = (from->locks & PHYSICS_LOCK_MOVE_Z) != 0;
+    def.motionLocks.angularX = (from->locks & PHYSICS_LOCK_TURN_X) != 0;
+    def.motionLocks.angularY = (from->locks & PHYSICS_LOCK_TURN_Y) != 0;
+    def.motionLocks.angularZ = (from->locks & PHYSICS_LOCK_TURN_Z) != 0;
+    def.enableSleep = !from->never_sleeps;
+    def.isBullet = from->continuous != 0;
+    def.userData = (void*)(intptr_t)index;
+
+    body->body3 = b3CreateBody(world->world3, &def);
+
+    b3ShapeDef shape = b3DefaultShapeDef();
+    shape.density = from->density;
+    shape.baseMaterial.friction = from->friction;
+    shape.baseMaterial.restitution = from->restitution;
+    shape.filter.categoryBits = 1ull << from->layer;
+    shape.filter.maskBits = physics_layers(world, from->layer) | QUERY_CATEGORY;
+    shape.isSensor = from->is_trigger != 0;
+    shape.enableSensorEvents = true;
+    shape.enableContactEvents = true;
+    shape.enableHitEvents = true;
+
+    add_shape_3d(world, body->body3, object, resolve_collider(object, from->collider, from->type, from->is_trigger), &shape);
+
+    if (from->mass > 0.0f && from->type == SCENE_BODY_DYNAMIC)
+    {
+        b3MassData data = b3Body_GetMassData(body->body3);
+        float ratio = data.mass > 0.0f ? from->mass / data.mass : 0.0f;
+        b3Vec3* columns[3] = { &data.inertia.cx, &data.inertia.cy, &data.inertia.cz };
+        data.mass = from->mass;
+
+        for (int i = 0; i < 3; i++)
         {
-            ObjectExtent extent = object_extent(object);
-            float radius = SDL_max(0.05f, extent.half[0]);
-            float segment = SDL_max(0.0f, extent.half[1] - radius);
-            b2Capsule capsule = { { extent.center[0], extent.center[1] - segment }, { extent.center[0], extent.center[1] + segment }, radius };
-            b2CreateCapsuleShape(body->body2, &shape, &capsule);
-
-            world->character = world->body_count;
-            world->character_radius = radius;
-            world->character_half_segment = segment;
-            SDL_memcpy(world->character_center, extent.center, sizeof(world->character_center));
-            world->character_mass = b2Body_GetMass(body->body2);
+            columns[i]->x *= ratio;
+            columns[i]->y *= ratio;
+            columns[i]->z *= ratio;
         }
-        else
+
+        b3Body_SetMassData(body->body3, data);
+    }
+}
+
+int physics_set_body(PhysicsWorld* world, int index, const PhysicsBodyDef* def)
+{
+    if (!world || index < 0 || index >= world->scene->count || def->type == SCENE_BODY_NONE)
+    {
+        return 0;
+    }
+
+    const SceneObject* object = &world->scene->objects[index];
+    PhysicsBody* body = &world->bodies[index];
+    int is_2d = object->is_2d != 0;
+    int replaces = body->exists && body->is_2d == is_2d;
+    PhysicsBodyDef wanted = *def; // it may be the current one's
+    Vec3 velocity = physics_velocity(world, index);
+    Vec3 angular_velocity = physics_angular_velocity(world, index);
+    PhysicsBody previous = *body;
+
+    physics_remove_body(world, index);
+    ensure_world(world, is_2d);
+
+    *body = previous;
+    body->exists = 1;
+    body->enabled = 1;
+    body->is_2d = is_2d;
+    body->def = wanted;
+    body->def.layer = SDL_clamp(wanted.layer, 0, PROJECT_MAX_LAYERS - 1);
+
+    // In place of another, it goes on from where that one was : between two steps, the scene is somewhere behind.
+    if (!replaces)
+    {
+        SDL_memcpy(body->current_position, object->position, sizeof(body->current_position));
+        quaternion_from_euler(object->rotation, is_2d, body->current_rotation);
+    }
+
+    if (is_2d)
+    {
+        create_body_2d(world, index, body, object);
+    }
+    else
+    {
+        create_body_3d(world, index, body, object);
+    }
+
+    if (replaces)
+    {
+        physics_set_velocity(world, index, velocity);
+        physics_set_angular_velocity(world, index, angular_velocity);
+    }
+    else
+    {
+        read_body(body);
+        SDL_memcpy(body->previous_position, body->current_position, sizeof(body->previous_position));
+        SDL_memcpy(body->previous_rotation, body->current_rotation, sizeof(body->previous_rotation));
+    }
+
+    return 1;
+}
+
+static void end_contacts(PhysicsWorld* world, int object);
+
+void physics_remove_body(PhysicsWorld* world, int object)
+{
+    PhysicsBody* body = find_body(world, object);
+
+    if (!body)
+    {
+        return;
+    }
+
+    end_contacts(world, object);
+
+    if (body->is_2d)
+    {
+        b2DestroyBody(body->body2);
+    }
+    else
+    {
+        b3DestroyBody(body->body3);
+    }
+
+    body->exists = 0;
+}
+
+const PhysicsBodyDef* physics_body(const PhysicsWorld* world, int object)
+{
+    const PhysicsBody* body = find_body(world, object);
+    return body ? &body->def : NULL;
+}
+
+void physics_enable_body(PhysicsWorld* world, int object, int enabled)
+{
+    PhysicsBody* body = find_body(world, object);
+
+    if (!body || body->enabled == (enabled != 0))
+    {
+        return;
+    }
+
+    body->enabled = enabled != 0;
+
+    if (!enabled)
+    {
+        end_contacts(world, object);
+    }
+
+    if (body->is_2d)
+    {
+        (enabled ? b2Body_Enable : b2Body_Disable)(body->body2);
+    }
+    else
+    {
+        (enabled ? b3Body_Enable : b3Body_Disable)(body->body3);
+    }
+}
+
+void physics_teleport(PhysicsWorld* world, int object, const float position[3], const float rotation[3])
+{
+    PhysicsBody* body = find_body(world, object);
+
+    if (!body)
+    {
+        return;
+    }
+
+    // No trip from where it was : both ends of the interpolation are there.
+    if (position)
+    {
+        SDL_memcpy(body->current_position, position, sizeof(body->current_position));
+        SDL_memcpy(body->previous_position, position, sizeof(body->previous_position));
+    }
+
+    if (rotation)
+    {
+        quaternion_from_euler(rotation, body->is_2d, body->current_rotation);
+        SDL_memcpy(body->previous_rotation, body->current_rotation, sizeof(body->previous_rotation));
+    }
+
+    if (body->is_2d)
+    {
+        b2Body_SetTransform(body->body2, to_b2_pos(body->current_position), to_b2_rotation(body->current_rotation));
+        b2Body_SetAwake(body->body2, true);
+    }
+    else
+    {
+        b3Body_SetTransform(body->body3, to_b3_pos(body->current_position), to_b3_quaternion(body->current_rotation));
+        b3Body_SetAwake(body->body3, true);
+    }
+}
+
+void physics_move_to(PhysicsWorld* world, int object, const float position[3], const float rotation[3], float time_step)
+{
+    PhysicsBody* body = find_body(world, object);
+
+    if (!body || time_step <= 0.0f)
+    {
+        return;
+    }
+
+    float q[4];
+
+    if (rotation)
+    {
+        quaternion_from_euler(rotation, body->is_2d, q);
+    }
+    else
+    {
+        SDL_memcpy(q, body->current_rotation, sizeof(q));
+    }
+
+    const float* p = position ? position : body->current_position;
+
+    if (body->is_2d)
+    {
+        b2WorldTransform target = { to_b2_pos(p), to_b2_rotation(q) };
+        b2Body_SetTargetTransform(body->body2, target, time_step, true);
+    }
+    else
+    {
+        b3WorldTransform target = { to_b3_pos(p), to_b3_quaternion(q) };
+        b3Body_SetTargetTransform(body->body3, target, time_step, true);
+    }
+}
+
+Vec3 physics_velocity(const PhysicsWorld* world, int object)
+{
+    const PhysicsBody* body = find_body(world, object);
+
+    if (!body)
+    {
+        return vec3(0.0f, 0.0f, 0.0f);
+    }
+
+    if (body->is_2d)
+    {
+        b2Vec2 v = b2Body_GetLinearVelocity(body->body2);
+        return vec3(v.x, v.y, 0.0f);
+    }
+
+    b3Vec3 v = b3Body_GetLinearVelocity(body->body3);
+    return vec3(v.x, v.y, v.z);
+}
+
+Vec3 physics_velocity_at(const PhysicsWorld* world, int object, Vec3 point)
+{
+    const PhysicsBody* body = find_body(world, object);
+
+    if (!body)
+    {
+        return vec3(0.0f, 0.0f, 0.0f);
+    }
+
+    if (body->is_2d)
+    {
+        b2Vec2 v = b2Body_GetWorldPointVelocity(body->body2, to_b2_pos(&point.x));
+        return vec3(v.x, v.y, 0.0f);
+    }
+
+    b3Vec3 v = b3Body_GetWorldPointVelocity(body->body3, to_b3_pos(&point.x));
+    return vec3(v.x, v.y, v.z);
+}
+
+Vec3 physics_angular_velocity(const PhysicsWorld* world, int object)
+{
+    const PhysicsBody* body = find_body(world, object);
+
+    if (!body)
+    {
+        return vec3(0.0f, 0.0f, 0.0f);
+    }
+
+    if (body->is_2d)
+    {
+        return vec3(0.0f, 0.0f, b2Body_GetAngularVelocity(body->body2) * DEGREES);
+    }
+
+    b3Vec3 v = b3Body_GetAngularVelocity(body->body3);
+    return vec3(v.x * DEGREES, v.y * DEGREES, v.z * DEGREES);
+}
+
+void physics_set_velocity(PhysicsWorld* world, int object, Vec3 velocity)
+{
+    const PhysicsBody* body = find_body(world, object);
+
+    if (body && body->is_2d)
+    {
+        b2Body_SetLinearVelocity(body->body2, to_b2(velocity));
+    }
+    else if (body)
+    {
+        b3Body_SetLinearVelocity(body->body3, to_b3(velocity));
+    }
+}
+
+void physics_set_angular_velocity(PhysicsWorld* world, int object, Vec3 velocity)
+{
+    const PhysicsBody* body = find_body(world, object);
+
+    if (body && body->is_2d)
+    {
+        b2Body_SetAngularVelocity(body->body2, velocity.z / DEGREES);
+    }
+    else if (body)
+    {
+        b3Body_SetAngularVelocity(body->body3, to_b3(vec3_scale(velocity, 1.0f / DEGREES)));
+    }
+}
+
+float physics_mass(const PhysicsWorld* world, int object)
+{
+    const PhysicsBody* body = find_body(world, object);
+
+    if (!body || body->def.type != SCENE_BODY_DYNAMIC)
+    {
+        return 0.0f;
+    }
+
+    return body->is_2d ? b2Body_GetMass(body->body2) : b3Body_GetMass(body->body3);
+}
+
+void physics_add_impulse(PhysicsWorld* world, int object, Vec3 impulse, const Vec3* point)
+{
+    const PhysicsBody* body = find_body(world, object);
+
+    if (body && body->is_2d)
+    {
+        b2Pos at = point ? to_b2_pos(&point->x) : b2Body_GetWorldCenter(body->body2);
+        b2Body_ApplyLinearImpulse(body->body2, to_b2(impulse), at, true);
+    }
+    else if (body)
+    {
+        b3Pos at = point ? to_b3_pos(&point->x) : b3Body_GetWorldCenterOfMass(body->body3);
+        b3Body_ApplyLinearImpulse(body->body3, to_b3(impulse), at, true);
+    }
+}
+
+void physics_add_force(PhysicsWorld* world, int object, Vec3 force, const Vec3* point)
+{
+    const PhysicsBody* body = find_body(world, object);
+
+    if (body && body->is_2d)
+    {
+        b2Pos at = point ? to_b2_pos(&point->x) : b2Body_GetWorldCenter(body->body2);
+        b2Body_ApplyForce(body->body2, to_b2(force), at, true);
+    }
+    else if (body)
+    {
+        b3Pos at = point ? to_b3_pos(&point->x) : b3Body_GetWorldCenterOfMass(body->body3);
+        b3Body_ApplyForce(body->body3, to_b3(force), at, true);
+    }
+}
+
+void physics_add_torque(PhysicsWorld* world, int object, Vec3 torque)
+{
+    const PhysicsBody* body = find_body(world, object);
+
+    if (body && body->is_2d)
+    {
+        b2Body_ApplyTorque(body->body2, torque.z, true);
+    }
+    else if (body)
+    {
+        b3Body_ApplyTorque(body->body3, to_b3(torque), true);
+    }
+}
+
+void physics_add_angular_impulse(PhysicsWorld* world, int object, Vec3 impulse)
+{
+    const PhysicsBody* body = find_body(world, object);
+
+    if (body && body->is_2d)
+    {
+        b2Body_ApplyAngularImpulse(body->body2, impulse.z, true);
+    }
+    else if (body)
+    {
+        b3Body_ApplyAngularImpulse(body->body3, to_b3(impulse), true);
+    }
+}
+
+Vec3 physics_gravity(const PhysicsWorld* world, int is_2d)
+{
+    return world ? (is_2d ? world->gravity_2d : world->gravity_3d) : vec3(0.0f, 0.0f, 0.0f);
+}
+
+void physics_set_gravity(PhysicsWorld* world, int is_2d, Vec3 gravity)
+{
+    if (!world)
+    {
+        return;
+    }
+
+    if (is_2d)
+    {
+        world->gravity_2d = vec3(gravity.x, gravity.y, 0.0f);
+
+        if (world->has_2d)
         {
-            add_shape_2d(body->body2, object, &shape);
+            b2World_SetGravity(world->world2, to_b2(gravity));
         }
     }
     else
     {
-        float q[4];
-        quaternion_from_matrix(rotation, q);
+        world->gravity_3d = gravity;
 
-        b3BodyDef def = b3DefaultBodyDef();
-        def.type = type == SCENE_BODY_DYNAMIC ? b3_dynamicBody : type == SCENE_BODY_KINEMATIC ? b3_kinematicBody : b3_staticBody;
-        def.position.x = object->position[0];
-        def.position.y = object->position[1];
-        def.position.z = object->position[2];
-        def.rotation.v.x = q[0];
-        def.rotation.v.y = q[1];
-        def.rotation.v.z = q[2];
-        def.rotation.s = q[3];
-        def.motionLocks.angularX = is_character != 0;
-        def.motionLocks.angularY = is_character != 0;
-        def.motionLocks.angularZ = is_character != 0;
-        def.enableSleep = !is_character;
-
-        body->body3 = b3CreateBody(world->world3, &def);
-
-        b3ShapeDef shape = b3DefaultShapeDef();
-        shape.density = is_character ? 1.0f : density;
-        shape.baseMaterial.friction = is_character ? 0.0f : friction;
-        shape.baseMaterial.restitution = is_character ? 0.0f : restitution;
-        shape.filter.categoryBits = category;
-        shape.filter.maskBits = mask;
-
-        if (is_character)
+        if (world->has_3d)
         {
-            ObjectExtent extent = object_extent(object);
-            float radius = SDL_max(0.05f, SDL_max(extent.half[0], extent.half[2]));
-            float segment = SDL_max(0.0f, extent.half[1] - radius);
-
-            b3Capsule capsule = {
-                { extent.center[0], extent.center[1] - segment, extent.center[2] },
-                { extent.center[0], extent.center[1] + segment, extent.center[2] },
-                radius
-            };
-
-            // A character's mass comes from the project, not from its capsule's volume.
-            float volume = SDL_PI_F * radius * radius * (segment * 2.0f + radius * 4.0f / 3.0f);
-            shape.density = settings->character_mass / SDL_max(volume, 1e-4f);
-
-            b3CreateCapsuleShape(body->body3, &shape, &capsule);
-
-            world->character = world->body_count;
-            world->character_radius = radius;
-            world->character_half_segment = segment;
-            SDL_memcpy(world->character_center, extent.center, sizeof(world->character_center));
-            world->character_mass = b3Body_GetMass(body->body3);
-        }
-        else
-        {
-            add_shape_3d(world, body->body3, object, &shape);
+            b3World_SetGravity(world->world3, to_b3(gravity));
         }
     }
-
-    read_body(body);
-    SDL_memcpy(body->previous_position, body->current_position, sizeof(body->previous_position));
-    SDL_memcpy(body->previous_rotation, body->current_rotation, sizeof(body->previous_rotation));
-
-    world->body_count++;
 }
+
+// --- The world ----------------------------------------------------------------------------------
 
 PhysicsWorld* physics_create(Scene* scene, const ProjectSettings* settings)
 {
     PhysicsWorld* world = SDL_calloc(1, sizeof(PhysicsWorld));
+
+    if (!world)
+    {
+        return NULL;
+    }
+
     world->scene = scene;
     world->settings = settings;
-    world->character = -1;
-    world->bodies = SDL_malloc(sizeof(PhysicsBody) * (size_t)SDL_max(1, scene->count));
-    world->collisions = SDL_malloc(sizeof(CollisionData) * (size_t)SDL_max(1, scene->count));
+    world->gravity_3d = vec3(settings->gravity_3d[0], settings->gravity_3d[1], settings->gravity_3d[2]);
+    world->gravity_2d = vec3(settings->gravity_2d[0], settings->gravity_2d[1], 0.0f);
+    world->bodies = SDL_calloc(SCENE_MAX_OBJECTS, sizeof(PhysicsBody));
+
+    if (!world->bodies)
+    {
+        SDL_free(world);
+        return NULL;
+    }
+
+    int count = 0;
 
     for (int i = 0; i < scene->count; i++)
     {
         const SceneObject* object = &scene->objects[i];
 
-        if (object->body_type != SCENE_BODY_NONE || object->is_character)
+        if (object->body_type != SCENE_BODY_NONE && object->state == SCENE_OBJECT_ACTIVE)
         {
-            world->has_2d |= object->is_2d;
-            world->has_3d |= !object->is_2d;
+            PhysicsBodyDef def;
+            physics_default_body(object, &def);
+            count += physics_set_body(world, i, &def);
         }
     }
 
-    if (world->has_3d)
-    {
-        b3WorldDef def = b3DefaultWorldDef();
-        def.gravity.x = settings->gravity_3d[0];
-        def.gravity.y = settings->gravity_3d[1];
-        def.gravity.z = settings->gravity_3d[2];
-        world->world3 = b3CreateWorld(&def);
-    }
-
-    if (world->has_2d)
-    {
-        b2WorldDef def = b2DefaultWorldDef();
-        def.gravity.x = settings->gravity_2d[0];
-        def.gravity.y = settings->gravity_2d[1];
-        world->world2 = b2CreateWorld(&def);
-    }
-
-    for (int i = 0; i < scene->count; i++)
-    {
-        const SceneObject* object = &scene->objects[i];
-
-        if (object->body_type != SCENE_BODY_NONE || object->is_character)
-        {
-            create_body(world, i);
-        }
-    }
-
-    DEBUG_LOG("[physics] created : %d bodies\n", world->body_count);
+    DEBUG_LOG("[physics] created : %d bodies\n", count);
 
     return world;
 }
@@ -607,366 +1093,313 @@ void physics_destroy(PhysicsWorld* world)
         assets_release_collision(world->collisions[i].data, world->collisions[i].kind);
     }
 
+    SDL_free(world->contacts);
+    SDL_free(world->touching);
     SDL_free(world->collisions);
     SDL_free(world->bodies);
     SDL_free(world);
 }
 
-// --- The character controller -------------------------------------------------------------------
+// --- Contacts -----------------------------------------------------------------------------------
 
-typedef struct
+static void add_contact(PhysicsWorld* world, const PhysicsContact* contact)
 {
-    b3BodyId self;
-    int hit;
-    float fraction;
-    b3Vec3 normal;
-    b3Pos point;
-    b3BodyId body;
-} GroundProbe3;
-
-static float ground_callback_3d(b3ShapeId shape, b3Pos point, b3Vec3 normal, float fraction, uint64_t material, int triangle, int child, void* context)
-{
-    (void)material;
-    (void)triangle;
-    (void)child;
-
-    GroundProbe3* probe = context;
-    b3BodyId body = b3Shape_GetBody(shape);
-
-    if (B3_ID_EQUALS(body, probe->self))
+    if (grow((void**)&world->contacts, world->contact_count, &world->contact_capacity, sizeof(PhysicsContact)))
     {
-        return -1.0f;
+        world->contacts[world->contact_count++] = *contact;
+    }
+}
+
+static void begin_touching(PhysicsWorld* world, const PhysicsContact* contact)
+{
+    if (!grow((void**)&world->touching, world->touching_count, &world->touching_capacity, sizeof(Touching)))
+    {
+        return;
     }
 
-    if (!probe->hit || fraction < probe->fraction)
+    Touching* touching = &world->touching[world->touching_count++];
+    touching->objects[0] = contact->objects[0];
+    touching->objects[1] = contact->objects[1];
+    touching->is_trigger = contact->is_trigger;
+    add_contact(world, contact);
+}
+
+// Something came into a trigger. Not the ground it's standing in : neither would ever move.
+static void enter_trigger(PhysicsWorld* world, int trigger, int visitor)
+{
+    if (world->bodies[trigger].def.type == SCENE_BODY_STATIC && world->bodies[visitor].def.type == SCENE_BODY_STATIC)
     {
-        probe->hit = 1;
-        probe->fraction = fraction;
-        probe->normal = normal;
-        probe->point = point;
-        probe->body = body;
+        return;
     }
 
-    return fraction;
+    PhysicsContact contact;
+    SDL_zero(contact);
+    contact.begin = 1;
+    contact.is_trigger = 1;
+    contact.objects[0] = trigger;
+    contact.objects[1] = visitor;
+    begin_touching(world, &contact);
 }
 
-static float vector_length(b3Vec3 v)
+static void end_touching(PhysicsWorld* world, int index)
 {
-    return SDL_sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+    PhysicsContact contact;
+    SDL_zero(contact);
+    contact.objects[0] = world->touching[index].objects[0];
+    contact.objects[1] = world->touching[index].objects[1];
+    contact.is_trigger = world->touching[index].is_trigger;
+    add_contact(world, &contact);
+
+    world->touching[index] = world->touching[--world->touching_count];
 }
 
-static float vector_dot(b3Vec3 a, b3Vec3 b)
+// What a library says ended. Already known, if it ended because one of them was removed.
+static void find_and_end_touching(PhysicsWorld* world, int a, int b, int is_trigger)
 {
-    return a.x * b.x + a.y * b.y + a.z * b.z;
-}
-
-static b3Vec3 vector_add_scaled(b3Vec3 a, b3Vec3 b, float s)
-{
-    b3Vec3 r = { a.x + b.x * s, a.y + b.y * s, a.z + b.z * s };
-    return r;
-}
-
-static b3Vec3 vector_clamp_length(b3Vec3 v, float max_length)
-{
-    float length = vector_length(v);
-
-    if (length > max_length && length > 0.0f)
+    for (int i = 0; i < world->touching_count; i++)
     {
-        float s = max_length / length;
-        b3Vec3 r = { v.x * s, v.y * s, v.z * s };
-        return r;
-    }
+        const Touching* t = &world->touching[i];
 
-    return v;
-}
-
-static void character_step_3d(PhysicsWorld* world, const CharacterInput* input, float dt)
-{
-    const ProjectSettings* s = world->settings;
-    PhysicsBody* body = &world->bodies[world->character];
-    b3BodyId id = body->body3;
-    const SceneObject* object = &world->scene->objects[body->object];
-
-    b3Vec3 gravity = { s->gravity_3d[0], s->gravity_3d[1], s->gravity_3d[2] };
-    float gravity_length = vector_length(gravity);
-    b3Vec3 up = { 0.0f, 1.0f, 0.0f };
-
-    if (gravity_length > 1e-4f)
-    {
-        up.x = -gravity.x / gravity_length;
-        up.y = -gravity.y / gravity_length;
-        up.z = -gravity.z / gravity_length;
-    }
-
-    b3Pos position = b3Body_GetPosition(id);
-    b3Vec3 velocity = b3Body_GetLinearVelocity(id);
-    float m = world->character_mass;
-
-    // Is there walkable ground right under the capsule's lower sphere ?
-    float radius = world->character_radius;
-    b3Pos foot = {
-        position.x + world->character_center[0] - up.x * world->character_half_segment,
-        position.y + world->character_center[1] - up.y * world->character_half_segment,
-        position.z + world->character_center[2] - up.z * world->character_half_segment
-    };
-
-    float probe_distance = radius * 0.1f + 0.12f;
-    b3Vec3 proxy_point = { 0.0f, 0.0f, 0.0f };
-    b3ShapeProxy proxy = { &proxy_point, 1, radius * 0.9f };
-    b3Vec3 translation = { -up.x * probe_distance, -up.y * probe_distance, -up.z * probe_distance };
-
-    int layer = SDL_clamp(object->layer, 0, PROJECT_MAX_LAYERS - 1);
-
-    b3QueryFilter filter = b3DefaultQueryFilter();
-    filter.categoryBits = 1ull << layer;
-    filter.maskBits = s->layer_masks[layer];
-
-    GroundProbe3 probe;
-    SDL_zero(probe);
-    probe.self = id;
-    b3World_CastShape(world->world3, foot, &proxy, translation, filter, ground_callback_3d, &probe);
-
-    float min_up = SDL_cosf(s->character_max_slope * SDL_PI_F / 180.0f);
-
-    world->jump_cooldown = SDL_max(0.0f, world->jump_cooldown - dt);
-    world->character_grounded = probe.hit && vector_dot(probe.normal, up) >= min_up && world->jump_cooldown <= 0.0f;
-
-    float speed = s->character_speed * (input->sprint ? s->character_sprint_multiplier : 1.0f);
-    b3Vec3 desired = { input->move[0] * speed, input->move[1] * speed, input->move[2] * speed };
-    b3Vec3 delta;
-
-    if (world->character_grounded)
-    {
-        b3Vec3 n = probe.normal;
-        b3Vec3 ground_velocity = b3Body_GetWorldPointVelocity(probe.body, probe.point);
-
-        // The desired velocity along the ground's slope, relative to the ground (moving platforms).
-        float desired_speed = vector_length(desired);
-        b3Vec3 tangent = vector_add_scaled(desired, n, -vector_dot(desired, n));
-        float tangent_length = vector_length(tangent);
-
-        if (tangent_length > 1e-5f)
+        if (t->is_trigger == is_trigger && ((t->objects[0] == a && t->objects[1] == b) || (t->objects[0] == b && t->objects[1] == a)))
         {
-            float scale = desired_speed / tangent_length;
-            tangent.x *= scale;
-            tangent.y *= scale;
-            tangent.z *= scale;
+            end_touching(world, i);
+            return;
+        }
+    }
+}
+
+static void end_contacts(PhysicsWorld* world, int object)
+{
+    for (int i = world->touching_count - 1; i >= 0; i--)
+    {
+        if (world->touching[i].objects[0] == object || world->touching[i].objects[1] == object)
+        {
+            end_touching(world, i);
+        }
+    }
+}
+
+int physics_next_contact(PhysicsWorld* world, PhysicsContact* out_contact)
+{
+    if (!world || world->contact_first == world->contact_count)
+    {
+        if (world)
+        {
+            world->contact_first = world->contact_count = 0;
         }
 
-        b3Vec3 relative = { velocity.x - ground_velocity.x, velocity.y - ground_velocity.y, velocity.z - ground_velocity.z };
-        b3Vec3 change = { tangent.x - relative.x, tangent.y - relative.y, tangent.z - relative.z };
-        change = vector_add_scaled(change, n, -vector_dot(change, n));
-        delta = vector_clamp_length(change, s->character_acceleration * dt);
+        return 0;
+    }
 
-        // Gravity's pull along the slope, cancelled : standing still on a slope doesn't slide.
-        b3Vec3 slope_gravity = vector_add_scaled(gravity, n, -vector_dot(gravity, n));
-        delta = vector_add_scaled(delta, slope_gravity, -dt);
+    *out_contact = world->contacts[world->contact_first++];
+    return 1;
+}
 
-        // Newton's third law : what the character pushes off from gets pushed back.
-        if (b3Body_GetType(probe.body) == b3_dynamicBody)
+static int object_of_3d(b3ShapeId shape)
+{
+    return (int)(intptr_t)b3Body_GetUserData(b3Shape_GetBody(shape));
+}
+
+static int object_of_2d(b2ShapeId shape)
+{
+    return (int)(intptr_t)b2Body_GetUserData(b2Shape_GetBody(shape));
+}
+
+static void read_contacts_3d(PhysicsWorld* world)
+{
+    b3ContactEvents contacts = b3World_GetContactEvents(world->world3);
+    b3SensorEvents sensors = b3World_GetSensorEvents(world->world3);
+
+    for (int i = 0; i < contacts.endCount; i++)
+    {
+        const b3ContactEndTouchEvent* event = &contacts.endEvents[i];
+
+        if (b3Shape_IsValid(event->shapeIdA) && b3Shape_IsValid(event->shapeIdB))
         {
-            b3Vec3 reaction = { -delta.x * m, -delta.y * m, -delta.z * m };
-            b3Body_ApplyLinearImpulse(probe.body, reaction, probe.point, true);
+            find_and_end_touching(world, object_of_3d(event->shapeIdA), object_of_3d(event->shapeIdB), 0);
+        }
+    }
+
+    for (int i = 0; i < sensors.endCount; i++)
+    {
+        const b3SensorEndTouchEvent* event = &sensors.endEvents[i];
+
+        if (b3Shape_IsValid(event->sensorShapeId) && b3Shape_IsValid(event->visitorShapeId))
+        {
+            find_and_end_touching(world, object_of_3d(event->sensorShapeId), object_of_3d(event->visitorShapeId), 1);
+        }
+    }
+
+    for (int i = 0; i < contacts.beginCount; i++)
+    {
+        const b3ContactBeginTouchEvent* event = &contacts.beginEvents[i];
+
+        if (!b3Shape_IsValid(event->shapeIdA) || !b3Shape_IsValid(event->shapeIdB))
+        {
+            continue;
         }
 
-        if (input->jump)
-        {
-            float up_speed = vector_dot(velocity, up);
-            float boost = s->character_jump_speed - up_speed;
+        PhysicsContact contact;
+        SDL_zero(contact);
+        contact.begin = 1;
+        contact.objects[0] = object_of_3d(event->shapeIdA);
+        contact.objects[1] = object_of_3d(event->shapeIdB);
 
-            if (boost > 0.0f)
+        if (b3Contact_IsValid(event->contactId))
+        {
+            b3ContactData data = b3Contact_GetData(event->contactId);
+            const b3Manifold* manifold = data.manifoldCount > 0 ? data.manifolds : NULL;
+
+            if (manifold && manifold->pointCount > 0)
             {
-                delta = vector_add_scaled(delta, up, boost);
-                world->jump_cooldown = JUMP_COOLDOWN;
-                world->character_grounded = 0;
+                b3Pos center = b3Body_GetWorldCenterOfMass(b3Shape_GetBody(event->shapeIdA));
+                contact.normal = vec3(manifold->normal.x, manifold->normal.y, manifold->normal.z);
+
+                for (int p = 0; p < manifold->pointCount; p++)
+                {
+                    const b3ManifoldPoint* point = &manifold->points[p];
+                    float weight = 1.0f / (float)manifold->pointCount;
+                    contact.point.x += (center.x + point->anchorA.x) * weight;
+                    contact.point.y += (center.y + point->anchorA.y) * weight;
+                    contact.point.z += (center.z + point->anchorA.z) * weight;
+                    contact.speed = SDL_max(contact.speed, -point->normalVelocity);
+                }
             }
         }
-    }
-    else
-    {
-        // In the air : gravity does its work, and the player only steers a little.
-        b3Vec3 horizontal = vector_add_scaled(velocity, up, -vector_dot(velocity, up));
-        b3Vec3 change = { desired.x - horizontal.x, desired.y - horizontal.y, desired.z - horizontal.z };
-        delta = vector_clamp_length(change, s->character_acceleration * s->character_air_control * dt);
+
+        begin_touching(world, &contact);
     }
 
-    b3Vec3 impulse = { delta.x * m, delta.y * m, delta.z * m };
-    b3Body_ApplyLinearImpulseToCenter(id, impulse, true);
-}
-
-typedef struct
-{
-    b2BodyId self;
-    int hit;
-    float fraction;
-    b2Vec2 normal;
-    b2Pos point;
-    b2BodyId body;
-} GroundProbe2;
-
-static float ground_callback_2d(b2ShapeId shape, b2Pos point, b2Vec2 normal, float fraction, void* context)
-{
-    GroundProbe2* probe = context;
-    b2BodyId body = b2Shape_GetBody(shape);
-
-    if (B2_ID_EQUALS(body, probe->self))
+    for (int i = 0; i < sensors.beginCount; i++)
     {
-        return -1.0f;
-    }
+        const b3SensorBeginTouchEvent* event = &sensors.beginEvents[i];
 
-    if (!probe->hit || fraction < probe->fraction)
-    {
-        probe->hit = 1;
-        probe->fraction = fraction;
-        probe->normal = normal;
-        probe->point = point;
-        probe->body = body;
-    }
-
-    return fraction;
-}
-
-static void character_step_2d(PhysicsWorld* world, const CharacterInput* input, float dt)
-{
-    const ProjectSettings* s = world->settings;
-    PhysicsBody* body = &world->bodies[world->character];
-    b2BodyId id = body->body2;
-    const SceneObject* object = &world->scene->objects[body->object];
-
-    b2Vec2 gravity = { s->gravity_2d[0], s->gravity_2d[1] };
-    float gravity_length = SDL_sqrtf(gravity.x * gravity.x + gravity.y * gravity.y);
-    b2Vec2 up = { 0.0f, 1.0f };
-
-    if (gravity_length > 1e-4f)
-    {
-        up.x = -gravity.x / gravity_length;
-        up.y = -gravity.y / gravity_length;
-    }
-
-    b2Pos position = b2Body_GetPosition(id);
-    b2Vec2 velocity = b2Body_GetLinearVelocity(id);
-    float m = world->character_mass;
-    float radius = world->character_radius;
-
-    b2Pos foot = {
-        position.x + world->character_center[0] - up.x * world->character_half_segment,
-        position.y + world->character_center[1] - up.y * world->character_half_segment
-    };
-
-    float probe_distance = radius * 0.1f + 0.08f;
-    b2Vec2 point = { 0.0f, 0.0f };
-    b2ShapeProxy proxy = b2MakeProxy(&point, 1, radius * 0.9f);
-    b2Vec2 translation = { -up.x * probe_distance, -up.y * probe_distance };
-
-    int layer = SDL_clamp(object->layer, 0, PROJECT_MAX_LAYERS - 1);
-    b2QueryFilter filter = b2DefaultQueryFilter();
-    filter.categoryBits = 1ull << layer;
-    filter.maskBits = s->layer_masks[layer];
-
-    GroundProbe2 probe;
-    SDL_zero(probe);
-    probe.self = id;
-    b2World_CastShape(world->world2, foot, &proxy, translation, filter, ground_callback_2d, &probe);
-
-    float min_up = SDL_cosf(s->character_max_slope * SDL_PI_F / 180.0f);
-
-    world->jump_cooldown = SDL_max(0.0f, world->jump_cooldown - dt);
-    world->character_grounded = probe.hit && (probe.normal.x * up.x + probe.normal.y * up.y) >= min_up && world->jump_cooldown <= 0.0f;
-
-    float speed = s->character_speed * (input->sprint ? s->character_sprint_multiplier : 1.0f);
-    float desired = input->move[0] * speed;
-    b2Vec2 delta = { 0.0f, 0.0f };
-
-    if (world->character_grounded)
-    {
-        b2Vec2 n = probe.normal;
-        b2Vec2 tangent = { n.y, -n.x }; // along the ground, toward +X
-        b2Vec2 ground_velocity = b2Body_GetWorldPointVelocity(probe.body, probe.point);
-
-        float along = (velocity.x - ground_velocity.x) * tangent.x + (velocity.y - ground_velocity.y) * tangent.y;
-        float change = SDL_clamp(desired - along, -s->character_acceleration * dt, s->character_acceleration * dt);
-
-        // Plus what cancels gravity's pull along the slope.
-        float slope_gravity = gravity.x * tangent.x + gravity.y * tangent.y;
-        change -= slope_gravity * dt;
-
-        delta.x = tangent.x * change;
-        delta.y = tangent.y * change;
-
-        if (b2Body_GetType(probe.body) == b2_dynamicBody)
+        if (b3Shape_IsValid(event->sensorShapeId) && b3Shape_IsValid(event->visitorShapeId))
         {
-            b2Vec2 reaction = { -delta.x * m, -delta.y * m };
-            b2Body_ApplyLinearImpulse(probe.body, reaction, probe.point, true);
+            enter_trigger(world, object_of_3d(event->sensorShapeId), object_of_3d(event->visitorShapeId));
+        }
+    }
+}
+
+static void read_contacts_2d(PhysicsWorld* world)
+{
+    b2ContactEvents contacts = b2World_GetContactEvents(world->world2);
+    b2SensorEvents sensors = b2World_GetSensorEvents(world->world2);
+
+    for (int i = 0; i < contacts.endCount; i++)
+    {
+        const b2ContactEndTouchEvent* event = &contacts.endEvents[i];
+
+        if (b2Shape_IsValid(event->shapeIdA) && b2Shape_IsValid(event->shapeIdB))
+        {
+            find_and_end_touching(world, object_of_2d(event->shapeIdA), object_of_2d(event->shapeIdB), 0);
+        }
+    }
+
+    for (int i = 0; i < sensors.endCount; i++)
+    {
+        const b2SensorEndTouchEvent* event = &sensors.endEvents[i];
+
+        if (b2Shape_IsValid(event->sensorShapeId) && b2Shape_IsValid(event->visitorShapeId))
+        {
+            find_and_end_touching(world, object_of_2d(event->sensorShapeId), object_of_2d(event->visitorShapeId), 1);
+        }
+    }
+
+    for (int i = 0; i < contacts.beginCount; i++)
+    {
+        const b2ContactBeginTouchEvent* event = &contacts.beginEvents[i];
+
+        if (!b2Shape_IsValid(event->shapeIdA) || !b2Shape_IsValid(event->shapeIdB))
+        {
+            continue;
         }
 
-        if (input->jump)
-        {
-            float up_speed = velocity.x * up.x + velocity.y * up.y;
-            float boost = s->character_jump_speed - up_speed;
+        PhysicsContact contact;
+        SDL_zero(contact);
+        contact.begin = 1;
+        contact.objects[0] = object_of_2d(event->shapeIdA);
+        contact.objects[1] = object_of_2d(event->shapeIdB);
 
-            if (boost > 0.0f)
+        if (b2Contact_IsValid(event->contactId))
+        {
+            b2Manifold manifold = b2Contact_GetData(event->contactId).manifold;
+            b2Pos center = b2Body_GetWorldCenter(b2Shape_GetBody(event->shapeIdA));
+            contact.normal = vec3(manifold.normal.x, manifold.normal.y, 0.0f);
+
+            for (int p = 0; p < manifold.pointCount; p++)
             {
-                delta.x += up.x * boost;
-                delta.y += up.y * boost;
-                world->jump_cooldown = JUMP_COOLDOWN;
-                world->character_grounded = 0;
+                const b2ManifoldPoint* point = &manifold.points[p];
+                float weight = 1.0f / (float)manifold.pointCount;
+                contact.point.x += (center.x + point->anchorA.x) * weight;
+                contact.point.y += (center.y + point->anchorA.y) * weight;
+                contact.speed = SDL_max(contact.speed, -point->normalVelocity);
             }
         }
-    }
-    else
-    {
-        float limit = s->character_acceleration * s->character_air_control * dt;
-        float change = SDL_clamp(desired - velocity.x, -limit, limit);
-        delta.x = change;
+
+        begin_touching(world, &contact);
     }
 
-    b2Vec2 impulse = { delta.x * m, delta.y * m };
-    b2Body_ApplyLinearImpulseToCenter(id, impulse, true);
+    for (int i = 0; i < sensors.beginCount; i++)
+    {
+        const b2SensorBeginTouchEvent* event = &sensors.beginEvents[i];
+
+        if (b2Shape_IsValid(event->sensorShapeId) && b2Shape_IsValid(event->visitorShapeId))
+        {
+            enter_trigger(world, object_of_2d(event->sensorShapeId), object_of_2d(event->visitorShapeId));
+        }
+    }
 }
 
-void physics_step(PhysicsWorld* world, const CharacterInput* input, float time_step)
+// --- Simulating ---------------------------------------------------------------------------------
+
+void physics_step(PhysicsWorld* world, float time_step)
 {
-    for (int i = 0; i < world->body_count; i++)
+    int count = world->scene->count;
+
+    for (int i = 0; i < count; i++)
     {
         PhysicsBody* body = &world->bodies[i];
-        SDL_memcpy(body->previous_position, body->current_position, sizeof(body->previous_position));
-        SDL_memcpy(body->previous_rotation, body->current_rotation, sizeof(body->previous_rotation));
-    }
 
-    if (world->character >= 0 && input)
-    {
-        if (world->bodies[world->character].is_2d)
+        if (body->exists)
         {
-            character_step_2d(world, input, time_step);
-        }
-        else
-        {
-            character_step_3d(world, input, time_step);
+            SDL_memcpy(body->previous_position, body->current_position, sizeof(body->previous_position));
+            SDL_memcpy(body->previous_rotation, body->current_rotation, sizeof(body->previous_rotation));
         }
     }
 
     if (world->has_3d)
     {
         b3World_Step(world->world3, time_step, world->settings->physics_substeps);
+        read_contacts_3d(world);
     }
 
     if (world->has_2d)
     {
         b2World_Step(world->world2, time_step, world->settings->physics_substeps);
+        read_contacts_2d(world);
     }
 
-    for (int i = 0; i < world->body_count; i++)
+    for (int i = 0; i < count; i++)
     {
-        read_body(&world->bodies[i]);
+        if (world->bodies[i].exists)
+        {
+            read_body(&world->bodies[i]);
+        }
     }
 }
 
 void physics_update_scene(PhysicsWorld* world, float alpha)
 {
-    for (int i = 0; i < world->body_count; i++)
+    for (int i = 0; i < world->scene->count; i++)
     {
         const PhysicsBody* body = &world->bodies[i];
-        SceneObject* object = &world->scene->objects[body->object];
+        SceneObject* object = &world->scene->objects[i];
+
+        if (!body->exists || !body->enabled || body->def.type == SCENE_BODY_STATIC)
+        {
+            continue; // an inactive object stays where it was last drawn
+        }
 
         int axes = body->is_2d ? 2 : 3;
 
@@ -1009,12 +1442,190 @@ void physics_update_scene(PhysicsWorld* world, float alpha)
     }
 }
 
-int physics_character_object(const PhysicsWorld* world)
+// --- Queries ------------------------------------------------------------------------------------
+
+uint32_t physics_layers(const PhysicsWorld* world, int layer)
 {
-    return world->character >= 0 ? world->bodies[world->character].object : -1;
+    return world ? world->settings->layer_masks[SDL_clamp(layer, 0, PROJECT_MAX_LAYERS - 1)] : 0;
 }
 
-int physics_character_grounded(const PhysicsWorld* world)
+typedef struct
 {
-    return world->character_grounded;
+    int ignore;
+    int found;
+    float fraction;
+    PhysicsHit* hit;
+} CastContext;
+
+static float cast_callback_3d(b3ShapeId shape, b3Pos point, b3Vec3 normal, float fraction, uint64_t material, int triangle, int child, void* data)
+{
+    (void)material;
+    (void)triangle;
+    (void)child;
+
+    CastContext* context = data;
+    int object = object_of_3d(shape);
+
+    if (object == context->ignore || b3Shape_IsSensor(shape))
+    {
+        return -1.0f;
+    }
+
+    if (!context->found || fraction < context->fraction)
+    {
+        context->found = 1;
+        context->fraction = fraction;
+        context->hit->object = object;
+        context->hit->point = vec3((float)point.x, (float)point.y, (float)point.z);
+        context->hit->normal = vec3(normal.x, normal.y, normal.z);
+    }
+
+    return fraction;
+}
+
+static float cast_callback_2d(b2ShapeId shape, b2Pos point, b2Vec2 normal, float fraction, void* data)
+{
+    CastContext* context = data;
+    int object = object_of_2d(shape);
+
+    if (object == context->ignore || b2Shape_IsSensor(shape))
+    {
+        return -1.0f;
+    }
+
+    if (!context->found || fraction < context->fraction)
+    {
+        context->found = 1;
+        context->fraction = fraction;
+        context->hit->object = object;
+        context->hit->point = vec3((float)point.x, (float)point.y, 0.0f);
+        context->hit->normal = vec3(normal.x, normal.y, 0.0f);
+    }
+
+    return fraction;
+}
+
+static uint64_t query_mask(const PhysicsQuery* query)
+{
+    return query->layers ? query->layers : ~0ull;
+}
+
+int physics_cast(const PhysicsWorld* world, const PhysicsQuery* query, Vec3 from, Vec3 to, float radius, PhysicsHit* out_hit)
+{
+    SDL_zerop(out_hit);
+    out_hit->object = -1;
+
+    CastContext context = { query->ignore, 0, 0.0f, out_hit };
+    Vec3 translation = vec3_sub(to, from);
+
+    if (world && query->is_2d && world->has_2d)
+    {
+        b2QueryFilter filter = b2DefaultQueryFilter();
+        filter.categoryBits = QUERY_CATEGORY;
+        filter.maskBits = query_mask(query);
+
+        if (radius > 0.0f)
+        {
+            b2Vec2 center = { 0.0f, 0.0f };
+            b2ShapeProxy proxy = b2MakeProxy(&center, 1, radius);
+            b2World_CastShape(world->world2, to_b2_pos(&from.x), &proxy, to_b2(translation), filter, cast_callback_2d, &context);
+        }
+        else
+        {
+            b2World_CastRay(world->world2, to_b2_pos(&from.x), to_b2(translation), filter, cast_callback_2d, &context);
+        }
+
+        translation.z = 0.0f;
+    }
+    else if (world && !query->is_2d && world->has_3d)
+    {
+        b3QueryFilter filter = b3DefaultQueryFilter();
+        filter.categoryBits = QUERY_CATEGORY;
+        filter.maskBits = query_mask(query);
+
+        if (radius > 0.0f)
+        {
+            b3Vec3 center = { 0.0f, 0.0f, 0.0f };
+            b3ShapeProxy proxy = { &center, 1, radius };
+            b3World_CastShape(world->world3, to_b3_pos(&from.x), &proxy, to_b3(translation), filter, cast_callback_3d, &context);
+        }
+        else
+        {
+            b3World_CastRay(world->world3, to_b3_pos(&from.x), to_b3(translation), filter, cast_callback_3d, &context);
+        }
+    }
+
+    out_hit->distance = context.found ? vec3_length(translation) * context.fraction : 0.0f;
+    return context.found;
+}
+
+typedef struct
+{
+    int ignore;
+    int* objects;
+    int count;
+    int max;
+} OverlapContext;
+
+static bool add_overlap(OverlapContext* context, int object)
+{
+    if (object != context->ignore && context->count < context->max)
+    {
+        context->objects[context->count++] = object;
+    }
+
+    return context->count < context->max;
+}
+
+static bool overlap_callback_3d(b3ShapeId shape, void* data)
+{
+    return add_overlap(data, object_of_3d(shape));
+}
+
+static bool overlap_callback_2d(b2ShapeId shape, void* data)
+{
+    return add_overlap(data, object_of_2d(shape));
+}
+
+int physics_overlap(const PhysicsWorld* world, const PhysicsQuery* query, Vec3 center, Vec3 half, float radius, int* out_objects, int max)
+{
+    OverlapContext context = { query->ignore, out_objects, 0, max };
+    int is_point = half.x <= 0.0f && half.y <= 0.0f && (query->is_2d || half.z <= 0.0f);
+
+    if (max <= 0)
+    {
+        return 0;
+    }
+
+    if (world && query->is_2d && world->has_2d)
+    {
+        b2QueryFilter filter = b2DefaultQueryFilter();
+        filter.categoryBits = QUERY_CATEGORY;
+        filter.maskBits = query_mask(query);
+
+        b2Vec2 corners[4] = { { -half.x, -half.y }, { half.x, -half.y }, { half.x, half.y }, { -half.x, half.y } };
+        b2Vec2 middle = { 0.0f, 0.0f };
+        b2ShapeProxy proxy = b2MakeProxy(is_point ? &middle : corners, is_point ? 1 : 4, radius);
+        b2World_OverlapShape(world->world2, to_b2_pos(&center.x), &proxy, filter, overlap_callback_2d, &context);
+    }
+    else if (world && !query->is_2d && world->has_3d)
+    {
+        b3QueryFilter filter = b3DefaultQueryFilter();
+        filter.categoryBits = QUERY_CATEGORY;
+        filter.maskBits = query_mask(query);
+
+        b3Vec3 corners[8];
+
+        for (int i = 0; i < 8; i++)
+        {
+            corners[i].x = is_point ? 0.0f : (i & 1) ? half.x : -half.x;
+            corners[i].y = is_point ? 0.0f : (i & 2) ? half.y : -half.y;
+            corners[i].z = is_point ? 0.0f : (i & 4) ? half.z : -half.z;
+        }
+
+        b3ShapeProxy proxy = { corners, is_point ? 1 : 8, radius };
+        b3World_OverlapShape(world->world3, to_b3_pos(&center.x), &proxy, filter, overlap_callback_3d, &context);
+    }
+
+    return context.count;
 }

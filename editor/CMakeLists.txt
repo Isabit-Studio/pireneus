@@ -6,6 +6,7 @@ add_library(pireneus_authoring STATIC
     authoring/json/json.c
     authoring/project/project.c
     authoring/scene/scene_file.c
+    authoring/script/script_project.c
     authoring/tiled/tiled_map_file.c
     authoring/assets/asset_database.c
     authoring/assets/asset_thumbnails.c
@@ -30,6 +31,7 @@ add_library(pireneus_authoring STATIC
 )
 target_include_directories(pireneus_authoring PUBLIC authoring)
 target_link_libraries(pireneus_authoring PUBLIC pireneus PRIVATE SDL3_image::SDL3_image ufbx cgltf tinyexr miniz)
+target_compile_definitions(pireneus_authoring PRIVATE PIRENEUS_CONFIGURATION="$<CONFIG>")
 
 # Dear ImGui, on the engine's renderer. Shared with the examples.
 add_library(pireneus_imgui STATIC imgui/pireneus_imgui.cpp)
@@ -58,6 +60,9 @@ add_executable(pireneus-editor
     app/tilemap_editor.cpp
     app/lighting.cpp
     app/build_game.cpp
+    app/script_component.cpp
+    app/scripts.cpp
+    app/tool_process.cpp
     app/profiler.cpp
     app/render_debug.cpp
 )
@@ -75,11 +80,23 @@ if(NOT PIRENEUS_UWP)
         build-tool/main.c
         build-tool/game_compiler.c
         build-tool/pak_writer.c
+        build-tool/script_compiler.c
         build-tool/texture_compiler.c
     )
     target_link_libraries(pireneus-build PRIVATE pireneus_authoring lz4hc stb)
     pireneus_program(pireneus-build)
-    add_dependencies(pireneus-build pireneus_resources pireneus-runtime)
+    pireneus_add_sdk()
+    add_dependencies(pireneus-build pireneus_resources pireneus-runtime pireneus_sdk)
+
+    # What it compiles scripts with : the same tools as the engine's.
+    target_compile_definitions(pireneus-build PRIVATE
+        PIRENEUS_CONFIGURATION="$<CONFIG>"
+        PIRENEUS_CMAKE_COMMAND="${CMAKE_COMMAND}"
+        PIRENEUS_CMAKE_GENERATOR="${CMAKE_GENERATOR}"
+        PIRENEUS_CMAKE_MAKE_PROGRAM="${CMAKE_MAKE_PROGRAM}"
+        PIRENEUS_C_COMPILER="${CMAKE_C_COMPILER}"
+        PIRENEUS_CXX_COMPILER="${CMAKE_CXX_COMPILER}"
+    )
     add_dependencies(pireneus-editor pireneus-build)
 endif()
 

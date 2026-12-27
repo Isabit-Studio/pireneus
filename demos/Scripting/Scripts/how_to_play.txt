@@ -1,0 +1,10 @@
+W A S D       walk (by their place on the keyboard)
+Shift         run
+Space         jump
+Mouse         look around, or aim
+Left button   throw a crate
+T             slow motion
+R             start again
+Escape        free the mouse
+
+Pick up every coin to go to the next scene.

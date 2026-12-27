@@ -28,7 +28,7 @@ static void create_default_scene(Scene* scene, int template_kind)
         SceneObject* player = &scene->objects[scene->count++];
         scene_object_init(player, "Player");
         player->is_2d = 1;
-        player->is_character = 1;
+        scene_object_add_script(player, "Character Controller");
         player->layer = 1;
         player->sprite_size[0] = 0.7f;
         player->sprite_size[1] = 1.4f;
@@ -72,7 +72,7 @@ static void create_default_scene(Scene* scene, int template_kind)
     player->position[2] = 4.0f;
     player->scale[0] = player->scale[2] = 0.4f;
     player->scale[1] = 0.9f;
-    player->is_character = 1;
+    scene_object_add_script(player, "Character Controller");
     player->layer = 1;
     player->override_material = 1;
     player->base_color[0] = 0.9f;

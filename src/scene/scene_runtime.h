@@ -1,7 +1,10 @@
 #ifndef _SCENE_RUNTIME_H_
 #define _SCENE_RUNTIME_H_
 
+#include <stdint.h>
+
 #include "math/math3d.h"
+#include "platforms/platforms_scancodes.h"
 #include "project/project_settings.h"
 #include "scene/scene.h"
 #include "scene/scene_view.h"
@@ -10,31 +13,54 @@
 extern "C" {
 #endif
 
-// A scene being played : physics stepped at a fixed rate, sounds, the player's character. Used by standalone
-// games and by the editor's play mode. It modifies `scene` as objects move : the caller
-// plays on a copy if it wants the original back.
+// A scene being played : its scripts (script/pireneus_script.h), physics stepped at a fixed rate, sounds. Used by
+// standalone games and by the editor's play mode. It modifies `scene` as things happen : the caller plays on a copy if
+// it wants the original back.
+//
+//     scene_runtime_start(&scene, path, settings);
+//
+//     // every frame :
+//     scene_runtime_read_input(&input);
+//     scene_runtime_update(&input, delta_time);
+//     scene_animation_update(&scene, delta_time * scene_runtime_time_scale());
+//     ... scene_runtime_camera() or the host's own, scene_runtime_set_view(), scene_render_prepare() with
+//     SCENE_RENDER_LIVE if scene_runtime_changed()
+//     ... then what scripts asked for : scene_runtime_quits(), scene_runtime_next_scene()
 
+// What the player does, this frame. All zeros : nothing.
 typedef struct
 {
-    float move_forward;  // -1 to 1
-    float move_right;    // -1 to 1
-    float look_x;        // radians this frame
-    float look_y;
-    int jump;
-    int sprint;
+    uint8_t keys[SCANCODE_COUNT];
+    uint8_t buttons[MOUSE_BUTTON_COUNT];
+    float mouse_dx;      // pixels
+    float mouse_dy;
+    float mouse_x;       // in the window, pixels
+    float mouse_y;
+    float mouse_wheel;   // notches
 } RuntimeInput;
 
-int scene_runtime_start(Scene* scene, const ProjectSettings* settings);
+int scene_runtime_start(Scene* scene, const char* path, const ProjectSettings* settings);
 void scene_runtime_stop(void);
 
-// What the player's keyboard and mouse ask for, this frame.
 void scene_runtime_read_input(RuntimeInput* out_input);
-
 void scene_runtime_update(const RuntimeInput* input, float delta_time);
 
-// Whether a character drives the camera, and where. 0 if there's no character.
+// The camera a script set. 0 : none did.
 int scene_runtime_camera(SceneCamera* out_camera);
-int scene_runtime_character_grounded(void);
+// How the scene is seen this frame, whoever's camera it is : what scripts and sounds go by.
+void scene_runtime_set_view(const SceneView* view);
+
+// Whether a script wants the mouse for itself : hidden, only its motion counting.
+int scene_runtime_wants_mouse(void);
+
+float scene_runtime_time_scale(void);
+
+// Whether scripts changed what's drawn since the last call, other than by moving what isn't static.
+int scene_runtime_changed(void);
+
+// What scripts asked for, once the frame is over : to stop there, or to go on with another scene (NULL : no).
+int scene_runtime_quits(void);
+const char* scene_runtime_next_scene(void);
 
 #ifdef __cplusplus
 }

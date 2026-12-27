@@ -278,7 +278,8 @@ static void build(unsigned flags)
     {
         const SceneObject* object = &scene->objects[i];
 
-        if ((flags & SCENE_RENDER_EDITING) && object->hidden)
+        // An inactive object isn't in the game, but it's there to be edited.
+        if ((flags & SCENE_RENDER_EDITING) ? object->hidden : object->state != SCENE_OBJECT_ACTIVE)
         {
             continue;
         }
@@ -373,11 +374,9 @@ void scene_render_prepare(const Scene* new_scene, const ProjectSettings* new_set
     {
         for (int i = 0; i < scene->count; i++)
         {
-            const SceneObject* object = &scene->objects[i];
-
-            if (object->is_character || object->body_type == SCENE_BODY_DYNAMIC || object->body_type == SCENE_BODY_KINEMATIC)
+            if (!scene_object_is_static(&scene->objects[i]))
             {
-                matrices[i] = scene_object_matrix(object);
+                matrices[i] = scene_object_matrix(&scene->objects[i]);
             }
         }
     }

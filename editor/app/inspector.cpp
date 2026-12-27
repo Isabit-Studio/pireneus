@@ -13,6 +13,8 @@ typedef struct
     void (*remove)(SceneObject* object);    // NULL : its section has no such button
 } Component;
 
+#define CHARACTER_SCRIPT "Character Controller"
+
 // An asset slot of the selected object's, whose changes can be undone.
 static bool asset_slot(const char* label, char* path, size_t path_size, int type)
 {
@@ -274,23 +276,21 @@ static bool draw_material(SceneObject* object)
 
 static bool has_body(const SceneObject* object)
 {
-    return object->body_type != SCENE_BODY_NONE && !object->is_character;
+    return object->body_type != SCENE_BODY_NONE || editor_script_makes_body(object);
 }
 
-static bool has_character(const SceneObject* object)
+static bool has_own_body(const SceneObject* object)
 {
-    return object->is_character != 0;
+    return object->body_type != SCENE_BODY_NONE && !editor_script_makes_body(object);
 }
 
 static void add_body(SceneObject* object)
 {
-    object->is_character = 0; // one or the other
     object->body_type = SCENE_BODY_DYNAMIC;
 }
 
 static void add_static_collider(SceneObject* object)
 {
-    object->is_character = 0;
     object->body_type = SCENE_BODY_STATIC;
 }
 
@@ -299,20 +299,22 @@ static void remove_body(SceneObject* object)
     object->body_type = SCENE_BODY_NONE;
 }
 
+// A script of the engine's own (src/script/builtin) : shown with the others.
+static bool has_character(const SceneObject* object)
+{
+    return scene_object_find_script((SceneObject*)object, CHARACTER_SCRIPT) != NULL;
+}
+
 static void add_character(SceneObject* object)
 {
-    object->is_character = 1;
-    object->body_type = SCENE_BODY_NONE;
-    object->layer = 1;
+    if (editor_add_script(object, CHARACTER_SCRIPT))
+    {
+        object->layer = 1;
+    }
 }
 
-static void remove_character(SceneObject* object)
-{
-    object->is_character = 0;
-}
-
-// Of both : what they collide with, and which physics engine they're in.
-static void draw_collision(SceneObject* object)
+// What it collides with, and which physics engine it's in.
+void editor_draw_collision(SceneObject* object)
 {
     const ProjectSettings* settings = &editor_project.settings;
 
@@ -387,17 +389,18 @@ static bool draw_body(SceneObject* object)
         edit_started |= ImGui::IsItemActivated();
     }
 
-    draw_collision(object);
+    bool is_trigger = object->is_trigger != 0;
+
+    if (ImGui::Checkbox("Trigger", &is_trigger))
+    {
+        editor_begin_edit();
+        object->is_trigger = is_trigger;
+    }
+
+    ImGui::SetItemTooltip("It stops nothing : scripts are told of what goes in and out of it");
+    editor_draw_collision(object);
 
     return edit_started;
-}
-
-static bool draw_character(SceneObject* object)
-{
-    ImGui::TextWrapped("A dynamic capsule : it falls, pushes and gets pushed. Its speed and jump are in the Project Settings.");
-    draw_collision(object);
-
-    return false;
 }
 
 // --- Light ------------------------------------------------------------------------------------
@@ -663,9 +666,10 @@ static const Component components[] = {
     { "Sprite", has_sprite, draw_sprite, NULL, NULL },
     { "Tilemap", has_tilemap, tilemap_component, NULL, NULL },
     { "Material", has_material, draw_material, add_material, remove_material },
-    { "Rigid Body", has_body, draw_body, add_body, remove_body },
+    { "Rigid Body", has_own_body, draw_body, NULL, remove_body },
+    { "Rigid Body", has_body, NULL, add_body, NULL }, // not with a script that makes one
     { "Static Collider", has_body, NULL, add_static_collider, NULL }, // a rigid body : only another way to add one
-    { "Character Controller", has_character, draw_character, add_character, remove_character },
+    { "Character Controller", has_character, NULL, add_character, NULL },
     { "Light", has_light, draw_light, add_light, remove_light },
     { "Reflection Probe", has_reflection_probe, draw_reflection_probe, add_reflection_probe, remove_reflection_probe },
     { "Adaptive Probe Volume", has_probe_volume, draw_probe_volume, add_probe_volume, remove_probe_volume },
@@ -736,8 +740,22 @@ void editor_draw_inspector(bool* open)
 
     ImGui::PushItemWidth(170);
 
+    bool active = object->state == SCENE_OBJECT_ACTIVE;
+    ImGui::BeginDisabled(editor_is_playing()); // the scripts' then
+
+    if (ImGui::Checkbox("##active", &active))
+    {
+        editor_begin_edit();
+        object->state = active ? SCENE_OBJECT_ACTIVE : SCENE_OBJECT_INACTIVE;
+    }
+
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Active : else it isn't in the game, until a script makes it so, or makes copies of it");
+    ImGui::SameLine();
+    ImGui::PushItemWidth(140);
     ImGui::InputText("Name", object->name, sizeof(object->name));
     edit_started |= ImGui::IsItemActivated();
+    ImGui::PopItemWidth();
 
     for (int i = 0; i < COMPONENT_COUNT; i++)
     {
@@ -746,6 +764,8 @@ void editor_draw_inspector(bool* open)
             edit_started |= draw_component(&components[i], object);
         }
     }
+
+    edit_started |= editor_draw_script_components(object);
 
     ImGui::Separator();
 
@@ -765,6 +785,8 @@ void editor_draw_inspector(bool* open)
             }
         }
 
+        ImGui::Separator();
+        editor_draw_add_script_items(object);
         ImGui::EndPopup();
     }
 

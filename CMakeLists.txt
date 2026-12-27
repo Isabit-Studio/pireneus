@@ -38,6 +38,10 @@ set_property(CACHE PIRENEUS_RENDERER PROPERTY STRINGS vulkan dx12 metal)
 # no shader compiler. Games are made by the editor, or by pireneus-build.
 option(PIRENEUS_BUILD_EDITOR "Build the editor, the asset compiler and the examples" ON)
 
+# A project's scripts, linked into pireneus-runtime itself : for the platforms that games aren't made on (UWP). On the
+# others, pireneus-build compiles them, see docs/Scripting.md.
+set(PIRENEUS_SCRIPTS "" CACHE PATH "The Scripts folder of a project, to link into pireneus-runtime")
+
 # Export compile commands for tools like clangd
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -46,6 +50,8 @@ set(PIRENEUS_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin/$<CONFIG>)
 
 include(cmake/pireneus_shaders.cmake)
 include(cmake/pireneus_program.cmake)
+include(cmake/pireneus_scripts.cmake)
+include(cmake/pireneus_sdk.cmake)
 
 # Include third-party libraries
 add_subdirectory(third-parties)
@@ -77,6 +83,10 @@ add_library(pireneus STATIC
     src/scene/scene_tilemap.c
     src/scene/scene_runtime.c
     src/scene/scene_animation.c
+    src/script/script_registry.c
+    src/script/script_runtime.c
+    src/script/script_engine.c
+    src/script/builtin/character_controller.c
     src/tiled/tiled_map.c
     src/tiled/tiled_map_render.c
     src/animation/animation.c
@@ -86,6 +96,9 @@ add_library(pireneus STATIC
 
 target_include_directories(pireneus PUBLIC ${PIRENEUS_THIRDPARTIES_INCLUDES} src)
 target_link_libraries(pireneus PUBLIC SDL3-static SDL3_mixer::SDL3_mixer box2d box3d PRIVATE lz4)
+
+# The engine's own scripts are written like a project's.
+set_source_files_properties(src/script/builtin/character_controller.c PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/src/script)
 
 # Enables DEBUG_LOG() (see src/debug.h) throughout the engine and the examples, in Debug builds only.
 target_compile_definitions(pireneus PUBLIC $<$<CONFIG:Debug>:DEBUG>)

@@ -4,9 +4,9 @@
 
 static const char* object_icon(const SceneObject* object)
 {
-    if (object->is_character)
+    if (scene_object_script_count(object) > 0)
     {
-        return ICON_USER;
+        return SDL_strcmp(object->scripts[0].name, "Character Controller") == 0 ? ICON_USER : ICON_CODE;
     }
 
     if (object->mesh)
@@ -92,6 +92,12 @@ void editor_draw_hierarchy(bool* open)
     for (int i = 0; i < editor_scene.count; i++)
     {
         SceneObject* object = &editor_scene.objects[i];
+
+        if (object->state == SCENE_OBJECT_DESTROYED)
+        {
+            continue;
+        }
+
         ImGui::PushID(i);
 
         // Visibility (the editor's only : the game shows everything).
@@ -113,7 +119,9 @@ void editor_draw_hierarchy(bool* open)
         char label[96];
         SDL_snprintf(label, sizeof(label), "%s  %s", object_icon(object), object->name);
 
-        if (hidden)
+        bool dimmed = hidden || object->state == SCENE_OBJECT_INACTIVE;
+
+        if (dimmed)
         {
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         }
@@ -123,7 +131,7 @@ void editor_draw_hierarchy(bool* open)
             editor_select_object(i, ImGui::GetIO().KeyCtrl ? SELECT_TOGGLE : SELECT_REPLACE);
         }
 
-        if (hidden)
+        if (dimmed)
         {
             ImGui::PopStyleColor();
         }
