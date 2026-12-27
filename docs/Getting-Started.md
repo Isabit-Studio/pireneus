@@ -41,6 +41,13 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ```
 
+Ninja doesn't find the compiler by itself, neither to configure nor to build. From any other terminal, this loads the
+MSVC environment first, then does both, into `build-ninja-Debug/` (or `Release`...):
+
+```powershell
+.\cmake\windows\build-ninja.bat Debug
+```
+
 Every program is written to `build/bin/<Config>/` (here `build/bin/Debug/`), next to the compiled `shaders/`, the
 `resources/`, and the `sdk/` that projects' scripts are compiled with:
 
