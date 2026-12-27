@@ -32,6 +32,8 @@ void scene_object_init(SceneObject* object, const char* name)
     SDL_zerop(object);
     SDL_snprintf(object->name, sizeof(object->name), "%s", name);
     object->scale[0] = object->scale[1] = object->scale[2] = 1.0f;
+    object->animation_speed = 1.0f;
+    object->animation_loop = 1;
     object->sprite_size[0] = object->sprite_size[1] = 1.0f;
     object->base_color[0] = object->base_color[1] = object->base_color[2] = object->base_color[3] = 1.0f;
     object->roughness = 0.5f;
@@ -222,6 +224,13 @@ int scene_save(const Scene* scene, const char* path)
             write_text(&w, ", \"is_2d\": %d, \"sprite_size\": [%g, %g], \"sprite_region\": [%g, %g, %g, %g], \"tint\": [%g, %g, %g, %g]", o->is_2d, o->sprite_size[0], o->sprite_size[1],
                 o->sprite_region[0], o->sprite_region[1], o->sprite_region[2], o->sprite_region[3],
                 o->base_color[0], o->base_color[1], o->base_color[2], o->base_color[3]);
+        }
+
+        if (o->animation[0])
+        {
+            write_text(&w, ", \"animation\": { ");
+            write_string(&w, "clip", o->animation);
+            write_text(&w, ", \"speed\": %g, \"start\": %g, \"loop\": %d }", o->animation_speed, o->animation_start, o->animation_loop);
         }
 
         if (o->override_material)
@@ -423,6 +432,16 @@ int scene_load(Scene* scene, const char* path)
             read_string(material, "albedo", o->albedo_texture, sizeof(o->albedo_texture));
             read_string(material, "normal", o->normal_texture, sizeof(o->normal_texture));
             read_string(material, "metallic_roughness", o->metallic_roughness_texture, sizeof(o->metallic_roughness_texture));
+        }
+
+        const JsonValue* animation = json_object_get(entry, "animation");
+
+        if (animation)
+        {
+            read_string(animation, "clip", o->animation, sizeof(o->animation));
+            o->animation_speed = (float)json_number(json_object_get(animation, "speed"), o->animation_speed);
+            o->animation_start = (float)json_number(json_object_get(animation, "start"), o->animation_start);
+            o->animation_loop = json_int(json_object_get(animation, "loop"), o->animation_loop) != 0;
         }
 
         const JsonValue* light = json_object_get(entry, "light");

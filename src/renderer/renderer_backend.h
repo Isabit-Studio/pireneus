@@ -43,6 +43,7 @@ typedef struct
     uint32_t (*gpu_texture_index)(Texture*);
     int (*gpu_read_texture)(Texture*, void*, size_t);
     GpuBuffer* (*gpu_create_buffer)(const void*, size_t);
+    GpuBuffer* (*gpu_create_dynamic_buffer)(size_t, void**);
     void (*gpu_destroy_buffer)(GpuBuffer*);
     uint32_t (*gpu_buffer_index)(GpuBuffer*);
     uint32_t (*gpu_mesh_vertices_index)(Mesh*);

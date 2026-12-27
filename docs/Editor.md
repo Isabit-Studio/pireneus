@@ -29,7 +29,7 @@ The editor (`examples/scene-editor/`) opens on a project, from the main menu or 
   - Level and Materials: level editing;
   - 2D Views;
   - Hierarchy: Ctrl for multiple selection, eye icon to hide;
-  - Inspector: Transform, Model or Mesh, Sprite, Material, Light, Reflection Probe,
+  - Inspector: Transform, Model or Mesh, Animation, Sprite, Material, Light, Reflection Probe,
     Adaptive Probe Volume, Rigid Body,
     Character Controller, Audio Source, Add Component;
   - Project Settings;
@@ -101,7 +101,7 @@ The **Window > Profiler** menu toggles two displays, independently:
   | CPU | Update time (logic, physics, UI), render time (recording GPU commands), the rest of the frame (UI drawing, events, waiting for vsync), the process' CPU usage, graph |
   | GPU | Device, backend, GPU time of the frame, graph |
   | Memory | Process RAM (in use and committed), system RAM, VRAM used and budget |
-  | Rendering | Draw calls, mesh draws, indirect draws, who culls (GPU or CPU), objects drawn and occluded, triangles, sun shadow casters, 2D / UI vertices, scene objects, resolution |
+  | Rendering | Draw calls, mesh draws, indirect draws, who culls (GPU or CPU), objects drawn and occluded, triangles, sun shadow casters, animated objects and their skinning, 2D / UI vertices, scene objects, resolution |
 
 Displayed values are averaged over half a second, so they can be read.
 

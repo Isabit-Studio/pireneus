@@ -179,6 +179,13 @@ int gpu_read_texture(Texture* texture, void* out_pixels, size_t size); // 0 on f
 
 // Static, read-only data in device memory.
 GpuBuffer* gpu_create_buffer(const void* data, size_t size);
+
+// Data the CPU writes every frame straight into memory that shaders read, for what gpu_frame_alloc() has no room
+// for. The GPU is up to GPU_MAX_FRAMES_IN_FLIGHT - 1 frames behind : have that many, and write them in turn.
+// `out_mapped` stays valid as long as the buffer ; it's write-combined memory, never to be read.
+#define GPU_MAX_FRAMES_IN_FLIGHT 2
+GpuBuffer* gpu_create_dynamic_buffer(size_t size, void** out_mapped); // NULL on failure
+
 void gpu_destroy_buffer(GpuBuffer* buffer); // the GPU must be done with it
 uint32_t gpu_buffer_index(GpuBuffer* buffer);
 
@@ -206,7 +213,7 @@ void gpu_draw_indexed(Mesh* mesh, int first_index, int index_count); // SV_Verte
 // scene given here through ray queries, from any pass.
 typedef struct
 {
-    Mesh* mesh;
+    Mesh* mesh;          // NULL : nothing there, rays never hit it
     int first_index;
     int index_count;
     float transform[12]; // 3 rows of a row-major matrix

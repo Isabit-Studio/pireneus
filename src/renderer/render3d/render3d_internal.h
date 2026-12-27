@@ -117,6 +117,7 @@ typedef struct
     float radius;     // < 0 : no bounds, never culled
     float extent[3];  // world-space box : center +- extent
     int hidden;       // occlusion culling : not from the camera
+    const Render3DSkin* skin; // NULL : not animated
     int static_shadow; // its sun shadows are baked : not drawn into the cascades when they are in use
 } R3Draw;
 
@@ -166,6 +167,14 @@ int r3_sphere_in_frustum(const float center[3], float radius, const Mat4* view_p
 // The same, for many spheres : the planes (left, right, bottom, top, near ; normalized) computed once.
 void r3_frustum_planes(const Mat4* view_projection, float planes[5][4]);
 int r3_sphere_in_planes(const float planes[5][4], const float center[3], float radius);
+
+// Animated meshes (render3d_skinning.c) : r3_skinning_prepare() before any pass and before the instances are
+// uploaded (it points them at their deformed vertices), then r3_skinning_dispatch() records the GPU's part.
+int r3_skinning_create(void);
+void r3_skinning_destroy(void);
+int r3_skinning_gpu_available(void);
+void r3_skinning_prepare(Render3DStats* stats);
+void r3_skinning_dispatch(const R3PassConstants* constants);
 
 // Point and spot lights (render3d_lights.c) : clustering, and their shadows' atlas. r3_lights_prepare()
 // runs before any pass is recorded (it may recreate the atlas) and fills the frame's light fields ;

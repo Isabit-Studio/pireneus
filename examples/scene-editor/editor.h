@@ -20,6 +20,7 @@
 #include "renderer/render3d/render3d.h"
 #include "project/project.h"
 #include "scene/scene.h"
+#include "scene/scene_animation.h"
 
 #define ASSET_DRAG_TYPE "PIRENEUS_ASSET"
 
@@ -55,6 +56,7 @@ void editor_set_status(const char* format, ...);
 const char* editor_status(void);
 
 // Whether the play mode is running, and paused.
+extern bool editor_preview_animations; // outside play mode too : else, objects hold their animation's first pose
 bool editor_is_playing(void);
 bool editor_is_paused(void);
 void editor_play(void);

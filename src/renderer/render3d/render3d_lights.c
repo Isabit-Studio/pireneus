@@ -459,6 +459,7 @@ static uint64_t tile_signature(const Mat4* matrix, const float reach[4], int* ou
         hash = hash_words(hash, &draw->first_index, sizeof(int) * 2);
         hash = hash_words(hash, r3.instances[i].model, sizeof(r3.instances[i].model));
         hash = hash_words(hash, &r3.instances[i].textures[0], sizeof(uint32_t));
+        hash = draw->skin ? hash_words(hash, &draw->skin->revision, sizeof(uint32_t)) : hash;
         *out_has_casters = 1;
     }
 

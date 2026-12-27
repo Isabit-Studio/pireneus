@@ -29,7 +29,7 @@ ForwardVaryings fpForwardVs(uint vertex_id : SV_VertexID, uint instance_id : SV_
 {
     Frame frame = load_frame();
     Instance instance = load_instance(draw_index(instance_id));
-    VertexData vertex = load_vertex(instance.geometry.x, vertex_id);
+    VertexData vertex = load_vertex(instance, vertex_id);
 
     ForwardVaryings output;
     output.position = clip_position(frame, instance, vertex.position);

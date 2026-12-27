@@ -140,7 +140,7 @@ struct Instance
     float4 emissive;     // w : metallic
     float4 surface;      // x : roughness ; y : normal scale ; z : occlusion strength ; w : alpha cutoff
     uint4 textures;      // x : base color ; y : normal ; z : metallic-roughness ; w : emissive
-    uint4 textures2;     // x : occlusion
+    uint4 textures2;     // x : occlusion ; y : not a texture, where its vertices start in their buffer (bytes)
     float4 uv_transform; // xy : scale ; zw : offset
     uint4 lightmap;      // x : its UVs (a float2 per vertex) ; y : its texture ; z : 1 if lit by it ; w : 1 if its alpha
                          // shadows it from the sun (the frame's probe_layout.w says whether that's in use)
@@ -203,10 +203,12 @@ struct VertexData
     float4 tangent;
 };
 
-// A MeshVertex (renderer.h) : 64 bytes.
-VertexData load_vertex(uint buffer, uint index)
+// A MeshVertex (renderer.h) : 64 bytes. The mesh's own, or for an animated object, those deformed for this
+// frame (render3d_skinning.c) : a part of a buffer they all share.
+VertexData load_vertex(Instance instance, uint index)
 {
-    uint base = index * 64u;
+    uint buffer = instance.geometry.x;
+    uint base = instance.textures2.y + index * 64u;
     float4 a = asfloat(g_buffers[NonUniformResourceIndex(buffer)].Load4(base));
     float4 b = asfloat(g_buffers[NonUniformResourceIndex(buffer)].Load4(base + 16u));
     float4 c = asfloat(g_buffers[NonUniformResourceIndex(buffer)].Load4(base + 32u));

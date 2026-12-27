@@ -267,6 +267,7 @@ static void release(CacheEntry* entry)
         SDL_free(model->texture_info);
         SDL_free(model->materials);
         destroy_mesh(model->mesh);
+        gpu_destroy_buffer(model->skins_buffer);
         model_free(&model->data);
         SDL_free(model);
         break;
@@ -572,6 +573,11 @@ const LoadedModel* asset_get_model(const char* path)
         model_free(&model->data);
         SDL_free(model);
         return NULL;
+    }
+
+    if (model->data.skins)
+    {
+        model->skins_buffer = gpu_create_buffer(model->data.skins, sizeof(VertexSkin) * (size_t)model->data.vertex_count);
     }
 
     for (int axis = 0; axis < 3; axis++)

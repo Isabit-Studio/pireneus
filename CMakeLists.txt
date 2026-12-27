@@ -51,6 +51,7 @@ add_library(pireneus STATIC
     src/renderer/render3d/render3d_gi.c
     src/renderer/render3d/render3d_debug.c
     src/renderer/render3d/render3d_culling.c
+    src/renderer/render3d/render3d_skinning.c
     src/renderer/render3d/environment.c
     src/renderer/render3d/pbr_texture.c
     src/renderer/render2d/render2d.c
@@ -64,10 +65,14 @@ add_library(pireneus STATIC
     src/project/project.c
     src/scene/scene.c
     src/scene/scene_runtime.c
+    src/scene/scene_animation.c
     src/json/json.c
     src/tiled/tiled_map.c
     src/tiled/tiled_map_render.c
     src/model/model.c
+    src/model/model_rig.c
+    src/animation/animation.c
+    src/jobs/jobs.c
     src/meshedit/edit_mesh.c
     src/meshedit/edit_mesh_gpu.c
     src/platforms/platforms_system.c

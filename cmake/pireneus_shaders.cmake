@@ -45,6 +45,7 @@ set(PIRENEUS_SHADER_ENTRY_POINTS
     "gpu_culling.slang,r3PyramidDepthCs,compute,r3_pyramid_depth_cs.spv,cs_6_0,r3_pyramid_depth_cs.cso"
     "gpu_culling.slang,r3PyramidDepthMsCs,compute,r3_pyramid_depth_ms_cs.spv,cs_6_0,r3_pyramid_depth_ms_cs.cso"
     "gpu_culling.slang,r3PyramidReduceCs,compute,r3_pyramid_reduce_cs.spv,cs_6_0,r3_pyramid_reduce_cs.cso"
+    "skinning.slang,r3SkinCs,compute,r3_skin_cs.spv,cs_6_0,r3_skin_cs.cso"
     "realtime_gi.slang,r3GiTracePs,fragment,r3_gi_trace_ps.spv,ps_6_5,r3_gi_trace_ps.cso"
     "realtime_gi.slang,r3GiUpdatePs,fragment,r3_gi_update_ps.spv,ps_6_5,r3_gi_update_ps.cso"
     "forward_plus.slang,fpForwardVs,vertex,fp_forward_vs.spv,vs_6_0,fp_forward_vs.cso"

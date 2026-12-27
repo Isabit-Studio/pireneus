@@ -14,8 +14,9 @@ A "Menu" button, at the bottom right, goes back to the menu.
 | `tilemap-editor` | Tilemap Editor | A Tiled map editor, see [below](#tilemap-editor). |
 | `forward-plus` | Forward+ Rendering | [Forward+](3D-Rendering) on `resources/3D-test/Debug.fbx`, under a procedural sky with clouds, an orbiting camera, MSAA. |
 | `deferred-plus` | Deferred+ Rendering | The same scene in [Deferred+](3D-Rendering): sharpened TAA, reflections, realtime GI where the GPU traces rays. |
+| `skinned-animation` | Skeletal Animation | A crowd of [animated characters](Animation) (`resources/3D-test/Character.glb`): number, clips with fades, skinning on the CPU or the GPU, number of threads, timings. Right mouse button: look around; wheel: zoom. |
 
-In both, **Tab** switches to the other pipeline, and **N** to night: 128 colored point lights circle the
+In the Forward+ and Deferred+ examples, **Tab** switches to the other pipeline, and **N** to night: 128 colored point lights circle the
 scene in a light fog, and a spot light and a point light cast shadows. Both examples are one source file,
 `examples/render3d/main.c`.
 

@@ -776,6 +776,74 @@ static void draw_probe_volume(SceneObject* object, bool* edit_started)
     ImGui::TextDisabled(bake->probe_spacing > 0.0f ? "Placed by Lighting > Bake lighting." : "No probes : the project's min spacing is 0.");
 }
 
+// What a model with clips plays. Returns whether an edit started.
+static bool draw_animation(SceneObject* object, const AnimRig* rig)
+{
+    bool edit_started = false;
+
+    if (!ImGui::CollapsingHeader("Animation", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return false;
+    }
+
+    if (ImGui::BeginCombo("Clip", object->animation[0] ? object->animation : "None"))
+    {
+        for (int i = -1; i < rig->clip_count; i++)
+        {
+            const char* name = i < 0 ? "" : rig->clips[i].name;
+            ImGui::PushID(i);
+
+            if (ImGui::Selectable(i < 0 ? "None" : name, SDL_strcmp(object->animation, name) == 0))
+            {
+                editor_begin_edit();
+                SDL_snprintf(object->animation, sizeof(object->animation), "%s", name);
+            }
+
+            ImGui::PopID();
+        }
+
+        ImGui::EndCombo();
+    }
+
+    if (object->animation[0])
+    {
+        int clip = anim_rig_find_clip(rig, object->animation);
+
+        if (clip < 0)
+        {
+            ImGui::TextDisabled("The model has no such clip.");
+            return false;
+        }
+
+        ImGui::DragFloat("Speed", &object->animation_speed, 0.01f, -10.0f, 10.0f, "%.2f");
+        edit_started |= ImGui::IsItemActivated();
+        ImGui::SliderFloat("Start at", &object->animation_start, 0.0f, rig->clips[clip].duration, "%.2f s");
+        edit_started |= ImGui::IsItemActivated();
+
+        if (ImGui::IsItemEdited())
+        {
+            scene_animation_clear(); // shown from there
+        }
+
+        bool loop = object->animation_loop != 0;
+
+        if (ImGui::Checkbox("Loop", &loop))
+        {
+            editor_begin_edit();
+            object->animation_loop = loop;
+        }
+
+        if (ImGui::Checkbox("Preview in the editor", &editor_preview_animations))
+        {
+            scene_animation_clear();
+        }
+
+        ImGui::SetItemTooltip("Plays every animation of the scene outside play mode too");
+    }
+
+    return edit_started;
+}
+
 void editor_draw_inspector(void)
 {
     ImGuiIO& io = ImGui::GetIO();
@@ -850,6 +918,13 @@ void editor_draw_inspector(void)
         if (ImGui::CollapsingHeader("Model", ImGuiTreeNodeFlags_DefaultOpen))
         {
             asset_slot("Model", object->model, sizeof(object->model), ASSET_MODEL);
+        }
+
+        const LoadedModel* model = object->model[0] ? asset_get_model(object->model) : NULL;
+
+        if (model && model->data.rig && model->data.rig->clip_count > 0)
+        {
+            edit_started |= draw_animation(object, model->data.rig);
         }
     }
 
@@ -1519,6 +1594,12 @@ void editor_draw_project_settings(void)
                 ImGui::EndDisabled();
                 ImGui::SetItemTooltip("Skips what's hidden behind the rest of the scene, moving objects included : nothing to bake");
                 ImGui::EndDisabled();
+
+                ImGui::SeparatorText("Animation");
+                static const char* const skinning_modes[] = { "Auto", "CPU, every core", "GPU" };
+                quality_changed |= ImGui::Combo("Skinning", &q->skinning, skinning_modes, 3);
+                ImGui::SetItemTooltip(render3d_gpu_skinning_supported() ? "Where animated meshes are deformed ; Auto : on the GPU"
+                    : "Where animated meshes are deformed : on the CPU, this GPU or backend can't");
             }
 
             if (s->render_path == RENDER_PATH_FORWARD_PLUS)

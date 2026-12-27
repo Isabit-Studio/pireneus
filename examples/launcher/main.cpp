@@ -10,6 +10,7 @@
 
 #include "imgui/pireneus_imgui.h"
 
+#include "jobs/jobs.h"
 #include "platforms/platforms_paths.h"
 #include "platforms/platforms_window.h"
 #include "project/project.h"
@@ -32,7 +33,8 @@ static const Example* const examples[] = {
     &example_pixel_perfect,
     &example_tilemap_editor,
     &example_forward_plus,
-    &example_deferred_plus
+    &example_deferred_plus,
+    &example_skinned_animation
 };
 
 #define EXAMPLE_COUNT ((int)(sizeof(examples) / sizeof(examples[0])))
@@ -394,7 +396,7 @@ static void draw_menu(void)
 {
     ImGuiIO& io = ImGui::GetIO();
 
-    ImVec2 size(SDL_min(760.0f, io.DisplaySize.x - 40.0f), SDL_min(720.0f, io.DisplaySize.y - 40.0f));
+    ImVec2 size(SDL_min(760.0f, io.DisplaySize.x - 40.0f), SDL_min(760.0f, io.DisplaySize.y - 40.0f));
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
     ImGui::Begin("Pireneus", NULL, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -588,6 +590,7 @@ int main(int argc, char** argv)
         destroy_texture(logo);
     }
 
+    jobs_shutdown();
     pireneus_imgui_shutdown();
     destroy_renderer();
     destroy_window();

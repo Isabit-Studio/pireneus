@@ -4,7 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "renderer/renderer.h" // MeshVertex only : this module never calls the renderer
+#include "animation/animation.h"
+#include "renderer/renderer.h" // MeshVertex and VertexSkin only : this module never calls the renderer
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,6 +20,10 @@ extern "C" {
 // For baked lighting, triangles are also grouped into lightmap charts : connected surfaces facing about the
 // same way, that a plane projects without folding. A vertex belongs to one chart : those on the border of
 // two are duplicated, so a model has a few more vertices than its file.
+//
+// A file with a skeleton, or whose objects move, also gives a rig (animation/animation.h) and what each vertex
+// follows in it. The vertices above are then the pose it was bound in ; meshes without a skeleton follow their
+// own node. Morph targets (blend shapes) are ignored.
 
 #define MODEL_NO_TEXTURE (-1)
 
@@ -72,6 +77,8 @@ typedef struct
     float bounds_max[3];
     int* vertex_charts;        // per vertex : its lightmap chart (bake/bake.h's BakeMesh::vertex_charts)
     int chart_count;
+    AnimRig* rig;              // NULL : a static model
+    VertexSkin* skins;         // per vertex, with a rig
 } ModelData;
 
 // `file_path` is absolute, or relative to the executable. 0 on failure.

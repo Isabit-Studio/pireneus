@@ -10,7 +10,7 @@
 float4 r3ShadowVs(uint vertex_id : SV_VertexID, uint instance_id : SV_DrawInstance) : SV_Position
 {
     Instance instance = load_instance(draw_index(instance_id));
-    float4 world = float4(to_world(instance, load_vertex(instance.geometry.x, vertex_id).position), 1.0);
+    float4 world = float4(to_world(instance, load_vertex(instance, vertex_id).position), 1.0);
     uint c = inputs.x * 4u;
 
     return float4(dot(frame_shadow_row(c), world), dot(frame_shadow_row(c + 1u), world),
@@ -29,7 +29,7 @@ struct ShadowVaryings
 ShadowVaryings r3ShadowMaskedVs(uint vertex_id : SV_VertexID, uint instance_id : SV_DrawInstance)
 {
     Instance instance = load_instance(draw_index(instance_id));
-    VertexData vertex = load_vertex(instance.geometry.x, vertex_id);
+    VertexData vertex = load_vertex(instance, vertex_id);
     float4 world = float4(to_world(instance, vertex.position), 1.0);
     uint c = inputs.x * 4u;
 
@@ -61,7 +61,7 @@ float4 r3LocalShadowVs(uint vertex_id : SV_VertexID, uint instance_id : SV_DrawI
     Frame frame = load_frame();
     Instance instance = load_instance(draw_index(instance_id));
     ShadowTile tile = load_shadow_tile(frame, inputs.x);
-    return mul_rows(tile.view_projection, float4(to_world(instance, load_vertex(instance.geometry.x, vertex_id).position), 1.0));
+    return mul_rows(tile.view_projection, float4(to_world(instance, load_vertex(instance, vertex_id).position), 1.0));
 }
 
 [shader("vertex")]
@@ -70,7 +70,7 @@ ShadowVaryings r3LocalShadowMaskedVs(uint vertex_id : SV_VertexID, uint instance
     Frame frame = load_frame();
     Instance instance = load_instance(draw_index(instance_id));
     ShadowTile tile = load_shadow_tile(frame, inputs.x);
-    VertexData vertex = load_vertex(instance.geometry.x, vertex_id);
+    VertexData vertex = load_vertex(instance, vertex_id);
 
     ShadowVaryings output;
     output.position = mul_rows(tile.view_projection, float4(to_world(instance, vertex.position), 1.0));
@@ -101,7 +101,7 @@ GeometryVaryings r3GeometryVs(uint vertex_id : SV_VertexID, uint instance_id : S
 {
     Frame frame = load_frame();
     Instance instance = load_instance(draw_index(instance_id));
-    VertexData vertex = load_vertex(instance.geometry.x, vertex_id);
+    VertexData vertex = load_vertex(instance, vertex_id);
 
     GeometryVaryings output;
     output.position = clip_position(frame, instance, vertex.position);

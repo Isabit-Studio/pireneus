@@ -25,7 +25,7 @@
 // end_render_target_pass) before its own definition further down this file.
 void dx12_wait_renderer_idle(void);
 
-#define FRAME_COUNT 2
+#define FRAME_COUNT GPU_MAX_FRAMES_IN_FLIGHT
 static int vertex_buffer_full_reported; // the overflow message was printed this frame
 
 #define VERTEX_BUFFER_SIZE (8 * 1024 * 1024) // per frame in flight : 262144 vertices
@@ -43,6 +43,15 @@ struct Texture
     ID3D12DescriptorHeap* target_heap;            // gpu_create_texture() targets : a dedicated 1-entry RTV/DSV heap
     D3D12_CPU_DESCRIPTOR_HANDLE target_handle;
 };
+
+// D3D12_HEAP_TYPE_GPU_UPLOAD and D3D12_FEATURE_D3D12_OPTIONS16, which Windows SDKs older than 10.0.26100 don't have.
+#define GPU_UPLOAD_HEAP ((D3D12_HEAP_TYPE)5)
+#define FEATURE_GPU_UPLOAD ((D3D12_FEATURE)45)
+typedef struct
+{
+    BOOL DynamicDepthBiasSupported;
+    BOOL GPUUploadHeapSupported;
+} D3D12_FEATURE_DATA_GPU_UPLOAD;
 
 struct GpuBuffer
 {
@@ -1307,13 +1316,16 @@ static UINT create_raw_buffer_srv(ID3D12Resource* resource, UINT64 size)
     return index;
 }
 
-static int create_gpu_frame_buffers(void)
+// A buffer the CPU writes and shaders read, mapped for good : in the upload heap (D3D12_HEAP_TYPE_UPLOAD), which
+// a graphics card reads through the PCIe bus, or in its own memory (GPU_UPLOAD_HEAP).
+static ID3D12Resource* create_upload_buffer(D3D12_HEAP_TYPE heap, UINT64 size, void** out_mapped)
 {
-    D3D12_HEAP_PROPERTIES upload_heap = { .Type = D3D12_HEAP_TYPE_UPLOAD };
+    D3D12_HEAP_PROPERTIES upload_heap = { .Type = heap };
+    D3D12_RESOURCE_STATES state = heap == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COMMON;
 
     D3D12_RESOURCE_DESC desc = {
         .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
-        .Width = GPU_FRAME_BUFFER_SIZE,
+        .Width = size,
         .Height = 1,
         .DepthOrArraySize = 1,
         .MipLevels = 1,
@@ -1323,12 +1335,30 @@ static int create_gpu_frame_buffers(void)
     };
 
     D3D12_RANGE no_read_range = { 0, 0 };
+    ID3D12Resource* resource = NULL;
 
+    if (FAILED(ID3D12Device_CreateCommittedResource(device, &upload_heap, D3D12_HEAP_FLAG_NONE,
+        &desc, state, NULL, &IID_ID3D12Resource, (void**)&resource)))
+    {
+        return NULL;
+    }
+
+    if (FAILED(ID3D12Resource_Map(resource, 0, &no_read_range, out_mapped)))
+    {
+        ID3D12Resource_Release(resource);
+        return NULL;
+    }
+
+    return resource;
+}
+
+static int create_gpu_frame_buffers(void)
+{
     for (UINT i = 0; i < FRAME_COUNT; i++)
     {
-        if (FAILED(ID3D12Device_CreateCommittedResource(device, &upload_heap, D3D12_HEAP_FLAG_NONE,
-            &desc, D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&gpu_frame_buffers[i])) ||
-            FAILED(ID3D12Resource_Map(gpu_frame_buffers[i], 0, &no_read_range, &gpu_frame_mapped[i])))
+        gpu_frame_buffers[i] = create_upload_buffer(D3D12_HEAP_TYPE_UPLOAD, GPU_FRAME_BUFFER_SIZE, &gpu_frame_mapped[i]);
+
+        if (!gpu_frame_buffers[i])
         {
             printf("Could not create a Direct3D 12 frame buffer.\n");
             return 0;
@@ -2663,6 +2693,36 @@ GpuBuffer* dx12_gpu_create_buffer(const void* data, size_t size)
     return buffer;
 }
 
+GpuBuffer* dx12_gpu_create_dynamic_buffer(size_t size, void** out_mapped)
+{
+    GpuBuffer* buffer = SDL_calloc(1, sizeof(GpuBuffer));
+
+    // Straight into the card's memory where the CPU sees all of it (resizable BAR, recent Windows 11) :
+    // vertices are read by several passes, each time through the bus otherwise.
+    D3D12_FEATURE_DATA_GPU_UPLOAD options = { 0 };
+
+    if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(device, FEATURE_GPU_UPLOAD, &options, sizeof(options))) && options.GPUUploadHeapSupported)
+    {
+        buffer->resource = create_upload_buffer(GPU_UPLOAD_HEAP, size, out_mapped);
+    }
+
+    if (!buffer->resource)
+    {
+        buffer->resource = create_upload_buffer(D3D12_HEAP_TYPE_UPLOAD, size, out_mapped);
+    }
+
+    if (!buffer->resource)
+    {
+        printf("Could not create a Direct3D 12 dynamic buffer.\n");
+        SDL_free(buffer);
+        return NULL;
+    }
+
+    buffer->srv_index = create_raw_buffer_srv(buffer->resource, size);
+
+    return buffer;
+}
+
 void dx12_gpu_destroy_buffer(GpuBuffer* buffer)
 {
     if (buffer->is_storage)
@@ -3227,7 +3287,7 @@ uint32_t dx12_gpu_build_ray_scene(const GpuRayInstance* instances, int count)
 
     for (int i = 0; i < count; i++)
     {
-        const Blas* blas = ensure_blas(instances[i].mesh, (UINT)instances[i].first_index, (UINT)instances[i].index_count);
+        const Blas* blas = !instances[i].mesh ? NULL : ensure_blas(instances[i].mesh, (UINT)instances[i].first_index, (UINT)instances[i].index_count);
 
         SDL_memcpy(out[i].Transform, instances[i].transform, sizeof(out[i].Transform));
         out[i].InstanceID = (UINT)i;
@@ -3287,6 +3347,7 @@ static const RendererBackend dx12_backend = {
     .gpu_texture_index = dx12_gpu_texture_index,
     .gpu_read_texture = dx12_gpu_read_texture,
     .gpu_create_buffer = dx12_gpu_create_buffer,
+    .gpu_create_dynamic_buffer = dx12_gpu_create_dynamic_buffer,
     .gpu_destroy_buffer = dx12_gpu_destroy_buffer,
     .gpu_buffer_index = dx12_gpu_buffer_index,
     .gpu_mesh_vertices_index = dx12_gpu_mesh_vertices_index,

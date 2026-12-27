@@ -110,7 +110,8 @@ The 3D renderer (`render3d`, see [3D rendering](3D-Rendering)) doesn't use `draw
   of an atlas) and `gpu_draw` are recorded into the frame's command list.
 - **Pipelines**: depth test (or `depth_always`), blending (`GPU_BLEND_ALPHA`, `ADD`, `ATTENUATE`),
   sample count.
-- **Transient memory**: `gpu_frame_alloc` gives per-frame memory.
+- **Transient memory**: `gpu_frame_alloc` gives per-frame memory. For more than its 32 MB,
+  `gpu_create_dynamic_buffer` gives buffers the CPU writes directly.
 - **Readback**: `gpu_read_texture`, outside a frame (captures, baking).
 - **Compressed textures**: `GPU_FORMAT_BC1`, `BC3` (and their sRGB variants) and `BC5`, uploaded as
   rows of 4 x 4 blocks (`gpu_format_level_size()`). `gpu_format_supported()` says whether the GPU

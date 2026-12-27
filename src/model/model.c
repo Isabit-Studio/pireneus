@@ -1,4 +1,5 @@
 #include "model/model.h"
+#include "model/model_rig.h"
 
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -20,6 +21,7 @@
 typedef struct
 {
     MeshVertex* vertices;
+    VertexSkin* skins; // per vertex, with a rig ; NULL without
     int vertex_count;
     int vertex_capacity;
     uint32_t* indices;
@@ -32,6 +34,8 @@ typedef struct
     ModelTexture* textures;
     int texture_count;
     int texture_capacity;
+    int has_rig;
+    ModelRig rig;
 } Builder;
 
 static void builder_reserve(Builder* builder, int extra_vertices, int extra_indices)
@@ -40,6 +44,11 @@ static void builder_reserve(Builder* builder, int extra_vertices, int extra_indi
     {
         builder->vertex_capacity = SDL_max(builder->vertex_capacity * 2, builder->vertex_count + extra_vertices);
         builder->vertices = SDL_realloc(builder->vertices, sizeof(MeshVertex) * (size_t)builder->vertex_capacity);
+
+        if (builder->has_rig)
+        {
+            builder->skins = SDL_realloc(builder->skins, sizeof(VertexSkin) * (size_t)builder->vertex_capacity);
+        }
     }
 
     if (builder->index_count + extra_indices > builder->index_capacity)
@@ -493,6 +502,12 @@ static int* build_charts(Builder* builder, int* out_chart_count)
 
             v = builder->vertex_count++;
             builder->vertices[v] = builder->vertices[builder->indices[i]];
+
+            if (builder->has_rig)
+            {
+                builder->skins[v] = builder->skins[builder->indices[i]];
+            }
+
             vertex_chart[v] = chart;
             next_copy[v] = -1;
             next_copy[last] = v;
@@ -521,6 +536,14 @@ static void finish(Builder* builder, ModelData* out_model)
     int vertices_before = builder->vertex_count;
     out_model->vertex_charts = build_charts(builder, &out_model->chart_count);
     DEBUG_LOG("[model] %d lightmap charts : %d vertices duplicated\n", out_model->chart_count, builder->vertex_count - vertices_before);
+
+    if (builder->has_rig)
+    {
+        model_rig_compute_bounds(builder->rig.rig, builder->vertices, builder->skins, builder->vertex_count);
+        out_model->rig = builder->rig.rig;
+        out_model->skins = builder->skins;
+        model_rig_free_maps(&builder->rig);
+    }
 
     out_model->vertices = builder->vertices;
     out_model->vertex_count = builder->vertex_count;
@@ -750,12 +773,42 @@ static int group_pieces(FbxPiece* pieces, int count, float cell_size)
     return groups;
 }
 
+// What a vertex of a node's mesh follows : its skin's bones, or the node itself.
+static void fbx_vertex_skin(const ModelRig* rig, const ufbx_node* node, uint32_t vertex, VertexSkin* out)
+{
+    int joints[64];
+    float weights[64];
+    int count = 0;
+    int first_joint = rig->skin_joints[node->typed_id];
+
+    if (first_joint >= 0)
+    {
+        const ufbx_skin_deformer* skin = node->mesh->skin_deformers.data[0];
+
+        if (vertex < skin->vertices.count)
+        {
+            ufbx_skin_vertex influences = skin->vertices.data[vertex];
+
+            // Strongest first : past the array's size, they don't matter.
+            for (uint32_t i = 0; i < influences.num_weights && count < 64; i++)
+            {
+                ufbx_skin_weight weight = skin->weights.data[influences.weight_begin + i];
+                joints[count] = first_joint + (int)weight.cluster_index;
+                weights[count++] = (float)weight.weight;
+            }
+        }
+    }
+
+    model_pack_skin(joints, weights, count, rig->mesh_joints[node->typed_id], out);
+}
+
 static int load_ufbx(const char* path, Builder* builder)
 {
     ufbx_load_opts options = { 0 };
     options.target_axes = ufbx_axes_right_handed_y_up;
     options.target_unit_meters = 1.0f;
     options.generate_missing_normals = true;
+    options.inherit_mode_handling = UFBX_INHERIT_MODE_HANDLING_COMPENSATE; // a rig only knows parent * child
 
     ufbx_error error;
     ufbx_scene* scene = ufbx_load_file(path, &options, &error);
@@ -800,6 +853,8 @@ static int load_ufbx(const char* path, Builder* builder)
         return 0;
     }
 
+    builder->has_rig = model_rig_from_fbx(scene, &builder->rig);
+
     // One material per entry of the scene, plus a last one for faces with none.
     builder->material_count = (int)scene->materials.count + 1;
     builder->materials = SDL_malloc(sizeof(ModelMaterial) * (size_t)builder->material_count);
@@ -813,6 +868,7 @@ static int load_ufbx(const char* path, Builder* builder)
 
     uint32_t* face_indices = SDL_malloc(sizeof(uint32_t) * max_face_triangles * 3);
     MeshVertex* part_vertices = SDL_malloc(sizeof(MeshVertex) * max_part_triangles * 3);
+    VertexSkin* part_skins = builder->has_rig ? SDL_malloc(sizeof(VertexSkin) * max_part_triangles * 3) : NULL;
     uint32_t* part_indices = SDL_malloc(sizeof(uint32_t) * max_part_triangles * 3);
     FbxPiece* pieces = SDL_malloc(sizeof(FbxPiece) * (size_t)piece_capacity);
     int piece_count = 0;
@@ -865,6 +921,11 @@ static int load_ufbx(const char* path, Builder* builder)
                         normal.z /= normal_length;
                     }
 
+                    if (part_skins)
+                    {
+                        fbx_vertex_skin(&builder->rig, node, mesh->vertex_indices.data[index], &part_skins[corner_count]);
+                    }
+
                     // Zeroed first : welding compares whole vertices, padding included.
                     MeshVertex* vertex = &part_vertices[corner_count++];
                     SDL_zerop(vertex);
@@ -893,8 +954,11 @@ static int load_ufbx(const char* path, Builder* builder)
                 continue;
             }
 
-            ufbx_vertex_stream stream = { part_vertices, corner_count, sizeof(MeshVertex) };
-            size_t unique = ufbx_generate_indices(&stream, 1, part_indices, corner_count, NULL, &error);
+            ufbx_vertex_stream streams[2] = {
+                { part_vertices, corner_count, sizeof(MeshVertex) },
+                { part_skins, corner_count, sizeof(VertexSkin) }
+            };
+            size_t unique = ufbx_generate_indices(streams, part_skins ? 2 : 1, part_indices, corner_count, NULL, &error);
 
             if (error.type != UFBX_ERROR_NONE)
             {
@@ -910,6 +974,12 @@ static int load_ufbx(const char* path, Builder* builder)
             builder_reserve(builder, (int)unique, (int)corner_count);
             int base = builder->vertex_count;
             SDL_memcpy(&builder->vertices[base], part_vertices, sizeof(MeshVertex) * unique);
+
+            if (part_skins)
+            {
+                SDL_memcpy(&builder->skins[base], part_skins, sizeof(VertexSkin) * unique);
+            }
+
             builder->vertex_count += (int)unique;
 
             FbxPiece* piece = &pieces[piece_count++];
@@ -945,6 +1015,7 @@ static int load_ufbx(const char* path, Builder* builder)
 
     SDL_free(face_indices);
     SDL_free(part_vertices);
+    SDL_free(part_skins);
     SDL_free(part_indices);
     ufbx_free_scene(scene);
 
@@ -1098,7 +1169,49 @@ static void transform_direction(const float m[16], const float d[3], float out[3
     }
 }
 
-static void gltf_add_primitive(Builder* builder, const cgltf_node* node, const cgltf_primitive* primitive, int material_index)
+// What a primitive's vertices follow : its skin's joints (one or two sets of 4 influences), or their node.
+static void gltf_read_skins(Builder* builder, int node, const cgltf_primitive* primitive, int first_vertex, int vertex_count)
+{
+    const cgltf_accessor* joint_sets[2] = { NULL, NULL };
+    const cgltf_accessor* weight_sets[2] = { NULL, NULL };
+    int first_joint = builder->rig.skin_joints[node];
+
+    for (cgltf_size a = 0; a < primitive->attributes_count && first_joint >= 0; a++)
+    {
+        const cgltf_attribute* attribute = &primitive->attributes[a];
+
+        if (attribute->index < 2 && (attribute->type == cgltf_attribute_type_joints || attribute->type == cgltf_attribute_type_weights))
+        {
+            (attribute->type == cgltf_attribute_type_joints ? joint_sets : weight_sets)[attribute->index] = attribute->data;
+        }
+    }
+
+    for (int i = 0; i < vertex_count; i++)
+    {
+        int joints[8];
+        float weights[8];
+        int count = 0;
+
+        for (int set = 0; set < 2; set++)
+        {
+            if (joint_sets[set] && weight_sets[set])
+            {
+                cgltf_uint set_joints[4] = { 0 };
+                cgltf_accessor_read_uint(joint_sets[set], (cgltf_size)i, set_joints, 4);
+                cgltf_accessor_read_float(weight_sets[set], (cgltf_size)i, &weights[count], 4);
+
+                for (int k = 0; k < 4; k++)
+                {
+                    joints[count++] = first_joint + (int)set_joints[k];
+                }
+            }
+        }
+
+        model_pack_skin(joints, weights, count, builder->rig.mesh_joints[node], &builder->skins[first_vertex + i]);
+    }
+}
+
+static void gltf_add_primitive(Builder* builder, const cgltf_data* data, const cgltf_node* node, const cgltf_primitive* primitive, int material_index)
 {
     if (primitive->type != cgltf_primitive_type_triangles)
     {
@@ -1139,6 +1252,17 @@ static void gltf_add_primitive(Builder* builder, const cgltf_node* node, const c
 
     float world[16];
     cgltf_node_transform_world(node, world);
+
+    // A skinned mesh isn't placed by its node, but by its joints.
+    if (builder->has_rig && builder->rig.skin_joints[node - data->nodes] >= 0)
+    {
+        const float* to_model = builder->rig.mesh_to_model[node - data->nodes];
+
+        for (int k = 0; k < 12; k++)
+        {
+            world[(k % 4) * 4 + k / 4] = to_model[k];
+        }
+    }
 
     // Inverse transpose of the upper 3x3, for normals (cofactors : the scale of the determinant
     // doesn't matter, normals get normalized).
@@ -1208,6 +1332,11 @@ static void gltf_add_primitive(Builder* builder, const cgltf_node* node, const c
 
     builder->vertex_count += vertex_count;
 
+    if (builder->has_rig)
+    {
+        gltf_read_skins(builder, (int)(node - data->nodes), primitive, first_vertex, vertex_count);
+    }
+
     int first_index = builder->index_count;
 
     for (int i = 0; i < index_count; i++)
@@ -1274,6 +1403,7 @@ static int load_gltf(const char* path, Builder* builder)
     char directory[512];
     directory_of(path, directory, sizeof(directory));
 
+    builder->has_rig = model_rig_from_gltf(data, &builder->rig);
     builder->material_count = (int)data->materials_count + 1;
     builder->materials = SDL_malloc(sizeof(ModelMaterial) * (size_t)builder->material_count);
     builder->submeshes = SDL_malloc(sizeof(ModelSubmesh) * (size_t)builder->material_count);
@@ -1303,7 +1433,7 @@ static int load_gltf(const char* path, Builder* builder)
             {
                 if (node->mesh->primitives[p].material == wanted)
                 {
-                    gltf_add_primitive(builder, node, &node->mesh->primitives[p], (int)m);
+                    gltf_add_primitive(builder, data, node, &node->mesh->primitives[p], (int)m);
                 }
             }
         }
@@ -1367,6 +1497,9 @@ int model_load(const char* file_path, ModelData* out_model)
         partial.indices = builder.indices;
         partial.submeshes = builder.submeshes;
         partial.materials = builder.materials;
+        partial.rig = builder.rig.rig;
+        partial.skins = builder.skins;
+        model_rig_free_maps(&builder.rig);
         model_free(&partial);
         return 0;
     }
@@ -1394,5 +1527,7 @@ void model_free(ModelData* model)
     SDL_free(model->vertices);
     SDL_free(model->indices);
     SDL_free(model->vertex_charts);
+    SDL_free(model->skins);
+    anim_rig_free(model->rig);
     SDL_zerop(model);
 }

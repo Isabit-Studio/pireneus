@@ -393,6 +393,12 @@ static void draw_details(void)
             stat_row("Objects occluded", "%d", stats_3d.occluded);
             stat_row("Triangles", "%d", stats_3d.triangles);
             stat_row("Sun shadow casters", "%d", stats_3d.shadow_casters);
+
+            if (stats_3d.skinned_objects > 0)
+            {
+                stat_row("Animated objects", "%d (%d vertices)", stats_3d.skinned_objects, stats_3d.skinned_vertices);
+                stat_row("Skinning", "%s, %.3f ms of CPU", stats_3d.skinned_on_gpu ? "GPU" : "CPU", stats_3d.skinning_cpu_ms);
+            }
         }
 
         stat_row("2D / UI vertices", "%d", renderer_stats.vertices_2d);

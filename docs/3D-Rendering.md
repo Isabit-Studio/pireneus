@@ -41,7 +41,8 @@ render3d_present();                                   // draws the result into t
 
 - `render3d_default_quality`, `render3d_default_look`, `render3d_default_material` and
   `render3d_default_light` give starting values.
-- `Render3DDrawOptions` carries an object's lightmap and its baked occlusion culling state; `NULL` means none.
+- `Render3DDrawOptions` carries an object's lightmap, its baked occlusion culling state, and its pose if it's
+  [animated](Animation); `NULL` means none.
 - The shader structs (`Frame`, `Instance`, `Light`...) mirror those of `render3d_internal.h` exactly: they
   must change together.
 
@@ -60,6 +61,8 @@ render3d_present();                                   // draws the result into t
   cutoff from it (foliage), while an even alpha (glass) stays opaque.
 
 ## A frame
+
+First, [animated meshes](Animation) are deformed, once for all the passes. Then:
 
 1. **Shadows.**
    - The sun: cascaded shadow maps (1 to 4), soft shadows with contact hardening (PCSS). With

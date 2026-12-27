@@ -117,6 +117,7 @@ void editor_asset_browser_begin_frame(void)
     }
 
     wait_renderer_idle();
+    scene_animation_clear(); // it may be playing a forgotten model's
 
     for (int i = 0; i < forgotten_count; i++)
     {

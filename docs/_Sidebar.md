@@ -9,6 +9,7 @@
 **Engine**
 - [Rendering](Rendering)
 - [3D rendering](3D-Rendering)
+- [Animation](Animation)
 - [Baked lighting](Baked-Lighting)
 - [Shaders](Shaders)
 - [Platforms and input](Platforms-and-Input)

@@ -34,7 +34,7 @@
 #include "renderer/metal/metal_renderer.h"
 #include "debug.h"
 
-#define FRAME_COUNT 2
+#define FRAME_COUNT GPU_MAX_FRAMES_IN_FLIGHT
 #define VERTEX_BUFFER_SIZE (8 * 1024 * 1024) // per frame in flight : 262144 vertices
 #define GPU_FRAME_BUFFER_SIZE (32 * 1024 * 1024)
 #define METAL_BINDLESS_CAPACITY 8192         // the tables' size : METAL_BINDLESS_CAPACITY in render3d_common.slang
@@ -1310,6 +1310,29 @@ GpuBuffer* metal_gpu_create_buffer(const void* data, size_t size)
     return buffer;
 }
 
+GpuBuffer* metal_gpu_create_dynamic_buffer(size_t size, void** out_mapped)
+{
+    id<MTLBuffer> memory = [device newBufferWithLength:size options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
+    uint32_t index = memory ? allocate_index() : NO_INDEX;
+
+    if (index == NO_INDEX)
+    {
+        printf("Could not create a Metal dynamic buffer.\n");
+        [memory release];
+        return NULL;
+    }
+
+    write_buffer_entry(index, memory);
+    make_resident(memory);
+
+    GpuBuffer* buffer = SDL_calloc(1, sizeof(GpuBuffer));
+    buffer->buffer = memory;
+    buffer->index = index;
+    *out_mapped = memory.contents;
+
+    return buffer;
+}
+
 void metal_gpu_destroy_buffer(GpuBuffer* buffer)
 {
     release_later(buffer->buffer, buffer->index);
@@ -2011,6 +2034,7 @@ static const RendererBackend metal_backend = {
     .gpu_texture_index = metal_gpu_texture_index,
     .gpu_read_texture = metal_gpu_read_texture,
     .gpu_create_buffer = metal_gpu_create_buffer,
+    .gpu_create_dynamic_buffer = metal_gpu_create_dynamic_buffer,
     .gpu_destroy_buffer = metal_gpu_destroy_buffer,
     .gpu_buffer_index = metal_gpu_buffer_index,
     .gpu_mesh_vertices_index = metal_gpu_mesh_vertices_index,

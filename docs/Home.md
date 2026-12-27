@@ -18,6 +18,7 @@ them as they are to the project's wiki (see [Publishing this wiki](#publishing-t
 
 - [Rendering](Rendering): the RHI, 2D rendering and pixel perfect, the bindless GPU layer.
 - [3D rendering](3D-Rendering): Forward+ and Deferred+, and everything they share.
+- [Animation](Animation): skeletal animation, on the CPU's cores and the GPU.
 - [Baked lighting](Baked-Lighting): lightmaps, probe volume, occlusion culling, reflection probes.
 - [Shaders (Slang)](Shaders)
 - [Platforms and input](Platforms-and-Input): SDL3, window, scancode-based keyboard, paths.

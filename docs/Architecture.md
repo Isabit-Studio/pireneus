@@ -30,13 +30,15 @@ pireneus (static library, C)         pireneus_imgui (C++)          pireneus-exam
 | `src/platforms` | Platform abstraction. Window and event loop (`platforms_window.h`), keyboard by scancode (`platforms_input.h`), user folders (`platforms_paths.h`). SDL3 (`sdl/`) and UWP (`uwp/`) implementations, and what macOS needs beyond SDL (`apple/`). |
 | `src/renderer` | The RHI (`renderer.h`) and its dispatch to the backends (`renderer.c`, `renderer_backend.h`). The `vulkan/`, `dx12/` and `metal/` backends, the bindless GPU layer (`gpu.h`), the sprite batch, the Slang shaders, the 2D renderer (`render2d/`) and the 3D renderer, Forward+ and Deferred+ (`render3d/`). |
 | `src/bake` | Baked lighting: lightmaps, the probe volume, occlusion culling, on the CPU. |
+| `src/animation` | [Skeletal animation](Animation): rigs, clips, animators. |
+| `src/jobs` | A thread pool for work done every frame. |
 | `src/math` | Header-only 3D math (`math3d.h`): `Vec3`, row-major `Mat4`, projections. |
 | `src/json` | Hand-written JSON reader. |
 | `src/tiled` | Tiled maps (loading, editing, saving) and culled drawing. |
-| `src/model` | 3D model import (ufbx, cgltf), flattened into per-material submeshes. |
+| `src/model` | 3D model import (ufbx, cgltf), flattened into per-material submeshes, with their skeletons and clips. |
 | `src/assets` | A project's asset database, caches, built-in assets, HDR and EXR images. |
 | `src/project` | Projects: folder, `project.pireneus` settings, recent projects. |
-| `src/scene` | Scenes (data, JSON) and playing them (`scene_runtime`). |
+| `src/scene` | Scenes (data, JSON) and playing them (`scene_runtime`, `scene_animation`). |
 | `src/meshedit` | The level editor's editable polygon meshes, and their GPU version. |
 | `src/physics` | Box3D and Box2D physics, character controller. |
 | `src/audio` | Clips, 2D and 3D voices, buses. |

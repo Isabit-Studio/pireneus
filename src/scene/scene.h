@@ -77,6 +77,12 @@ typedef struct
     float sprite_size[2];   // in meters
     float sprite_region[4]; // x, y, width, height in pixels ; width = 0 : the whole image
 
+    // The clip a model with a skeleton plays (scene/scene_animation.h) ; "" : none, the model as it is in its file.
+    char animation[64];     // by its name in the file
+    float animation_speed;  // 1 : as authored
+    float animation_start;  // seconds into the clip
+    int animation_loop;
+
     // Replaces the model's own materials, if set : by a material asset, or by the values that follow.
     int override_material;
     char material[SCENE_PATH_SIZE]; // "" : none

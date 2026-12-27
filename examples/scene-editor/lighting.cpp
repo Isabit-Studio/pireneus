@@ -214,7 +214,7 @@ void lighting_scene_loaded(void)
 static bool bakeable(const SceneObject* object)
 {
     return !object->hidden && !object->is_character && (object->body_type == SCENE_BODY_NONE || object->body_type == SCENE_BODY_STATIC) &&
-        (object->mesh || object->model[0]) && !object->is_2d;
+        (object->mesh || object->model[0]) && !object->is_2d && !object->animation[0];
 }
 
 static void add_box(float bounds[6], Mat4 matrix, const float box[6])

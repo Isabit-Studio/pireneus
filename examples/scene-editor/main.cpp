@@ -838,6 +838,8 @@ void editor_load_scene(const char* relative_path)
     char path[PROJECT_PATH_SIZE + ASSET_PATH_SIZE];
     asset_absolute_path(copy, path, sizeof(path));
 
+    scene_animation_clear();
+
     if (!scene_load(&editor_scene, path))
     {
         editor_set_status("Could not read '%s'.", copy);
@@ -1988,6 +1990,8 @@ static void handle_shortcuts(void)
 
 // --- Play mode --------------------------------------------------------------------------------
 
+bool editor_preview_animations;
+
 bool editor_is_playing(void) { return playing; }
 bool editor_is_paused(void) { return paused; }
 
@@ -2008,6 +2012,7 @@ void editor_play(void)
         return;
     }
 
+    scene_animation_clear(); // from their beginning
     playing = true;
     paused = false;
     game_has_input = false;
@@ -2023,6 +2028,7 @@ void editor_stop(void)
     }
 
     scene_runtime_stop();
+    scene_animation_clear();
     input_set_mouse_captured(0);
 
     playing = false;
@@ -2079,6 +2085,22 @@ static void update_play_mode(void)
     }
 
     step_once = false;
+}
+
+static void update_animations(bool stepping)
+{
+    float delta_time = 0.0f;
+
+    if (playing ? !paused : editor_preview_animations)
+    {
+        delta_time = ImGui::GetIO().DeltaTime;
+    }
+    else if (playing && stepping)
+    {
+        delta_time = 1.0f / (float)editor_project.settings.physics_rate;
+    }
+
+    scene_animation_update(&editor_scene, delta_time);
 }
 
 // --- Rendering --------------------------------------------------------------------------------
@@ -2334,6 +2356,7 @@ static void render_scene_from(const Render3DCamera* render_camera, int width, in
             PbrMaterial material;
             material_of(object, &model->materials[submesh->material], &material);
             Render3DDrawOptions options = lighting_draw_options(object, model->data.vertex_count, s, material.alpha_cutoff > 0.0f);
+            options.skin = scene_animation_skin(i);
             render3d_add(model->mesh, submesh->first_index, submesh->index_count, matrix.m, submesh->bounds, &material, &options); // culled one by one
         }
     }
@@ -2552,6 +2575,7 @@ static void update(void)
         central_node_size = central_node->Size;
     }
 
+    bool stepping = step_once;
     update_play_mode();
 
     CameraMatrices matrices = camera_matrices();
@@ -2577,6 +2601,7 @@ static void update(void)
     // Matrices again : the camera may have moved while handling this frame's input.
     frame_matrices = camera_matrices();
 
+    update_animations(stepping); // after the panels : they may have changed the scene
     prepare_rendering();
     collect_meshes();
     profiler_update_end();
@@ -2670,6 +2695,7 @@ static void shutdown_example(void)
     }
 
     wait_renderer_idle();
+    scene_animation_clear();
 
     stack_clear(&undo_stack);
     stack_clear(&redo_stack);

@@ -15,7 +15,7 @@
 #include "renderer/vulkan/vulkan_renderer.h"
 #include "debug.h"
 
-#define MAX_FRAMES_IN_FLIGHT 2
+#define MAX_FRAMES_IN_FLIGHT GPU_MAX_FRAMES_IN_FLIGHT
 static int vertex_buffer_full_reported; // the overflow message was printed this frame
 
 // Statistics (renderer_get_stats) : the GPU's name, the GPU time of each frame's command buffer from
@@ -3269,6 +3269,25 @@ GpuBuffer* vulkan_gpu_create_buffer(const void* data, size_t size)
     return buffer;
 }
 
+GpuBuffer* vulkan_gpu_create_dynamic_buffer(size_t size, void** out_mapped)
+{
+    MappedBuffer mapped;
+
+    if (!gpu_available || !create_mapped_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &mapped))
+    {
+        printf("Could not create a Vulkan dynamic buffer.\n");
+        return NULL;
+    }
+
+    GpuBuffer* buffer = SDL_calloc(1, sizeof(GpuBuffer));
+    buffer->device.buffer = mapped.buffer;
+    buffer->device.allocation = mapped.allocation;
+    buffer->device.bindless_index = register_bindless_buffer(mapped.buffer);
+    *out_mapped = mapped.mapped;
+
+    return buffer;
+}
+
 void vulkan_gpu_destroy_buffer(GpuBuffer* buffer)
 {
     if (buffer->is_storage)
@@ -3904,7 +3923,7 @@ uint32_t vulkan_gpu_build_ray_scene(const GpuRayInstance* instances, int count)
 
     for (int i = 0; i < count; i++)
     {
-        const Blas* blas = ensure_blas(instances[i].mesh, (uint32_t)instances[i].first_index, (uint32_t)instances[i].index_count);
+        const Blas* blas = !instances[i].mesh ? NULL : ensure_blas(instances[i].mesh, (uint32_t)instances[i].first_index, (uint32_t)instances[i].index_count);
 
         SDL_memcpy(&out[i].transform, instances[i].transform, sizeof(out[i].transform));
         out[i].instanceCustomIndex = (uint32_t)i;
@@ -3987,6 +4006,7 @@ static const RendererBackend vulkan_backend = {
     .gpu_texture_index = vulkan_gpu_texture_index,
     .gpu_read_texture = vulkan_gpu_read_texture,
     .gpu_create_buffer = vulkan_gpu_create_buffer,
+    .gpu_create_dynamic_buffer = vulkan_gpu_create_dynamic_buffer,
     .gpu_destroy_buffer = vulkan_gpu_destroy_buffer,
     .gpu_buffer_index = vulkan_gpu_buffer_index,
     .gpu_mesh_vertices_index = vulkan_gpu_mesh_vertices_index,

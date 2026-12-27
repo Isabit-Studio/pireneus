@@ -40,6 +40,8 @@ What it includes:
     - and in both: GPU-driven rendering with two-phase occlusion culling (Vulkan and DirectX 12),
       unlimited clustered lights with cached shadows, cascaded soft shadows, GTAO,
       procedural clouds, volumetric fog, reflection probes, bloom, tone mapping, FXAA, sharpening.
+- **[Skeletal animation](docs/Animation.md)**: skinned FBX and glTF models, poses on every CPU core, skinning on the GPU or
+  the CPU.
 - **Baked lighting**: lightmaps on level geometry and models (path traced, several bounces), static sun
   shadows, an adaptive probe volume, occlusion culling, reflection probes.
 - **Shaders**: a single [Slang](https://shader-slang.org/) source for every backend (SPIR-V, DXIL and

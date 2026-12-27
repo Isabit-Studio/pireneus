@@ -82,6 +82,7 @@ typedef struct
 {
     Mesh* mesh;
     ModelData data;
+    GpuBuffer* skins_buffer;   // ModelData::skins, for a model with a rig (Render3DSkin::skins_buffer)
     PbrMaterial* materials;    // one per ModelData::materials
     Texture** textures;        // owned : one per ModelData::textures, NULL if unused
     PbrTextureInfo* texture_info; // one per ModelData::textures : what loading each found

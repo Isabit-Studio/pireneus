@@ -296,7 +296,7 @@ void r3_gi_update(R3PassConstants* constants)
 
     for (int i = 0; i < r3.draw_count; i++)
     {
-        ray_instances[i].mesh = r3.draws[i].mesh;
+        ray_instances[i].mesh = r3.draws[i].skin ? NULL : r3.draws[i].mesh; // its structure holds the bind pose
         ray_instances[i].first_index = r3.draws[i].first_index;
         ray_instances[i].index_count = r3.draws[i].index_count;
         SDL_memcpy(ray_instances[i].transform, r3.instances[i].model, sizeof(ray_instances[i].transform));

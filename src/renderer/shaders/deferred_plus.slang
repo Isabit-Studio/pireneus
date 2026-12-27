@@ -115,9 +115,9 @@ VisibleSurface visible_surface(Frame frame, uint id, int2 pixel, float2 ndc)
     uint i1 = g_buffers[NonUniformResourceIndex(index_buffer)].Load(first * 4u + 4u);
     uint i2 = g_buffers[NonUniformResourceIndex(index_buffer)].Load(first * 4u + 8u);
 
-    VertexData v0 = load_vertex(instance.geometry.x, i0);
-    VertexData v1 = load_vertex(instance.geometry.x, i1);
-    VertexData v2 = load_vertex(instance.geometry.x, i2);
+    VertexData v0 = load_vertex(instance, i0);
+    VertexData v1 = load_vertex(instance, i1);
+    VertexData v2 = load_vertex(instance, i2);
 
     float3 w0 = to_world(instance, v0.position);
     float3 w1 = to_world(instance, v1.position);

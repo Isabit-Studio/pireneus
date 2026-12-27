@@ -33,6 +33,14 @@ typedef enum
     RENDER3D_DEFERRED_PLUS
 } Render3DPipeline;
 
+// Where animated meshes are deformed (Render3DSkin).
+typedef enum
+{
+    RENDER3D_SKINNING_AUTO,  // the GPU where it can, else the CPU
+    RENDER3D_SKINNING_CPU,   // on every core (jobs/jobs.h)
+    RENDER3D_SKINNING_GPU    // compute shaders ; where there are none, the CPU all the same
+} Render3DSkinning;
+
 typedef enum
 {
     RENDER3D_TONEMAP_ACES,
@@ -66,6 +74,7 @@ typedef struct
     int volumetric_local_lights; // the point and spot lights scatter too, not only the sun
     int gpu_driven;          // the GPU culls the objects and issues their draws (where it can, else the CPU)
     int gpu_occlusion_culling; // with gpu_driven : skips what's hidden behind the rest, with no baking
+    int skinning;            // Render3DSkinning
     int gi_enabled;          // realtime global illumination (ray tracing GPUs) : replaces the baked lighting
     int gi_rays;             // per probe and frame
     float gi_spacing;        // meters between probes (coarser for big scenes)
@@ -188,6 +197,21 @@ typedef struct
     float scale_offset[4];   // that space into the page : xy scale, zw offset
 } Render3DLightmap;
 
+// An animated object, in its pose of this frame (animation/animation.h computes it). It must stay as it is until
+// render3d_render(), which deforms the mesh once for all the draws of the object : give them the same pointer,
+// one draw after the other. Realtime GI lights animated objects, but its rays don't see them.
+typedef struct
+{
+    const MeshVertex* vertices; // the mesh's, in their bind pose : what the CPU starts from
+    const VertexSkin* skins;    // one per vertex, the strongest influence first
+    int vertex_count;
+    GpuBuffer* skins_buffer;    // `skins`, in a gpu_create_buffer() ; NULL : always skinned on the CPU
+    const float* joints;        // 12 floats each : from the mesh's bind pose to the object's space (animator_joint_matrices())
+    int joint_count;
+    float bounds[6];            // around the pose : used in place of render3d_add()'s
+    uint32_t revision;          // changes with the pose : cached shadows are drawn again
+} Render3DSkin;
+
 typedef struct
 {
     const Render3DLightmap* lightmap; // NULL : lit by the probe volume, or the environment
@@ -195,6 +219,7 @@ typedef struct
     int static_shadows;      // static, its sun shadows baked : left out of the shadow maps while the probe
                              // volume has the sun's (Render3DProbeVolume::sun_shadows) ; its lightmap's
                              // alpha shadows it
+    const Render3DSkin* skin; // NULL : the mesh as it is
 } Render3DDrawOptions;
 
 // One object to draw this frame : `index_count` indices of `mesh` from `first_index`, `model` being its
@@ -252,6 +277,10 @@ typedef struct
     int occluded;            // in the camera's view, but hidden : skipped by the GPU occlusion culling
     int triangles;           // of the drawn ones
     int shadow_casters;      // drawn into the sun's cascades, one count per cascade
+    int skinned_objects;     // animated ones, and their vertices
+    int skinned_vertices;
+    int skinned_on_gpu;
+    float skinning_cpu_ms;   // the CPU's part : all of it, or only what it takes to ask the GPU
 } Render3DStats;
 
 void render3d_get_stats(Render3DStats* out_stats);
@@ -332,6 +361,7 @@ typedef struct
 void render3d_default_debug(Render3DDebug* out_debug);
 void render3d_set_debug(const Render3DDebug* debug); // until the next call ; NULL : nothing of it
 int render3d_gpu_driven_supported(void);
+int render3d_gpu_skinning_supported(void);
 
 #ifdef __cplusplus
 }

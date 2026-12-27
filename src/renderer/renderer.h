@@ -74,6 +74,14 @@ typedef struct
     float tx, ty, tz, tw; // tangent ; w = bitangent sign, for normal mapping
 } MeshVertex;
 
+// What an animated mesh's vertex follows : up to 4 joints of its rig (animation/animation.h), and how much of
+// each. The weights add up to exactly 65535.
+typedef struct
+{
+    uint16_t joints[4];
+    uint16_t weights[4];
+} VertexSkin;
+
 typedef struct Mesh Mesh; // opaque static GPU geometry (vertices + 32-bit indices)
 
 Mesh* create_mesh(const MeshVertex* vertices, int vertex_count, const uint32_t* indices, int index_count); // NULL on failure

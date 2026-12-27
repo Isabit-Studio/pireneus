@@ -14,6 +14,7 @@ both backends:
 | `forward_plus.slang` | Forward+: the prepass and shading pass. |
 | `deferred_plus.slang` | Deferred+: the visibility buffer, its shading, screen-space reflections. |
 | `gpu_culling.slang` | GPU-driven rendering (compute): culling, indirect draw arguments, the depth pyramid. Not compiled for Metal. |
+| `skinning.slang` | [Animated meshes](Animation) (compute): their vertices, deformed once per frame. Not compiled for Metal. |
 | `realtime_gi.slang` | Realtime GI's probes, with ray queries (`ps_6_5`). |
 
 ## Compilation

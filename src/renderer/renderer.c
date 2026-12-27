@@ -284,6 +284,11 @@ GpuBuffer* gpu_create_buffer(const void* data, size_t size)
     return data && size > 0 ? backend->gpu_create_buffer(data, size) : NULL;
 }
 
+GpuBuffer* gpu_create_dynamic_buffer(size_t size, void** out_mapped)
+{
+    return size > 0 ? backend->gpu_create_dynamic_buffer((size + 3) & ~(size_t)3, out_mapped) : NULL;
+}
+
 void gpu_destroy_buffer(GpuBuffer* buffer)
 {
     if (buffer)

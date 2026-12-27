@@ -7,6 +7,7 @@ add_executable(pireneus-examples
     pixel-perfect/main.c
     tilemap-editor/main.cpp
     render3d/main.c
+    skinned-animation/main.cpp
     scene-editor/main.cpp
     scene-editor/panels.cpp
     scene-editor/asset_browser.cpp

@@ -91,6 +91,7 @@ textures, and tangents. The module doesn't depend on rendering.
     roughness and metalness (Lumberyard's and Falcor's convention, Unreal's);
   - the base color's alpha decides on cutouts (`alpha_from_texture`).
 - **glTF**: one submesh per material, its alpha mode as the file says.
+- **Skeletons and clips**, from FBX and glTF: `ModelData.rig` and `skins` (see [Animation](Animation)).
 
 ## Scenes (`src/scene`)
 
@@ -99,6 +100,7 @@ A scene (`Scene`) is plain data, saved as JSON (`Assets/Scenes/*.scene`). Its ob
 
 - a transform: position, Euler angles in degrees (R = Rz·Ry·Rx), scale;
 - what is drawn: a model, an **editable mesh** or a sprite;
+- the [animation](Animation) a model plays: clip, speed, start, loop;
 - a material that can override the model's: a material asset, or its own values;
 - a light: point or spot, color, intensity, range, cone, shadows, and its mode (realtime, mixed, baked);
 - a reflection probe: its box, its blend, its capture resolution;

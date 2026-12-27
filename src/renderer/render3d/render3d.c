@@ -91,6 +91,7 @@ void render3d_default_quality(Render3DQuality* out_quality)
     out_quality->volumetric_local_lights = 1;
     out_quality->gpu_driven = 1;
     out_quality->gpu_occlusion_culling = 1;
+    out_quality->skinning = RENDER3D_SKINNING_AUTO;
     out_quality->gi_enabled = 0;
     out_quality->gi_rays = 64;
     out_quality->gi_spacing = 1.5f;
@@ -293,7 +294,7 @@ int render3d_create(void)
         !bloom_up_pipeline || !tonemap_pipeline || !fxaa_pipeline || !taa_pipeline || !sharpen_pipeline || !volumetrics_pipeline ||
         !volumetrics_composite_pipeline || !brdf_lut ||
         !forward_plus_create() || !deferred_plus_create() ||
-        !r3_lights_create() || !r3_gi_create() || !r3_culling_create() || !r3_debug_create())
+        !r3_lights_create() || !r3_gi_create() || !r3_culling_create() || !r3_skinning_create() || !r3_debug_create())
     {
         printf("Could not create the 3D renderer's GPU objects.\n");
         render3d_destroy();
@@ -398,6 +399,7 @@ void render3d_destroy(void)
     r3_lights_destroy();
     r3_gi_destroy();
     r3_culling_destroy();
+    r3_skinning_destroy();
     r3_debug_destroy();
 
     destroy_pipeline(&shadow_pipeline);
@@ -495,6 +497,11 @@ int render3d_gpu_driven_supported(void)
     return created && r3_culling_available();
 }
 
+int render3d_gpu_skinning_supported(void)
+{
+    return created && r3_skinning_gpu_available();
+}
+
 void render3d_get_stats(Render3DStats* out_stats)
 {
     *out_stats = stats;
@@ -577,7 +584,8 @@ void render3d_add(Mesh* mesh, int first_index, int index_count, const float mode
     instance->textures[2] = texture_index(material->metallic_roughness_texture);
     instance->textures[3] = texture_index(material->emissive_texture);
     instance->textures2[0] = texture_index(material->occlusion_texture);
-    instance->textures2[1] = instance->textures2[2] = instance->textures2[3] = 0;
+    instance->textures2[1] = 0; // the mesh's own vertices ; r3_skinning_prepare() changes it for animated ones
+    instance->textures2[2] = instance->textures2[3] = 0;
     instance->uv_transform[0] = material->uv_scale[0];
     instance->uv_transform[1] = material->uv_scale[1];
     instance->uv_transform[2] = material->uv_offset[0];
@@ -597,10 +605,12 @@ void render3d_add(Mesh* mesh, int first_index, int index_count, const float mode
 
     draw->mesh = mesh;
     draw->hidden = options ? options->hidden_from_view : 0;
+    draw->skin = options && options->skin && options->skin->joint_count > 0 ? options->skin : NULL;
     draw->static_shadow = options ? options->static_shadows : 0;
     draw->first_index = first_index;
     draw->index_count = index_count;
     draw->radius = -1.0f;
+    bounds = draw->skin ? draw->skin->bounds : bounds;
 
     if (bounds)
     {
@@ -1344,7 +1354,6 @@ static void render_frame(int width, int height)
     frame->jitter[0] = jitter[0];
     frame->jitter[1] = jitter[1];
     previous_view_projection = view_projection;
-    SDL_memcpy(instance_memory.mapped, r3.instances, sizeof(R3Instance) * (size_t)r3.draw_count);
 
     if (!r3_lights_prepare(frame, &view_projection))
     {
@@ -1428,11 +1437,16 @@ static void render_frame(int width, int height)
         stats.triangles += r3.in_view[i] ? r3.draws[i].index_count / 3 : 0;
     }
 
+    r3_skinning_prepare(&stats);
+    SDL_memcpy(instance_memory.mapped, r3.instances, sizeof(R3Instance) * (size_t)r3.draw_count);
+
     R3PassConstants constants;
     SDL_zero(constants);
     constants.ids[0] = frame_memory.buffer_index;
     constants.ids[1] = frame_memory.offset;
     constants.ids[2] = instance_memory.offset;
+
+    r3_skinning_dispatch(&constants);
 
     if (r3.gpu_driven)
     {
