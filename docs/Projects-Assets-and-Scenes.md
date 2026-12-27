@@ -8,7 +8,7 @@ A project is a folder:
 My Game/
   project.pireneus     project settings (JSON)
   Assets/
-    Audio/  Models/  Scenes/  Skyboxes/  Sprites/  Textures/  Tilemaps/
+    Audio/  Materials/  Models/  Scenes/  Skyboxes/  Sprites/  Textures/  Tilemaps/
 ```
 
 `ProjectSettings` holds:
@@ -40,10 +40,10 @@ project and Forward+ in a 3D one.
 ## Asset database (`src/assets/asset_database`)
 
 - **Scan** of the `Assets` folder: each file is classified by type (texture, sprite, model, sound,
-  sky, scene, map).
+  sky, scene, map, material, physics material).
 - **Import**: copies a file into the right project folder.
 - **Caches**, loaded on demand: models (GPU and CPU, for picking and physics), textures, thumbnails,
-  environments, sounds.
+  environments, sounds, materials.
 - **Built-in assets**:
   - `builtin/<name>`: the primitives of `resources/3D-test/Primitives` (`cube`, `plane`, `cylinder`,
     `cone`, `sphere`, `ico-sphere`, `torus`), flat shaded; `builtin/<name>_smooth`: smooth shaded.
@@ -62,6 +62,18 @@ Supported formats:
 | Skies | HDR (Radiance), EXR, 8-bit images | `hdr_image.c`, tinyexr |
 | Sounds | WAV, AIFF, MP3, FLAC, Ogg Vorbis | SDL_mixer |
 | Maps | Tiled JSON | `src/tiled` |
+
+### Materials (`src/assets/material`)
+
+Two kinds of assets are made in the editor (see [Creating assets](Editor#creating-assets)), as small JSON files:
+
+- **Material** (`.material`): base color, metallic, roughness, emissive, normal and occlusion strength, alpha
+  cutoff, UV scale and offset, and five textures (albedo, normal, metallic-roughness, emissive, occlusion).
+- **Physics material** (`.physmat`): density, friction, restitution.
+
+`asset_get_material()` and `asset_get_physics_material()` load them once; `asset_set_...` changes them for all
+that uses them, `asset_save_...` writes them too. `asset_get_surface()` gives the renderer's `PbrMaterial` of any
+material path: a material asset, a texture, or a built-in material.
 
 ### Models (`src/model`)
 
@@ -87,11 +99,12 @@ A scene (`Scene`) is plain data, saved as JSON (`Assets/Scenes/*.scene`). Its ob
 
 - a transform: position, Euler angles in degrees (R = Rz·Ry·Rx), scale;
 - what is drawn: a model, an **editable mesh** or a sprite;
-- a material that can override the model's;
+- a material that can override the model's: a material asset, or its own values;
 - a light: point or spot, color, intensity, range, cone, shadows, and its mode (realtime, mixed, baked);
 - a reflection probe: its box, its blend, its capture resolution;
 - an adaptive probe volume: local, scene or world, its box, its densities;
-- a physics body (static, kinematic or dynamic, 2D or 3D), its collider and its layer;
+- a physics body (static, kinematic or dynamic, 2D or 3D), its collider, its layer, and its physics material (an
+  asset, or its own values);
 - an optional character controller;
 - an audio source;
 - two editor-only fields, which aren't saved: `hidden` and `selected`.

@@ -747,6 +747,20 @@ static void create_default_scene(Scene* scene, int template_kind)
     }
 }
 
+int editor_create_scene_file(const char* relative_path)
+{
+    char path[PROJECT_PATH_SIZE + ASSET_PATH_SIZE];
+    asset_absolute_path(relative_path, path, sizeof(path));
+
+    // Its meshes stay in the store until the next collection : nothing else refers to them.
+    Scene* scene = (Scene*)SDL_malloc(sizeof(Scene));
+    create_default_scene(scene, editor_project.template_kind);
+    int saved = scene_save(scene, path);
+    SDL_free(scene);
+
+    return saved;
+}
+
 void editor_new_scene(void)
 {
     if (playing)
@@ -1515,12 +1529,35 @@ static void handle_viewport_drop(const CameraMatrices* matrices)
 
         break;
 
+    case ASSET_PHYSICS_MATERIAL:
+    {
+        int target = editor_raycast(a, direction, RAYCAST_ALL, NULL, NULL);
+
+        if (target >= 0 && !editor_scene.objects[target].is_character)
+        {
+            editor_begin_edit();
+            SceneObject* body = &editor_scene.objects[target];
+            SDL_snprintf(body->physics_material, sizeof(body->physics_material), "%s", path);
+
+            if (body->body_type == SCENE_BODY_NONE)
+            {
+                body->body_type = SCENE_BODY_STATIC;
+            }
+
+            editor_select_object(target, SELECT_REPLACE);
+            editor_set_status("Physics material : %s", file_name);
+        }
+
+        break;
+    }
+
     case ASSET_SPRITE:
     case ASSET_TEXTURE:
-        if (type == ASSET_TEXTURE && (!editor_view_2d || builtin_material))
+    case ASSET_MATERIAL:
+        if (type == ASSET_MATERIAL || (type == ASSET_TEXTURE && (!editor_view_2d || builtin_material)))
         {
-            // A texture dropped on a mesh's face becomes its material (or the selected faces', if it's
-            // one of them) ; on another 3D object, its albedo.
+            // A texture or a material dropped on a mesh's face becomes its material (or the selected faces',
+            // if it's one of them) ; on another 3D object, its albedo, or its material.
             int face = -1;
             int target = editor_raycast(a, direction, RAYCAST_ALL, NULL, &face);
 
@@ -1544,11 +1581,26 @@ static void handle_viewport_drop(const CameraMatrices* matrices)
                 SDL_snprintf(editor_active_material, sizeof(editor_active_material), "%s", path);
                 editor_set_status("Material : %s", file_name);
             }
+            else if (target >= 0 && type == ASSET_MATERIAL && !editor_scene.objects[target].model[0])
+            {
+                editor_set_status("Only models and meshes have a material.");
+            }
             else if (target >= 0)
             {
                 editor_begin_edit();
-                editor_scene.objects[target].override_material = 1;
-                SDL_snprintf(editor_scene.objects[target].albedo_texture, SCENE_PATH_SIZE, "%s", path);
+                SceneObject* surface = &editor_scene.objects[target];
+                surface->override_material = 1;
+
+                if (type == ASSET_MATERIAL)
+                {
+                    SDL_snprintf(surface->material, sizeof(surface->material), "%s", path);
+                }
+                else
+                {
+                    surface->material[0] = '\0'; // it would hide the texture
+                    SDL_snprintf(surface->albedo_texture, sizeof(surface->albedo_texture), "%s", path);
+                }
+
                 editor_select_object(target, SELECT_REPLACE);
             }
 
@@ -2099,6 +2151,17 @@ static void material_of(const SceneObject* object, const PbrMaterial* source, Pb
         return;
     }
 
+    if (object->material[0])
+    {
+        // Missing : the model's own.
+        if (asset_get_material(object->material))
+        {
+            asset_get_surface(object->material, out);
+        }
+
+        return;
+    }
+
     SDL_memcpy(out->base_color, object->base_color, sizeof(out->base_color));
     SDL_memcpy(out->emissive, object->emissive, sizeof(out->emissive));
     out->metallic = object->metallic;
@@ -2111,18 +2174,25 @@ static void material_of(const SceneObject* object, const PbrMaterial* source, Pb
     out->metallic_roughness_texture = object->metallic_roughness_texture[0] ? asset_get_material_texture(object->metallic_roughness_texture, 0) : NULL;
 }
 
-// An editable mesh's surface : its material's texture, rough and dielectric (or the object's material,
-// if it overrides it, keeping the face's texture unless it has its own).
+// An editable mesh's surface : its material's (or the object's, if it overrides it : a material asset, or
+// values, keeping the face's texture unless they have their own).
 static void mesh_material(const SceneObject* object, const char* path, PbrMaterial* out)
 {
-    render3d_default_material(out);
-    out->ignore_vertex_color = 1;
-    out->roughness = 0.85f;
-    out->metallic = 0.0f;
-    out->base_color_texture = asset_get_material_texture(path, 1);
+    asset_get_surface(path, out);
 
     if (!object->override_material)
     {
+        return;
+    }
+
+    if (object->material[0])
+    {
+        // Tool materials still show as such in the editor.
+        if (asset_get_material(object->material) && !asset_is_tool_material(path))
+        {
+            asset_get_surface(object->material, out);
+        }
+
         return;
     }
 
@@ -2460,6 +2530,7 @@ static void update(void)
     frame_number++;
     edit_mesh_gpu_end_frame();
 
+    editor_asset_browser_begin_frame();
     ImGuizmo::BeginFrame();
 
     editor_fix_selection();
@@ -2495,6 +2566,7 @@ static void update(void)
     editor_draw_inspector();
     editor_draw_materials_panel();
     editor_draw_asset_browser();
+    editor_draw_asset_editor();
     editor_draw_2d_views();
     editor_draw_project_settings();
     profiler_draw();

@@ -1,5 +1,6 @@
 // The asset browser : what's in the project's Assets folder, with thumbnails ; importing new files through
-// a dialog or by dropping them on the window ; dragging assets into the scene and the inspector.
+// a dialog or by dropping them on the window ; creating materials, physics materials, scenes and folders ;
+// dragging assets into the scene and the inspector.
 
 #include "editor.h"
 
@@ -9,6 +10,7 @@
 #include "renderer/renderer.h"
 
 #define MAX_PENDING_IMPORTS 64
+#define MAX_FORGOTTEN 16
 
 static char current_folder[ASSET_PATH_SIZE] = "Assets";
 static char search[64];
@@ -32,8 +34,15 @@ static bool open_rename_popup;
 static char trash_path[ASSET_PATH_SIZE];
 static bool open_trash_popup;
 
-static char new_folder_name[64];
-static bool open_folder_popup;
+// The asset being created : what the popup asks the name of.
+static int new_type; // AssetType
+static char new_folder[ASSET_PATH_SIZE];
+static char new_name[64];
+static char new_albedo[ASSET_PATH_SIZE];
+static bool open_new_popup;
+
+static char forgotten[MAX_FORGOTTEN][ASSET_PATH_SIZE];
+static int forgotten_count;
 
 static AudioVoice* preview_voice;
 static char preview_path[ASSET_PATH_SIZE];
@@ -84,8 +93,43 @@ void editor_asset_browser_init(void)
     set_file_drop_callback(on_file_dropped);
 }
 
+void editor_forget_asset(const char* path)
+{
+    for (int i = 0; i < forgotten_count; i++)
+    {
+        if (SDL_strcmp(forgotten[i], path) == 0)
+        {
+            return;
+        }
+    }
+
+    if (forgotten_count < MAX_FORGOTTEN)
+    {
+        SDL_snprintf(forgotten[forgotten_count++], ASSET_PATH_SIZE, "%s", path);
+    }
+}
+
+void editor_asset_browser_begin_frame(void)
+{
+    if (forgotten_count == 0)
+    {
+        return;
+    }
+
+    wait_renderer_idle();
+
+    for (int i = 0; i < forgotten_count; i++)
+    {
+        asset_forget(forgotten[i]);
+    }
+
+    forgotten_count = 0;
+}
+
 void editor_asset_browser_shutdown(void)
 {
+    editor_asset_editor_close();
+    forgotten_count = 0;
     set_file_drop_callback(NULL);
     audio_stop(preview_voice);
     preview_voice = NULL;
@@ -132,6 +176,155 @@ const char* editor_accept_asset(int type)
     return result;
 }
 
+bool editor_asset_slot(const char* label, char* path, size_t path_size, int type)
+{
+    bool changed = false;
+
+    ImGui::PushID(label);
+    ImGui::BeginGroup();
+
+    const char* name = SDL_strrchr(path, '/');
+    name = name ? name + 1 : (path[0] ? path : "(none)");
+
+    ImGui::Button(name, ImVec2(ImGui::CalcItemWidth() - 28.0f, 0.0f));
+
+    const char* dropped = editor_accept_asset(type);
+
+    if (dropped)
+    {
+        SDL_snprintf(path, path_size, "%s", dropped);
+        changed = true;
+    }
+
+    ImGui::SameLine(0.0f, 4.0f);
+    ImGui::BeginDisabled(path[0] == '\0');
+
+    if (ImGui::Button(ICON_TRASH "##clear"))
+    {
+        path[0] = '\0';
+        changed = true;
+    }
+
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::TextUnformatted(label);
+
+    ImGui::EndGroup();
+    ImGui::PopID();
+
+    return changed;
+}
+
+// --- Creating assets ----------------------------------------------------------------------------
+
+void editor_new_asset(int type, const char* folder, const char* albedo_texture)
+{
+    new_type = type;
+    SDL_snprintf(new_folder, sizeof(new_folder), "%s", folder ? folder : asset_default_folder((AssetType)type));
+    SDL_snprintf(new_albedo, sizeof(new_albedo), "%s", albedo_texture ? albedo_texture : "");
+    SDL_snprintf(new_name, sizeof(new_name), "New %s", asset_type_name((AssetType)type));
+
+    if (albedo_texture)
+    {
+        // Named after its texture.
+        const char* name = SDL_strrchr(albedo_texture, '/');
+        SDL_snprintf(new_name, sizeof(new_name), "%s", name ? name + 1 : albedo_texture);
+        char* dot = SDL_strrchr(new_name, '.');
+
+        if (dot)
+        {
+            *dot = '\0';
+        }
+    }
+
+    open_new_popup = true;
+}
+
+void editor_draw_new_asset_menu(const char* folder)
+{
+    if (ImGui::MenuItem(ICON_PAINT "  Material..."))
+    {
+        editor_new_asset(ASSET_MATERIAL, folder, NULL);
+    }
+
+    if (ImGui::MenuItem(ICON_MAGNET "  Physics Material..."))
+    {
+        editor_new_asset(ASSET_PHYSICS_MATERIAL, folder, NULL);
+    }
+
+    if (ImGui::MenuItem(ICON_SHAPES "  Scene..."))
+    {
+        editor_new_asset(ASSET_SCENE, folder, NULL);
+    }
+
+    ImGui::Separator();
+
+    if (ImGui::MenuItem(ICON_FOLDER_PLUS "  Folder..."))
+    {
+        editor_new_asset(ASSET_FOLDER, folder ? folder : current_folder, NULL);
+    }
+}
+
+// Creates what the popup asked for. Returns whether it could.
+static bool create_asset(void)
+{
+    const char* extension = new_type == ASSET_MATERIAL ? MATERIAL_EXTENSION : new_type == ASSET_PHYSICS_MATERIAL ? PHYSICS_MATERIAL_EXTENSION :
+        new_type == ASSET_SCENE ? ".scene" : "";
+    char path[ASSET_PATH_SIZE];
+
+    if (!asset_new_path(new_folder, new_name, extension, path, sizeof(path)))
+    {
+        editor_set_status("'%s' can't be a file's name.", new_name);
+        return false;
+    }
+
+    int created = 0;
+
+    if (new_type == ASSET_MATERIAL)
+    {
+        MaterialAsset material;
+        material_default(&material);
+        SDL_snprintf(material.albedo_texture, sizeof(material.albedo_texture), "%s", new_albedo);
+        created = asset_save_material(path, &material);
+    }
+    else if (new_type == ASSET_PHYSICS_MATERIAL)
+    {
+        PhysicsMaterial material;
+        physics_material_default(&material);
+        created = asset_save_physics_material(path, &material);
+    }
+    else if (new_type == ASSET_SCENE)
+    {
+        created = editor_create_scene_file(path);
+    }
+    else
+    {
+        created = asset_create_folder(new_folder, SDL_strrchr(path, '/') + 1);
+    }
+
+    asset_database_refresh();
+
+    if (!created)
+    {
+        editor_forget_asset(path);
+        editor_set_status("Could not create '%s'.", path);
+        return false;
+    }
+
+    // Shown where it is, whatever was browsed or searched.
+    SDL_snprintf(current_folder, sizeof(current_folder), "%s", new_folder);
+    SDL_snprintf(selected_path, sizeof(selected_path), "%s", path);
+    search[0] = '\0';
+    editor_set_status("Created '%s'.", path);
+
+    if (new_type == ASSET_MATERIAL || new_type == ASSET_PHYSICS_MATERIAL)
+    {
+        editor_open_asset_editor(path);
+    }
+
+    return true;
+}
+
 static const char* type_icon(AssetType type)
 {
     switch (type)
@@ -144,6 +337,8 @@ static const char* type_icon(AssetType type)
     case ASSET_SKYBOX: return ICON_EARTH;
     case ASSET_SCENE: return ICON_SHAPES;
     case ASSET_TILEMAP: return ICON_GRID;
+    case ASSET_MATERIAL: return ICON_PAINT;
+    case ASSET_PHYSICS_MATERIAL: return ICON_MAGNET;
     default: return ICON_FILE;
     }
 }
@@ -269,6 +464,11 @@ static void open_asset(const AssetEntry* entry)
         editor_load_scene(entry->path);
         break;
 
+    case ASSET_MATERIAL:
+    case ASSET_PHYSICS_MATERIAL:
+        editor_open_asset_editor(entry->path);
+        break;
+
     default:
         break;
     }
@@ -304,6 +504,26 @@ static void draw_tile(const AssetEntry* entry)
     {
         SDL_snprintf(selected_path, sizeof(selected_path), "%s", entry->path);
 
+        if (entry->type == ASSET_MATERIAL || entry->type == ASSET_PHYSICS_MATERIAL)
+        {
+            if (ImGui::MenuItem("Edit"))
+            {
+                editor_open_asset_editor(entry->path);
+            }
+
+            ImGui::Separator();
+        }
+
+        if (entry->type == ASSET_TEXTURE)
+        {
+            if (ImGui::MenuItem(ICON_PAINT "  Create Material..."))
+            {
+                editor_new_asset(ASSET_MATERIAL, NULL, entry->path);
+            }
+
+            ImGui::Separator();
+        }
+
         if (ImGui::MenuItem("Rename..."))
         {
             SDL_snprintf(rename_path, sizeof(rename_path), "%s", entry->path);
@@ -326,7 +546,7 @@ static void draw_tile(const AssetEntry* entry)
 
     Texture* thumbnail = NULL;
 
-    if (entry->type == ASSET_TEXTURE || entry->type == ASSET_SPRITE || entry->type == ASSET_SKYBOX)
+    if (entry->type == ASSET_TEXTURE || entry->type == ASSET_SPRITE || entry->type == ASSET_SKYBOX || entry->type == ASSET_MATERIAL)
     {
         thumbnail = asset_get_thumbnail(entry->path);
     }
@@ -488,10 +708,16 @@ static void draw_popups(void)
 
         if (ImGui::Button("Rename", ImVec2(120, 0)))
         {
-            wait_renderer_idle();
-            asset_forget(rename_path);
-
-            if (!asset_rename(rename_path, rename_buffer))
+            if (asset_rename(rename_path, rename_buffer))
+            {
+                // Both : the new name may be one that was looked for, and not found, before.
+                char renamed[ASSET_PATH_SIZE];
+                SDL_snprintf(renamed, sizeof(renamed), "%.*s/%s", (int)(SDL_strrchr(rename_path, '/') - rename_path), rename_path, rename_buffer);
+                editor_forget_asset(rename_path);
+                editor_forget_asset(renamed);
+                editor_asset_editor_moved(rename_path, renamed);
+            }
+            else
             {
                 editor_set_status("Could not rename : is the name taken ?");
             }
@@ -521,10 +747,12 @@ static void draw_popups(void)
 
         if (ImGui::Button("Move to Trash", ImVec2(140, 0)))
         {
-            wait_renderer_idle();
-            asset_forget(trash_path);
-
-            if (!asset_trash(trash_path))
+            if (asset_trash(trash_path))
+            {
+                editor_forget_asset(trash_path);
+                editor_asset_editor_moved(trash_path, NULL);
+            }
+            else
             {
                 editor_set_status("Could not move it to the trash.");
             }
@@ -543,21 +771,32 @@ static void draw_popups(void)
         ImGui::EndPopup();
     }
 
-    if (open_folder_popup)
+    if (open_new_popup)
     {
-        ImGui::OpenPopup("New Folder");
-        open_folder_popup = false;
+        ImGui::OpenPopup("###new_asset");
+        open_new_popup = false;
     }
 
-    if (ImGui::BeginPopupModal("New Folder", NULL, ImGuiWindowFlags_AlwaysAutoResize))
-    {
-        ImGui::SetNextItemWidth(300);
-        ImGui::InputText("##folder", new_folder_name, sizeof(new_folder_name));
+    char title[64];
+    SDL_snprintf(title, sizeof(title), "New %s###new_asset", asset_type_name((AssetType)new_type));
 
-        if (ImGui::Button("Create", ImVec2(120, 0)) && new_folder_name[0])
+    if (ImGui::BeginPopupModal(title, NULL, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        if (ImGui::IsWindowAppearing())
         {
-            asset_create_folder(current_folder, new_folder_name);
-            new_folder_name[0] = '\0';
+            ImGui::SetKeyboardFocusHere();
+        }
+
+        ImGui::SetNextItemWidth(300);
+        bool confirmed = ImGui::InputText("##name", new_name, sizeof(new_name), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+        ImGui::TextDisabled("In %s", new_folder);
+
+        ImGui::BeginDisabled(!new_name[0]);
+        confirmed |= ImGui::Button("Create", ImVec2(120, 0));
+        ImGui::EndDisabled();
+
+        if (confirmed && create_asset())
+        {
             ImGui::CloseCurrentPopup();
         }
 
@@ -588,14 +827,20 @@ void editor_draw_asset_browser(void)
 
     if (ImGui::Button(ICON_PLUS " Import..."))
     {
-        platform_show_open_files_dialog(on_files_chosen, NULL, "Assets|png;jpg;jpeg;tga;bmp;fbx;obj;gltf;glb;wav;ogg;mp3;flac;exr;hdr;json");
+        platform_show_open_files_dialog(on_files_chosen, NULL, "Assets|png;jpg;jpeg;tga;bmp;fbx;obj;gltf;glb;wav;ogg;mp3;flac;exr;hdr;json;material;physmat");
     }
 
     ImGui::SameLine();
 
-    if (ImGui::Button(ICON_FOLDER " New Folder"))
+    if (ImGui::Button(ICON_FILE " Create"))
     {
-        open_folder_popup = true;
+        ImGui::OpenPopup("create");
+    }
+
+    if (ImGui::BeginPopup("create"))
+    {
+        editor_draw_new_asset_menu(current_folder);
+        ImGui::EndPopup();
     }
 
     ImGui::SameLine();
@@ -658,7 +903,13 @@ void editor_draw_asset_browser(void)
 
         if (shown == 0)
         {
-            ImGui::TextDisabled(search[0] ? "Nothing matches." : "Empty folder : import files, or drop them on the window.");
+            ImGui::TextDisabled(search[0] ? "Nothing matches." : "Empty folder : create assets, import files, or drop them on the window.");
+        }
+
+        if (ImGui::BeginPopupContextWindow("create here", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
+        {
+            editor_draw_new_asset_menu(current_folder);
+            ImGui::EndPopup();
         }
 
         ImGui::EndChild();

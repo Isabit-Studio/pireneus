@@ -1,6 +1,6 @@
 // The project's asset database : a scan of the Assets folder into typed entries, imports (copies),
 // and lazy caches of what's loaded from those files (models, textures, thumbnails, environments,
-// sounds). Also the engine's built-in assets : the primitives and the level editor's dev materials.
+// sounds, materials). Also the engine's built-in assets : the primitives and the level editor's dev materials.
 
 #include "assets/asset_database.h"
 
@@ -26,7 +26,9 @@ typedef enum
     CACHE_SPRITE,
     CACHE_THUMBNAIL,
     CACHE_ENVIRONMENT,
-    CACHE_AUDIO
+    CACHE_AUDIO,
+    CACHE_MATERIAL_ASSET,
+    CACHE_PHYSICS_MATERIAL
 } CacheKind;
 
 typedef struct
@@ -47,7 +49,7 @@ static int cache_capacity;
 
 const char* asset_type_name(AssetType type)
 {
-    static const char* const names[ASSET_TYPE_COUNT] = { "Folder", "Texture", "Sprite", "3D Model", "Audio", "Skybox", "Scene", "Tilemap", "File" };
+    static const char* const names[ASSET_TYPE_COUNT] = { "Folder", "Texture", "Sprite", "3D Model", "Audio", "Skybox", "Scene", "Tilemap", "Material", "Physics Material", "File" };
     return names[type];
 }
 
@@ -103,6 +105,16 @@ AssetType asset_type_for_file(const char* path)
         return ASSET_SCENE;
     }
 
+    if (SDL_strcasecmp(e, &MATERIAL_EXTENSION[1]) == 0)
+    {
+        return ASSET_MATERIAL;
+    }
+
+    if (SDL_strcasecmp(e, &PHYSICS_MATERIAL_EXTENSION[1]) == 0)
+    {
+        return ASSET_PHYSICS_MATERIAL;
+    }
+
     if (SDL_strcasecmp(e, "json") == 0 || SDL_strcasecmp(e, "tmj") == 0)
     {
         return ASSET_TILEMAP;
@@ -122,6 +134,8 @@ const char* asset_default_folder(AssetType type)
     case ASSET_SKYBOX: return "Assets/Skyboxes";
     case ASSET_SCENE: return "Assets/Scenes";
     case ASSET_TILEMAP: return "Assets/Tilemaps";
+    case ASSET_MATERIAL: return "Assets/Materials";
+    case ASSET_PHYSICS_MATERIAL: return "Assets/Materials";
     default: return "Assets";
     }
 }
@@ -273,6 +287,11 @@ static void release(CacheEntry* entry)
     case CACHE_AUDIO:
         audio_destroy_clip(entry->data);
         break;
+
+    case CACHE_MATERIAL_ASSET:
+    case CACHE_PHYSICS_MATERIAL:
+        SDL_free(entry->data);
+        break;
     }
 
     entry->data = NULL;
@@ -339,40 +358,72 @@ static const char* file_name_of(const char* path)
     return name;
 }
 
+// The first free one of "folder/crate.png", "folder/crate 2.png", "folder/crate 3.png"... 0 if they don't fit.
+static int free_path(const char* folder, const char* stem, int stem_length, const char* extension, char* out, int out_size)
+{
+    char absolute[PROJECT_PATH_SIZE + ASSET_PATH_SIZE];
+    SDL_snprintf(absolute, sizeof(absolute), "%s%s", project_root, folder);
+    SDL_CreateDirectory(absolute);
+
+    for (int number = 1; ; number++)
+    {
+        int length = number == 1 ? SDL_snprintf(out, (size_t)out_size, "%s/%.*s%s", folder, stem_length, stem, extension) :
+            SDL_snprintf(out, (size_t)out_size, "%s/%.*s %d%s", folder, stem_length, stem, number, extension);
+
+        if (length >= out_size)
+        {
+            return 0;
+        }
+
+        SDL_snprintf(absolute, sizeof(absolute), "%s%s", project_root, out);
+
+        if (!SDL_GetPathInfo(absolute, NULL))
+        {
+            return 1;
+        }
+    }
+}
+
+int asset_new_path(const char* folder, const char* name, const char* extension, char* out_path, int out_size)
+{
+    char clean[96];
+    int length = 0;
+
+    for (const char* c = name; *c && length + 1 < (int)sizeof(clean); c++)
+    {
+        // Neither a leading dot (hidden : the scan skips it) nor a leading space.
+        if ((unsigned char)*c >= 0x20 && !SDL_strchr("/\\:*?\"<>|", *c) && (length > 0 || (*c != '.' && *c != ' ')))
+        {
+            clean[length++] = *c;
+        }
+    }
+
+    while (length > 0 && clean[length - 1] == ' ')
+    {
+        length--;
+    }
+
+    return length > 0 && free_path(folder, clean, length, extension, out_path, out_size);
+}
+
 int asset_import(const char* source_path, const char* folder, AssetType as_type, char* out_path, int out_size)
 {
     AssetType type = as_type != ASSET_OTHER ? as_type : asset_type_for_file(source_path);
     const char* destination_folder = folder ? folder : asset_default_folder(type);
     const char* name = file_name_of(source_path);
 
-    char directory[PROJECT_PATH_SIZE + ASSET_PATH_SIZE];
-    SDL_snprintf(directory, sizeof(directory), "%s%s", project_root, destination_folder);
-    SDL_CreateDirectory(directory);
-
-    // A free name : "crate.png", "crate 2.png", "crate 3.png"...
     char relative[ASSET_PATH_SIZE];
     char absolute[PROJECT_PATH_SIZE + ASSET_PATH_SIZE];
     const char* dot = SDL_strrchr(name, '.');
     int stem_length = dot ? (int)(dot - name) : (int)SDL_strlen(name);
 
-    for (int number = 1; ; number++)
+    if (!free_path(destination_folder, name, stem_length, dot ? dot : "", relative, sizeof(relative)))
     {
-        if (number == 1)
-        {
-            SDL_snprintf(relative, sizeof(relative), "%s/%s", destination_folder, name);
-        }
-        else
-        {
-            SDL_snprintf(relative, sizeof(relative), "%s/%.*s %d%s", destination_folder, stem_length, name, number, dot ? dot : "");
-        }
-
-        SDL_snprintf(absolute, sizeof(absolute), "%s%s", project_root, relative);
-
-        if (!SDL_GetPathInfo(absolute, NULL))
-        {
-            break;
-        }
+        printf("Could not import '%s': its name is too long.\n", source_path);
+        return 0;
     }
+
+    SDL_snprintf(absolute, sizeof(absolute), "%s%s", project_root, relative);
 
     if (!SDL_CopyFile(source_path, absolute))
     {
@@ -581,6 +632,154 @@ const LoadedModel* asset_get_model(const char* path)
     return model;
 }
 
+// --- Materials --------------------------------------------------------------------------------------
+
+const MaterialAsset* asset_get_material(const char* path)
+{
+    CacheEntry* cached = find_cached(path, CACHE_MATERIAL_ASSET);
+
+    if (cached)
+    {
+        return cached->data;
+    }
+
+    // Anything else (a texture, a built-in material) isn't one : not worth a cache entry.
+    if (asset_type_for_file(path) != ASSET_MATERIAL)
+    {
+        return NULL;
+    }
+
+    char absolute[PROJECT_PATH_SIZE + ASSET_PATH_SIZE];
+    asset_absolute_path(path, absolute, sizeof(absolute));
+
+    MaterialAsset material;
+    cached = add_cached(path, CACHE_MATERIAL_ASSET);
+
+    if (material_load(&material, absolute))
+    {
+        cached->data = SDL_malloc(sizeof(material));
+        SDL_memcpy(cached->data, &material, sizeof(material));
+    }
+
+    return cached->data;
+}
+
+const PhysicsMaterial* asset_get_physics_material(const char* path)
+{
+    CacheEntry* cached = find_cached(path, CACHE_PHYSICS_MATERIAL);
+
+    if (cached)
+    {
+        return cached->data;
+    }
+
+    if (asset_type_for_file(path) != ASSET_PHYSICS_MATERIAL)
+    {
+        return NULL;
+    }
+
+    char absolute[PROJECT_PATH_SIZE + ASSET_PATH_SIZE];
+    asset_absolute_path(path, absolute, sizeof(absolute));
+
+    PhysicsMaterial material;
+    cached = add_cached(path, CACHE_PHYSICS_MATERIAL);
+
+    if (physics_material_load(&material, absolute))
+    {
+        cached->data = SDL_malloc(sizeof(material));
+        SDL_memcpy(cached->data, &material, sizeof(material));
+    }
+
+    return cached->data;
+}
+
+// Replaces what's cached, or what failed to load.
+static void set_cached(const char* path, CacheKind kind, const void* data, size_t size)
+{
+    CacheEntry* cached = find_cached(path, kind);
+
+    if (!cached)
+    {
+        cached = add_cached(path, kind);
+    }
+
+    if (!cached->data)
+    {
+        cached->data = SDL_malloc(size);
+    }
+
+    SDL_memcpy(cached->data, data, size);
+}
+
+void asset_set_material(const char* path, const MaterialAsset* material)
+{
+    set_cached(path, CACHE_MATERIAL_ASSET, material, sizeof(*material));
+}
+
+void asset_set_physics_material(const char* path, const PhysicsMaterial* material)
+{
+    set_cached(path, CACHE_PHYSICS_MATERIAL, material, sizeof(*material));
+}
+
+int asset_save_material(const char* path, const MaterialAsset* material)
+{
+    char absolute[PROJECT_PATH_SIZE + ASSET_PATH_SIZE];
+    asset_absolute_path(path, absolute, sizeof(absolute));
+    asset_set_material(path, material);
+
+    return material_save(material, absolute);
+}
+
+int asset_save_physics_material(const char* path, const PhysicsMaterial* material)
+{
+    char absolute[PROJECT_PATH_SIZE + ASSET_PATH_SIZE];
+    asset_absolute_path(path, absolute, sizeof(absolute));
+    asset_set_physics_material(path, material);
+
+    return physics_material_save(material, absolute);
+}
+
+static Texture* optional_texture(const char* path, int srgb)
+{
+    return path[0] ? asset_get_material_texture(path, srgb) : NULL;
+}
+
+void asset_get_surface(const char* path, PbrMaterial* out)
+{
+    render3d_default_material(out);
+    out->ignore_vertex_color = 1;
+
+    if (asset_type_for_file(path) != ASSET_MATERIAL)
+    {
+        out->roughness = 0.85f;
+        out->base_color_texture = asset_get_material_texture(path, 1);
+        return;
+    }
+
+    const MaterialAsset* material = asset_get_material(path);
+
+    if (!material)
+    {
+        return;
+    }
+
+    SDL_memcpy(out->base_color, material->base_color, sizeof(out->base_color));
+    SDL_memcpy(out->emissive, material->emissive, sizeof(out->emissive));
+    SDL_memcpy(out->uv_scale, material->uv_scale, sizeof(out->uv_scale));
+    SDL_memcpy(out->uv_offset, material->uv_offset, sizeof(out->uv_offset));
+    out->metallic = material->metallic;
+    out->roughness = material->roughness;
+    out->normal_scale = material->normal_scale;
+    out->occlusion_strength = material->occlusion_strength;
+    out->alpha_cutoff = material->alpha_cutoff;
+    out->normal_y_down = material->normal_y_down;
+    out->base_color_texture = optional_texture(material->albedo_texture, 1);
+    out->normal_texture = optional_texture(material->normal_texture, 0);
+    out->metallic_roughness_texture = optional_texture(material->metallic_roughness_texture, 0);
+    out->emissive_texture = optional_texture(material->emissive_texture, 1);
+    out->occlusion_texture = optional_texture(material->occlusion_texture, 0);
+}
+
 // --- Built-in materials ---------------------------------------------------------------------------
 
 typedef enum
@@ -648,11 +847,17 @@ const BuiltinMaterial* asset_find_builtin_material(const char* path)
 
 void asset_material_color(const char* path, float out[3])
 {
-    const BuiltinMaterial* material = asset_find_builtin_material(path);
+    const BuiltinMaterial* builtin = asset_find_builtin_material(path);
+    const MaterialAsset* material = builtin ? NULL : asset_get_material(path);
 
     for (int c = 0; c < 3; c++)
     {
-        out[c] = material ? material->color[c] : 0.8f;
+        out[c] = builtin ? builtin->color[c] : 0.8f;
+
+        if (material)
+        {
+            out[c] = material->base_color[c] * (material->albedo_texture[0] ? 0.8f : 1.0f);
+        }
     }
 }
 
@@ -861,6 +1066,119 @@ static Texture* hdr_thumbnail(const char* absolute)
     return texture;
 }
 
+// A material's albedo texture as RGBA8 pixels (SDL_DestroySurface() it), NULL if there's none that can be read.
+static SDL_Surface* albedo_surface(const MaterialAsset* material)
+{
+    if (!material->albedo_texture[0])
+    {
+        return NULL;
+    }
+
+    const BuiltinMaterialDefinition* builtin = find_builtin_definition(material->albedo_texture);
+
+    if (builtin)
+    {
+        SDL_Surface* surface = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+
+        if (surface)
+        {
+            uint8_t* pixels = builtin_pixels(builtin, 64);
+
+            for (int y = 0; y < 64; y++)
+            {
+                SDL_memcpy((uint8_t*)surface->pixels + (size_t)y * (size_t)surface->pitch, pixels + (size_t)y * 64 * 4, 64 * 4);
+            }
+
+            SDL_free(pixels);
+        }
+
+        return surface;
+    }
+
+    char absolute[PROJECT_PATH_SIZE + ASSET_PATH_SIZE];
+    asset_absolute_path(material->albedo_texture, absolute, sizeof(absolute));
+
+    SDL_Surface* loaded = IMG_Load(absolute);
+    SDL_Surface* surface = loaded ? SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_RGBA32) : NULL;
+    SDL_DestroySurface(loaded);
+
+    return surface;
+}
+
+// A material's preview : a sphere, lit on the CPU by a lamp and a simple sky. Nothing like the renderer, but
+// enough to tell materials apart by their color, texture, roughness and metalness.
+static Texture* material_thumbnail(const MaterialAsset* material)
+{
+    const int size = THUMBNAIL_SIZE;
+    const Vec3 lamp = vec3_normalize(vec3(-0.45f, 0.65f, 0.6f));
+    const Vec3 half_vector = vec3_normalize(vec3_add(lamp, vec3(0.0f, 0.0f, 1.0f)));
+    const float roughness = SDL_clamp(material->roughness, 0.05f, 1.0f);
+    const float shininess = 2.0f / (roughness * roughness * roughness * roughness);
+    SDL_Surface* albedo = albedo_surface(material);
+    uint8_t* pixels = SDL_calloc((size_t)size * (size_t)size, 4);
+
+    for (int y = 0; y < size; y++)
+    {
+        for (int x = 0; x < size; x++)
+        {
+            float nx = ((float)x + 0.5f) / (float)size * 2.0f - 1.0f;
+            float ny = 1.0f - ((float)y + 0.5f) / (float)size * 2.0f;
+            float radius = SDL_sqrtf(nx * nx + ny * ny);
+            float coverage = SDL_clamp((1.0f - radius) * (float)size * 0.5f, 0.0f, 1.0f);
+
+            if (coverage <= 0.0f)
+            {
+                continue;
+            }
+
+            float nz = SDL_sqrtf(SDL_max(0.0f, 1.0f - radius * radius));
+            float color[3] = { material->base_color[0], material->base_color[1], material->base_color[2] };
+
+            if (albedo)
+            {
+                // Twice around : a tile stays about as wide as it's tall.
+                float u = (0.5f + SDL_atan2f(nx, nz) / (2.0f * SDL_PI_F)) * 2.0f * material->uv_scale[0] + material->uv_offset[0];
+                float v = (0.5f - SDL_asinf(SDL_clamp(ny, -1.0f, 1.0f)) / SDL_PI_F) * material->uv_scale[1] + material->uv_offset[1];
+                int tx = SDL_clamp((int)((u - SDL_floorf(u)) * (float)albedo->w), 0, albedo->w - 1);
+                int ty = SDL_clamp((int)((v - SDL_floorf(v)) * (float)albedo->h), 0, albedo->h - 1);
+                const uint8_t* texel = (const uint8_t*)albedo->pixels + (size_t)ty * (size_t)albedo->pitch + (size_t)tx * 4;
+
+                for (int c = 0; c < 3; c++)
+                {
+                    color[c] *= SDL_powf((float)texel[c] / 255.0f, 2.2f);
+                }
+            }
+
+            float diffuse = SDL_max(0.0f, nx * lamp.x + ny * lamp.y + nz * lamp.z) + 0.25f + 0.15f * ny;
+            float highlight = SDL_powf(SDL_max(0.0f, nx * half_vector.x + ny * half_vector.y + nz * half_vector.z), shininess) *
+                SDL_min((shininess + 8.0f) / 25.0f, 20.0f);
+
+            // The sky seen in the reflection : its horizon is as sharp as the surface is smooth.
+            float up = 2.0f * nz * ny;
+            float sky = 0.15f + 0.85f * SDL_clamp(0.5f + up / (2.0f * (roughness + 0.05f)), 0.0f, 1.0f);
+            float fresnel = SDL_powf(1.0f - nz, 5.0f) * (1.0f - roughness);
+
+            uint8_t* out = &pixels[((size_t)y * (size_t)size + (size_t)x) * 4];
+
+            for (int c = 0; c < 3; c++)
+            {
+                float f0 = 0.04f + (color[c] - 0.04f) * material->metallic;
+                float reflected = f0 + (1.0f - f0) * fresnel;
+                float light = color[c] * (1.0f - material->metallic) * diffuse + reflected * (sky + highlight) + material->emissive[c];
+                out[c] = (uint8_t)(SDL_powf(SDL_clamp(light, 0.0f, 1.0f), 1.0f / 2.2f) * 255.0f);
+            }
+
+            out[3] = (uint8_t)(coverage * 255.0f);
+        }
+    }
+
+    Texture* texture = create_texture_from_pixels(pixels, size, size);
+    SDL_free(pixels);
+    SDL_DestroySurface(albedo);
+
+    return texture;
+}
+
 Texture* asset_get_thumbnail(const char* path)
 {
     CacheEntry* cached = find_cached(path, CACHE_THUMBNAIL);
@@ -878,6 +1196,15 @@ Texture* asset_get_thumbnail(const char* path)
         cached = add_cached(path, CACHE_THUMBNAIL);
         cached->data = create_texture_from_pixels(pixels, 64, 64);
         SDL_free(pixels);
+        return cached->data;
+    }
+
+    if (asset_type_for_file(path) == ASSET_MATERIAL)
+    {
+        // The material first : loading it may move the cache's entries.
+        const MaterialAsset* material = asset_get_material(path);
+        cached = add_cached(path, CACHE_THUMBNAIL);
+        cached->data = material ? material_thumbnail(material) : NULL;
         return cached->data;
     }
 

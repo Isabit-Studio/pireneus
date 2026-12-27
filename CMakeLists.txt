@@ -58,6 +58,7 @@ add_library(pireneus STATIC
     src/assets/hdr_image.c
     src/assets/tinyexr_impl.cpp
     src/assets/asset_database.c
+    src/assets/material.c
     src/audio/audio.c
     src/physics/physics.c
     src/project/project.c

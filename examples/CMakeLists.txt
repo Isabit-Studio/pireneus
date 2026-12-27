@@ -10,6 +10,7 @@ add_executable(pireneus-examples
     scene-editor/main.cpp
     scene-editor/panels.cpp
     scene-editor/asset_browser.cpp
+    scene-editor/asset_editor.cpp
     scene-editor/level_editor.cpp
     scene-editor/lighting.cpp
     scene-editor/profiler.cpp

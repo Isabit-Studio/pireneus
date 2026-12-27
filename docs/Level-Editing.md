@@ -87,7 +87,7 @@ view, or shorter than a pixel, are skipped, so dense models stay cheap to draw.
 ## Materials and textures
 
 - **Materials panel**: the built-in "dev" materials (colored grids, `tool_nodraw`, `tool_clip`) and
-  the project's textures.
+  the project's [materials](Editor#creating-assets) and textures.
   - A click picks the **active material**.
   - A double click, the Apply button, or a drag onto a face applies it.
 - **Texture mapping**: each face has its own projection.

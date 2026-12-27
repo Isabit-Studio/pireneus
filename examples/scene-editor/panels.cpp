@@ -190,6 +190,17 @@ void editor_draw_main_menu(void)
             ImGui::EndMenu();
         }
 
+        if (ImGui::BeginMenu("Assets"))
+        {
+            if (ImGui::BeginMenu("Create"))
+            {
+                editor_draw_new_asset_menu(NULL);
+                ImGui::EndMenu();
+            }
+
+            ImGui::EndMenu();
+        }
+
         if (ImGui::BeginMenu("Object", !playing))
         {
             if (ImGui::MenuItem("Empty"))
@@ -618,44 +629,37 @@ void editor_draw_hierarchy(void)
 
 // --- Inspector --------------------------------------------------------------------------------
 
-// A slot for an asset : shows its name, accepts a drop, and can be cleared.
+// An asset slot of the selected object's, whose changes can be undone.
 static bool asset_slot(const char* label, char* path, size_t path_size, int type)
 {
-    bool changed = false;
+    bool changed = editor_asset_slot(label, path, path_size, type);
 
-    ImGui::PushID(label);
-
-    const char* name = SDL_strrchr(path, '/');
-    name = name ? name + 1 : (path[0] ? path : "(none)");
-
-    ImGui::Button(name, ImVec2(ImGui::CalcItemWidth() - 28.0f, 0.0f));
-
-    const char* dropped = editor_accept_asset(type);
-
-    if (dropped)
+    if (changed)
     {
         editor_begin_edit();
-        SDL_snprintf(path, path_size, "%s", dropped);
-        changed = true;
     }
-
-    ImGui::SameLine(0.0f, 4.0f);
-    ImGui::BeginDisabled(path[0] == '\0');
-
-    if (ImGui::Button(ICON_TRASH "##clear"))
-    {
-        editor_begin_edit();
-        path[0] = '\0';
-        changed = true;
-    }
-
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::TextUnformatted(label);
-
-    ImGui::PopID();
 
     return changed;
+}
+
+// Under the slot of a material or physics material : a button to edit it, or what's wrong with it.
+static void asset_edit_button(const char* path, bool found)
+{
+    if (!found)
+    {
+        ImGui::TextDisabled("Missing : '%s'", path);
+        return;
+    }
+
+    ImGui::PushID(path);
+
+    if (ImGui::Button("Edit"))
+    {
+        editor_open_asset_editor(path);
+    }
+
+    ImGui::SetItemTooltip("Changes it everywhere it's used");
+    ImGui::PopID();
 }
 
 static bool component_header(const char* label, bool* remove)
@@ -873,7 +877,19 @@ void editor_draw_inspector(void)
 
     if (object->override_material && !(object->sprite[0] || object->is_2d))
     {
-        if (component_header("Material", &remove))
+        bool open = component_header("Material", &remove);
+
+        if (open)
+        {
+            asset_slot("Asset", object->material, sizeof(object->material), ASSET_MATERIAL);
+            ImGui::SetItemTooltip("A material from the Assets panel ; without one, the values below");
+        }
+
+        if (open && object->material[0])
+        {
+            asset_edit_button(object->material, asset_get_material(object->material) != NULL);
+        }
+        else if (open)
         {
             ImGui::ColorEdit4("Base color", object->base_color);
             edit_started |= ImGui::IsItemActivated();
@@ -920,12 +936,29 @@ void editor_draw_inspector(void)
                 object->collider = collider;
             }
 
-            ImGui::DragFloat("Density", &object->density, 0.05f, 0.001f, 1000.0f, "%.2f");
-            edit_started |= ImGui::IsItemActivated();
-            ImGui::SliderFloat("Friction", &object->friction, 0.0f, 2.0f);
-            edit_started |= ImGui::IsItemActivated();
-            ImGui::SliderFloat("Restitution", &object->restitution, 0.0f, 1.0f);
-            edit_started |= ImGui::IsItemActivated();
+            asset_slot("Material", object->physics_material, sizeof(object->physics_material), ASSET_PHYSICS_MATERIAL);
+            ImGui::SetItemTooltip("A physics material from the Assets panel ; without one, the values below");
+
+            if (object->physics_material[0])
+            {
+                const PhysicsMaterial* material = asset_get_physics_material(object->physics_material);
+
+                if (material)
+                {
+                    ImGui::TextDisabled("Density %.2f, friction %.2f, restitution %.2f", material->density, material->friction, material->restitution);
+                }
+
+                asset_edit_button(object->physics_material, material != NULL);
+            }
+            else
+            {
+                ImGui::DragFloat("Density", &object->density, 0.05f, 0.001f, 1000.0f, "%.2f");
+                edit_started |= ImGui::IsItemActivated();
+                ImGui::SliderFloat("Friction", &object->friction, 0.0f, 2.0f);
+                edit_started |= ImGui::IsItemActivated();
+                ImGui::SliderFloat("Restitution", &object->restitution, 0.0f, 1.0f);
+                edit_started |= ImGui::IsItemActivated();
+            }
         }
 
         if (remove)

@@ -2,7 +2,7 @@
 #define _EDITOR_H_
 
 // State shared by the editor's source files : main.cpp (scene, camera, viewport, play mode), panels.cpp
-// (menus and panels), asset_browser.cpp, level_editor.cpp (Hammer-style level editing) and profiler.cpp.
+// (menus and panels), asset_browser.cpp, asset_editor.cpp, level_editor.cpp (Hammer-style level editing) and profiler.cpp.
 
 #include <stdio.h>
 
@@ -97,6 +97,7 @@ void editor_fix_selection(void);                 // after objects were added or 
 void editor_new_scene(void);
 void editor_save_scene(void);
 void editor_load_scene(const char* relative_path);
+int editor_create_scene_file(const char* relative_path); // a new scene's file, without opening it ; 0 on failure
 void editor_sun(float out_direction[3], float out_color[3]); // toward the sun ; its irradiance
 const Environment* editor_environment(void);                // the scene's sky, NULL if it can't be made
 void editor_apply_settings(void);  // after the project's settings changed
@@ -233,10 +234,28 @@ void render_debug_show_probes(bool shown);
 void render_debug_shutdown(void);
 
 void editor_asset_browser_init(void);
+void editor_asset_browser_begin_frame(void); // before any panel : drops what editor_forget_asset() was given
 void editor_asset_browser_shutdown(void);
 
 // A drop target for assets, on the previous ImGui item : returns the dropped path if it matches `type`.
 // Built-in materials count as textures.
 const char* editor_accept_asset(int type);
+
+// A slot for an asset : shows its name, accepts a drop, and can be cleared. Returns whether `path` changed.
+bool editor_asset_slot(const char* label, char* path, size_t path_size, int type);
+
+// asset_forget(), at the start of the next frame : this one's draw lists may already show its thumbnail.
+void editor_forget_asset(const char* path);
+
+// Asks for a new asset's name, then creates it in `folder` (NULL : its type's default one) : a material, a physics
+// material, a scene or a folder. A material can start with an albedo texture (or NULL).
+void editor_new_asset(int type, const char* folder, const char* albedo_texture);
+void editor_draw_new_asset_menu(const char* folder); // the items of a "Create" menu
+
+// --- Asset editor (asset_editor.cpp) : the window editing a material or a physics material ---
+void editor_open_asset_editor(const char* path);
+void editor_draw_asset_editor(void);
+void editor_asset_editor_moved(const char* old_path, const char* new_path); // renamed, or trashed (NULL)
+void editor_asset_editor_close(void);
 
 #endif // _EDITOR_H_

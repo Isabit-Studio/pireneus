@@ -8,7 +8,7 @@
 #include "debug.h"
 
 static const char* const asset_folders[] = {
-    "Assets", "Assets/Textures", "Assets/Sprites", "Assets/Models", "Assets/Audio", "Assets/Skyboxes", "Assets/Scenes", "Assets/Tilemaps"
+    "Assets", "Assets/Materials", "Assets/Textures", "Assets/Sprites", "Assets/Models", "Assets/Audio", "Assets/Skyboxes", "Assets/Scenes", "Assets/Tilemaps"
 };
 
 void project_default_settings(ProjectSettings* s, ProjectTemplate template_kind)

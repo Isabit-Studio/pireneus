@@ -470,6 +470,12 @@ static void create_body(PhysicsWorld* world, int object_index)
     uint64_t category = 1ull << layer;
     uint64_t mask = settings->layer_masks[layer];
 
+    // Its physics material's values, or its own without one.
+    const PhysicsMaterial* material = object->physics_material[0] ? asset_get_physics_material(object->physics_material) : NULL;
+    float density = material ? material->density : object->density;
+    float friction = material ? material->friction : object->friction;
+    float restitution = material ? material->restitution : object->restitution;
+
     int is_character = object->is_character;
     int type = is_character ? SCENE_BODY_DYNAMIC : object->body_type;
 
@@ -489,9 +495,9 @@ static void create_body(PhysicsWorld* world, int object_index)
         body->body2 = b2CreateBody(world->world2, &def);
 
         b2ShapeDef shape = b2DefaultShapeDef();
-        shape.density = is_character ? 1.0f : object->density;
-        shape.material.friction = is_character ? 0.0f : object->friction;
-        shape.material.restitution = is_character ? 0.0f : object->restitution;
+        shape.density = is_character ? 1.0f : density;
+        shape.material.friction = is_character ? 0.0f : friction;
+        shape.material.restitution = is_character ? 0.0f : restitution;
         shape.filter.categoryBits = category;
         shape.filter.maskBits = mask;
 
@@ -536,9 +542,9 @@ static void create_body(PhysicsWorld* world, int object_index)
         body->body3 = b3CreateBody(world->world3, &def);
 
         b3ShapeDef shape = b3DefaultShapeDef();
-        shape.density = is_character ? 1.0f : object->density;
-        shape.baseMaterial.friction = is_character ? 0.0f : object->friction;
-        shape.baseMaterial.restitution = is_character ? 0.0f : object->restitution;
+        shape.density = is_character ? 1.0f : density;
+        shape.baseMaterial.friction = is_character ? 0.0f : friction;
+        shape.baseMaterial.restitution = is_character ? 0.0f : restitution;
         shape.filter.categoryBits = category;
         shape.filter.maskBits = mask;
 

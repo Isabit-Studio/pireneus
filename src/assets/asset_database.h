@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+#include "assets/material.h"
 #include "audio/audio.h"
 #include "model/model.h"
 #include "project/project.h"
@@ -31,6 +32,8 @@ typedef enum
     ASSET_SKYBOX,
     ASSET_SCENE,
     ASSET_TILEMAP,
+    ASSET_MATERIAL,
+    ASSET_PHYSICS_MATERIAL,
     ASSET_OTHER,
     ASSET_TYPE_COUNT
 } AssetType;
@@ -62,6 +65,10 @@ const char* asset_default_folder(AssetType type);
 // sprite), or ASSET_OTHER to leave it. The new relative path is written to out_path. 0 on failure.
 int asset_import(const char* source_path, const char* folder, AssetType as_type, char* out_path, int out_size);
 
+// A path no file has yet, for a new asset : "folder/name.extension", numbered if that's taken. What a file
+// name can't hold is left out of the name ; the folder is created if needed. 0 if there's none.
+int asset_new_path(const char* folder, const char* name, const char* extension, char* out_path, int out_size);
+
 int asset_create_folder(const char* parent, const char* name);
 int asset_rename(const char* path, const char* new_name);
 int asset_trash(const char* path); // to the system's trash
@@ -88,6 +95,19 @@ Texture* asset_get_thumbnail(const char* path);
 const Environment* asset_get_environment(const char* path);
 AudioClip* asset_get_audio(const char* path);
 
+// The assets made in the editor (see material.h). What's set is what everything using them gets from then
+// on, whether it's saved or not. NULL if there's no such asset, or it can't be read.
+const MaterialAsset* asset_get_material(const char* path);
+const PhysicsMaterial* asset_get_physics_material(const char* path);
+void asset_set_material(const char* path, const MaterialAsset* material);
+void asset_set_physics_material(const char* path, const PhysicsMaterial* material);
+int asset_save_material(const char* path, const MaterialAsset* material); // set, and written to its file ; 0 on failure
+int asset_save_physics_material(const char* path, const PhysicsMaterial* material);
+
+// What a surface looks like, from the path of its material : a material asset, or a texture or built-in
+// material alone (then rough and dielectric).
+void asset_get_surface(const char* path, PbrMaterial* out_material);
+
 // Forgets one asset's loaded data, after it was renamed or trashed. The GPU must be idle.
 void asset_forget(const char* path);
 
@@ -112,7 +132,7 @@ int asset_builtin_material_count(void);
 const BuiltinMaterial* asset_builtin_material(int index);
 const BuiltinMaterial* asset_find_builtin_material(const char* path); // NULL if it isn't one
 
-// A surface's flat color, for what can't show textures (the forward renderer, the 2D views).
+// A surface's flat color, for what can't show textures : the baked lighting's bounces.
 void asset_material_color(const char* path, float out_color[3]);
 int asset_is_tool_material(const char* path);
 

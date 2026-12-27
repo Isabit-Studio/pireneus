@@ -368,6 +368,10 @@ static void start_bake(void)
         return;
     }
 
+    // Editable meshes hold their materials' colors since they were built : again, in case those changed.
+    wait_renderer_idle();
+    edit_mesh_gpu_clear();
+
     const ProjectSettings* settings = &editor_project.settings;
     BakeMesh* meshes = (BakeMesh*)SDL_calloc((size_t)editor_scene.count, sizeof(BakeMesh));
     uint32_t** filtered = (uint32_t**)SDL_calloc((size_t)editor_scene.count, sizeof(uint32_t*));
@@ -415,7 +419,15 @@ static void start_bake(void)
         mesh->occludes = 1;
         mesh->albedo[0] = mesh->albedo[1] = mesh->albedo[2] = 1.0f;
 
-        if (object->override_material)
+        const MaterialAsset* material = object->override_material && object->material[0] ? asset_get_material(object->material) : NULL;
+
+        if (material)
+        {
+            asset_material_color(object->material, mesh->albedo);
+            SDL_memcpy(mesh->emissive, material->emissive, sizeof(mesh->emissive));
+            mesh->occludes = material->alpha_cutoff <= 0.0f;
+        }
+        else if (object->override_material && !object->material[0])
         {
             SDL_memcpy(mesh->albedo, object->base_color, sizeof(mesh->albedo));
             SDL_memcpy(mesh->emissive, object->emissive, sizeof(mesh->emissive));
@@ -476,7 +488,7 @@ static void start_bake(void)
                 model_parts[s].first_index = submesh->first_index;
                 model_parts[s].index_count = submesh->index_count;
                 model_parts[s].lightmapped = 1;
-                model_parts[s].occludes = model->materials[submesh->material].alpha_cutoff <= 0.0f;
+                model_parts[s].occludes = (material ? material->alpha_cutoff : model->materials[submesh->material].alpha_cutoff) <= 0.0f;
             }
 
             parts[mesh_count] = model_parts;

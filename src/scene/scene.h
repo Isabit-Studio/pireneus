@@ -77,8 +77,9 @@ typedef struct
     float sprite_size[2];   // in meters
     float sprite_region[4]; // x, y, width, height in pixels ; width = 0 : the whole image
 
-    // Replaces the model's own materials, if set.
+    // Replaces the model's own materials, if set : by a material asset, or by the values that follow.
     int override_material;
+    char material[SCENE_PATH_SIZE]; // "" : none
     float base_color[4];
     float emissive[3];
     float metallic;
@@ -114,6 +115,7 @@ typedef struct
     int body_type;          // SceneBodyType
     int collider;           // SceneColliderShape
     int is_2d;              // Box2D rather than Box3D : simulated in the XY plane
+    char physics_material[SCENE_PATH_SIZE]; // an asset, rather than the three values that follow ; "" : none
     float density;
     float friction;
     float restitution;

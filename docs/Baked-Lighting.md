@@ -36,6 +36,8 @@ What gets baked:
 
 - Editable meshes and models, unless hidden, 2D, or moving (dynamic or kinematic bodies, characters).
 - Tool materials (nodraw, clip) neither block nor bounce light.
+- Material assets bounce their base color; bake again after changing one. On a mesh's faces, what they emit isn't
+  baked, and their cutouts block light as if they were solid: put the material on the whole object for both.
 - Alpha-tested materials (foliage) are lit but don't block light: the baker can't see their holes. Their
   shadows stay realtime, in the sun's shadow maps.
 

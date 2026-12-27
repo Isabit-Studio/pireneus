@@ -7,7 +7,8 @@ The editor (`examples/scene-editor/`) opens on a project, from the main menu or 
 | --- | --- |
 | `main.cpp` | Lifecycle, 3D view, camera, picking, rendering, undo, play mode, shortcuts |
 | `panels.cpp` | Menus and panels: Tools, Hierarchy, Inspector, Project Settings... |
-| `asset_browser.cpp` | Asset browser |
+| `asset_browser.cpp` | Asset browser, creating assets |
+| `asset_editor.cpp` | Asset Editor window: materials, physics materials |
 | `level_editor.cpp` | Level design tools (see [Level editing](Level-Editing)) |
 | `profiler.cpp` | FPS counter and detailed statistics (see [Profiler](#profiler)) |
 | `render_debug.cpp` | Debug views, probes, lightmap pages (see [Rendering debug](#rendering-debug)) |
@@ -16,7 +17,7 @@ The editor (`examples/scene-editor/`) opens on a project, from the main menu or 
 
 ## Layout
 
-- **Menu bar**: File, Edit, View, Object, Lighting, Window, with Play, Pause and Step in the middle
+- **Menu bar**: File, Edit, View, Assets, Object, Lighting, Window, with Play, Pause and Step in the middle
   (Ctrl+P). Object adds empties, point and spot lights, reflection probes, [adaptive probe
   volumes](Baked-Lighting#volumes), meshes and the
   built-in primitives, flat or smooth shaded. Window opens and closes the Tools and Sky & Sun panels, and
@@ -37,11 +38,30 @@ The editor (`examples/scene-editor/`) opens on a project, from the main menu or 
   - folder tree, thumbnails, search;
   - import (an image can become a Texture, a Sprite or a Skybox);
   - drag and drop from the system, into the view or the inspector;
-  - rename, recycle bin, new folder, sound preview.
+  - rename, recycle bin, sound preview;
+  - [creating assets](#creating-assets).
 
 The view renders the way the project says: Deferred+, Forward+ or 2D (pixel perfect if the project asks
 for it). Lights, reflection probes and adaptive probe volumes show as icons in the view; the selected ones
 show their reach or their box (what a Scene or World volume holds).
+
+## Creating assets
+
+The **Create** button of the Assets panel, a right click in its empty area, or **Assets > Create**, makes a
+material, a physics material, a scene or a folder. The panel's own menus create in the folder being browsed, the
+menu bar in the type's default folder. A texture's context menu has **Create Material**, and the Materials panel
+a **New** button.
+
+- **Materials** (`.material`) and **physics materials** (`.physmat`) open in the **Asset Editor**, as does a
+  double click on one, or Edit in the inspector. Changes show in the scene at once and are saved when the mouse
+  lets go. The scene's undo doesn't cover them: **Revert** goes back to how the asset was when it was opened.
+- **Using a material**: drop it on an object, on a face of an editable mesh, or in the *Asset* slot of the
+  Material component. The Materials panel lists it with the textures.
+- **Using a physics material**: drop it on an object (which gets a static body if it has none), or in the
+  *Material* slot of its Rigid Body. A game being played keeps the values it started with.
+- **Scenes** are created without being opened.
+
+Renaming an asset doesn't change what refers to it.
 
 ## 3D view controls
 

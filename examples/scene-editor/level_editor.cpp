@@ -4517,6 +4517,14 @@ void editor_draw_materials_panel(void)
     }
 
     static char filter[64];
+
+    if (ImGui::Button(ICON_PLUS " New"))
+    {
+        editor_new_asset(ASSET_MATERIAL, NULL, NULL);
+    }
+
+    ImGui::SetItemTooltip("Create a material");
+    ImGui::SameLine();
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::InputTextWithHint("##filter", ICON_SEARCH " Filter", filter, sizeof(filter));
     ImGui::Separator();
@@ -4528,7 +4536,7 @@ void editor_draw_materials_panel(void)
     int columns = SDL_max(1, (int)(width / (tile + ImGui::GetStyle().ItemSpacing.x)));
     int column = 0;
 
-    // Built-in materials, then the project's textures.
+    // Built-in materials, then the project's materials and textures.
     int builtin_count = asset_builtin_material_count();
     int total = builtin_count + asset_database_count();
 
@@ -4546,7 +4554,7 @@ void editor_draw_materials_panel(void)
         {
             const AssetEntry* entry = asset_database_get(i - builtin_count);
 
-            if (entry->type != ASSET_TEXTURE)
+            if (entry->type != ASSET_TEXTURE && entry->type != ASSET_MATERIAL)
             {
                 continue;
             }
@@ -4601,6 +4609,16 @@ void editor_draw_materials_panel(void)
         {
             ImGui::SetTooltip("%s%s\nClick : active material\nDouble click : apply to the selection\nDrag : onto a face",
                 label, asset_is_tool_material(path) ? "\n(tool : drawn in the editor only)" : "");
+        }
+
+        if (asset_type_for_file(path) == ASSET_MATERIAL && ImGui::BeginPopupContextItem("context"))
+        {
+            if (ImGui::MenuItem("Edit"))
+            {
+                editor_open_asset_editor(path);
+            }
+
+            ImGui::EndPopup();
         }
 
         if (ImGui::BeginDragDropSource())

@@ -233,6 +233,13 @@ int scene_save(const Scene* scene, const char* path)
             write_string(&w, "normal", o->normal_texture);
             write_text(&w, ", ");
             write_string(&w, "metallic_roughness", o->metallic_roughness_texture);
+
+            if (o->material[0])
+            {
+                write_text(&w, ", ");
+                write_string(&w, "asset", o->material);
+            }
+
             write_text(&w, " }");
         }
 
@@ -258,8 +265,16 @@ int scene_save(const Scene* scene, const char* path)
 
         if (o->body_type != SCENE_BODY_NONE || o->is_character)
         {
-            write_text(&w, ", \"physics\": { \"body\": %d, \"collider\": %d, \"is_2d\": %d, \"density\": %g, \"friction\": %g, \"restitution\": %g, \"layer\": %d, \"character\": %d }",
+            write_text(&w, ", \"physics\": { \"body\": %d, \"collider\": %d, \"is_2d\": %d, \"density\": %g, \"friction\": %g, \"restitution\": %g, \"layer\": %d, \"character\": %d",
                 o->body_type, o->collider, o->is_2d, o->density, o->friction, o->restitution, o->layer, o->is_character);
+
+            if (o->physics_material[0])
+            {
+                write_text(&w, ", ");
+                write_string(&w, "material", o->physics_material);
+            }
+
+            write_text(&w, " }");
         }
 
         if (o->audio[0])
@@ -404,6 +419,7 @@ int scene_load(Scene* scene, const char* path)
             o->metallic = (float)json_number(json_object_get(material, "metallic"), o->metallic);
             o->roughness = (float)json_number(json_object_get(material, "roughness"), o->roughness);
             read_floats(json_object_get(material, "uv_scale"), o->uv_scale, 2);
+            read_string(material, "asset", o->material, sizeof(o->material));
             read_string(material, "albedo", o->albedo_texture, sizeof(o->albedo_texture));
             read_string(material, "normal", o->normal_texture, sizeof(o->normal_texture));
             read_string(material, "metallic_roughness", o->metallic_roughness_texture, sizeof(o->metallic_roughness_texture));
@@ -466,6 +482,7 @@ int scene_load(Scene* scene, const char* path)
             o->density = (float)json_number(json_object_get(physics, "density"), o->density);
             o->friction = (float)json_number(json_object_get(physics, "friction"), o->friction);
             o->restitution = (float)json_number(json_object_get(physics, "restitution"), o->restitution);
+            read_string(physics, "material", o->physics_material, sizeof(o->physics_material));
             o->layer = json_int(json_object_get(physics, "layer"), 0);
             o->is_character = json_int(json_object_get(physics, "character"), 0);
         }

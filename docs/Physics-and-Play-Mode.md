@@ -20,6 +20,7 @@ physics_destroy(world);
   automatic mode, it comes from the model, the editable mesh or the sprite:
   - a static editable mesh gets an exact collider (its triangles);
   - a dynamic one gets its convex hull.
+- **Density, friction, restitution**: the object's physics material's, or its own without one.
 - **Layers**: collisions are filtered by the project's layers and their matrix.
 
 ### Character controller
