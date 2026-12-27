@@ -1,0 +1,1254 @@
+#include "game_compiler.h"
+
+#include <SDL3/SDL.h>
+#include <SDL3_mixer/SDL_mixer.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdio.h>
+
+#include "assets/asset_database.h"
+#include "assets/builtin_materials.h"
+#include "assets/image_file.h"
+#include "bake/bake.h"
+#include "bake/bake_data_internal.h"
+#include "jobs/jobs.h"
+#include "meshedit/edit_mesh.h"
+#include "meshedit/edit_mesh_geometry.h"
+#include "model/model.h"
+#include "model/model_material.h"
+#include "pak_writer.h"
+#include "physics/collision_cook.h"
+#include "physics/physics.h"
+#include "render/environment_build.h"
+#include "renderer/render3d/half_float.h"
+#include "scene/scene_file.h"
+#include "scene/scene_tilemap.h"
+#include "texture_compiler.h"
+#include "tiled/tiled_map_internal.h"
+
+#define RUNTIME_NAME "pireneus-runtime"
+#define PATH_SIZE (PROJECT_PATH_SIZE + ASSET_PATH_SIZE)
+#define PCM_MAX_SECONDS 8.0f // sounds longer than this stay compressed, and are decoded while playing
+
+#ifdef _WIN32
+#define EXECUTABLE_EXTENSION ".exe"
+#else
+#define EXECUTABLE_EXTENSION ""
+#endif
+
+// A model of the game, imported once.
+typedef struct
+{
+    char path[ASSET_PATH_SIZE];
+    ModelData data;
+    int loaded;
+    int* textures;       // per ModelData::textures : its index in `textures`, -1 : unused
+} CompiledModel;
+
+// A material texture to compile.
+typedef struct
+{
+    char name[600];      // what its key is made from
+    char path[600];      // absolute, or a built-in material's ; "" : in memory
+    const void* data;    // an image file's contents, in its model
+    size_t data_size;
+    int srgb;
+    int is_normal_map;   // everything that uses it does as one
+    PbrTextureInfo info; // found when it's compiled
+    void* compiled;
+    size_t compiled_size;
+} CompiledTexture;
+
+typedef struct
+{
+    char path[ASSET_PATH_SIZE];
+    Scene* scene;
+    uint64_t* dependencies;
+    int dependency_count;
+    int dependency_capacity;
+} CompiledScene;
+
+static const Project* project;
+static PakWriter* writer;
+static CompiledModel* models;
+static int model_count;
+static CompiledTexture* textures;
+static int texture_count;
+static int texture_capacity;
+static CompiledScene scenes[PROJECT_MAX_BUILD_SCENES + 1];
+static int scene_count;
+static int warning_count;
+static SDL_AtomicInt textures_done;
+
+// In a single printf() : textures are compiled on several threads, whose lines would mix.
+static void print_line(const char* prefix, const char* format, va_list args)
+{
+    char text[2048];
+    SDL_vsnprintf(text, sizeof(text), format, args);
+    printf("%s%s\n", prefix, text);
+    fflush(stdout);
+}
+
+static void progress(int percent, const char* format, ...)
+{
+    char prefix[16];
+    SDL_snprintf(prefix, sizeof(prefix), "[%3d%%] ", percent);
+
+    va_list args;
+    va_start(args, format);
+    print_line(prefix, format, args);
+    va_end(args);
+}
+
+static void warn(const char* format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    print_line("Warning: ", format, args);
+    va_end(args);
+    warning_count++;
+}
+
+// --- What the scenes need ---------------------------------------------------------------------------------------
+
+static void depend(CompiledScene* scene, PakKind kind, const char* name)
+{
+    uint64_t key = pak_key(kind, name);
+
+    for (int i = 0; i < scene->dependency_count; i++)
+    {
+        if (scene->dependencies[i] == key)
+        {
+            return;
+        }
+    }
+
+    if (scene->dependency_count == scene->dependency_capacity)
+    {
+        scene->dependency_capacity = SDL_max(64, scene->dependency_capacity * 2);
+        scene->dependencies = SDL_realloc(scene->dependencies, sizeof(uint64_t) * (size_t)scene->dependency_capacity);
+    }
+
+    scene->dependencies[scene->dependency_count++] = key;
+}
+
+static int find_model(const char* path)
+{
+    for (int i = 0; i < model_count; i++)
+    {
+        if (SDL_strcmp(models[i].path, path) == 0)
+        {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
+static int add_texture(const char* name, const char* absolute, const void* data, size_t data_size, int srgb, int is_normal_map)
+{
+    for (int i = 0; i < texture_count; i++)
+    {
+        if (textures[i].srgb == srgb && SDL_strcmp(textures[i].name, name) == 0)
+        {
+            textures[i].is_normal_map &= is_normal_map;
+            return i;
+        }
+    }
+
+    if (texture_count == texture_capacity)
+    {
+        texture_capacity = SDL_max(64, texture_capacity * 2);
+        textures = SDL_realloc(textures, sizeof(CompiledTexture) * (size_t)texture_capacity);
+    }
+
+    CompiledTexture* texture = &textures[texture_count];
+    SDL_zerop(texture);
+    SDL_snprintf(texture->name, sizeof(texture->name), "%s", name);
+    SDL_snprintf(texture->path, sizeof(texture->path), "%s", absolute);
+    texture->data = data;
+    texture->data_size = data_size;
+    texture->srgb = srgb;
+    texture->is_normal_map = is_normal_map;
+    return texture_count++;
+}
+
+static void depend_texture(CompiledScene* scene, int index)
+{
+    depend(scene, textures[index].srgb ? PAK_TEXTURE_SRGB : PAK_TEXTURE, textures[index].name);
+}
+
+// By asset path.
+static void need_texture(CompiledScene* scene, const char* path, int srgb, int is_normal_map)
+{
+    if (path[0])
+    {
+        char absolute[PATH_SIZE];
+        asset_absolute_path(path, absolute, sizeof(absolute));
+        depend_texture(scene, add_texture(path, asset_find_builtin_material(path) ? path : absolute, NULL, 0, srgb, is_normal_map));
+    }
+}
+
+// The path of a surface's material : an asset, or a texture alone (assets_surface()).
+static void need_surface(CompiledScene* scene, const char* path)
+{
+    if (!material_is_asset(path))
+    {
+        need_texture(scene, path, 1, 0);
+        return;
+    }
+
+    const MaterialAsset* material = asset_get_material(path);
+
+    if (!material)
+    {
+        warn("the material '%s' can't be read.", path);
+        return;
+    }
+
+    need_texture(scene, material->albedo_texture, 1, 0);
+    need_texture(scene, material->emissive_texture, 1, 0);
+    need_texture(scene, material->normal_texture, 0, 1);
+    need_texture(scene, material->metallic_roughness_texture, 0, 0);
+    need_texture(scene, material->occlusion_texture, 0, 0);
+    depend(scene, PAK_MATERIAL, path);
+
+    if (!pak_writer_has(writer, pak_key(PAK_MATERIAL, path)))
+    {
+        pak_writer_add(writer, PAK_MATERIAL, path, SDL_memcpy(SDL_malloc(sizeof(*material)), material, sizeof(*material)), sizeof(*material), NULL);
+    }
+}
+
+// A model's textures : under their asset path when they're in the project, so that they're shared with what else uses them.
+static void find_model_textures(CompiledModel* model)
+{
+    ModelData* data = &model->data;
+    size_t root = SDL_strlen(project->root);
+    model->textures = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, data->texture_count));
+    model_texture_slots(data, model->textures);
+
+    for (int t = 0; t < data->texture_count; t++)
+    {
+        const ModelTexture* texture = &data->textures[t];
+        int slot = model->textures[t];
+        char name[600];
+
+        if (slot == MODEL_TEXTURE_UNUSED)
+        {
+            continue;
+        }
+
+        if (texture->data)
+        {
+            SDL_snprintf(name, sizeof(name), "%s#%d", model->path, t);
+        }
+        else
+        {
+            SDL_snprintf(name, sizeof(name), "%s", texture->path);
+
+            for (char* c = name; *c; c++)
+            {
+                *c = *c == '\\' ? '/' : *c;
+            }
+
+            if (SDL_strncasecmp(name, project->root, root) == 0)
+            {
+                SDL_memmove(name, name + root, SDL_strlen(name + root) + 1);
+            }
+        }
+
+        model->textures[t] = add_texture(name, texture->data ? "" : texture->path, texture->data, texture->size, model_slot_is_srgb(slot),
+            slot == MODEL_SLOT_NORMAL);
+    }
+}
+
+static void need_collision(CompiledScene* scene, const SceneObject* object, const char* mesh_name)
+{
+    int collider = physics_collider(object);
+
+    if ((object->body_type == SCENE_BODY_NONE && !object->is_character) || object->is_2d ||
+        (collider != SCENE_COLLIDER_CONVEX && collider != SCENE_COLLIDER_MESH))
+    {
+        return;
+    }
+
+    CollisionKind kind = collider == SCENE_COLLIDER_CONVEX ? COLLISION_HULL : COLLISION_MESH;
+    PakKind entry_kind = kind == COLLISION_HULL ? PAK_COLLISION_HULL : PAK_COLLISION_MESH;
+    const char* name = object->mesh ? mesh_name : object->model;
+    int model = object->mesh ? -1 : find_model(object->model);
+
+    if (!pak_writer_has(writer, pak_key(entry_kind, name)))
+    {
+        const EditMesh* mesh = object->mesh ? edit_mesh_store_get(object->mesh) : NULL;
+        void* cooked = mesh ? collision_cook_edit_mesh(mesh, kind) : model >= 0 && models[model].loaded ? collision_cook_model(&models[model].data, kind) : NULL;
+
+        if (!cooked)
+        {
+            return; // a box, then
+        }
+
+        size_t size = collision_size(cooked, kind);
+        pak_writer_add(writer, entry_kind, name, SDL_memcpy(SDL_malloc(size), cooked, size), size, NULL);
+        collision_free(cooked, kind);
+    }
+
+    depend(scene, entry_kind, name);
+}
+
+static void need_sprite(CompiledScene* scene, const char* path)
+{
+    if (pak_writer_has(writer, pak_key(PAK_SPRITE, path)))
+    {
+        depend(scene, PAK_SPRITE, path);
+        return;
+    }
+
+    char absolute[PATH_SIZE];
+    int width = 0;
+    int height = 0;
+    asset_absolute_path(path, absolute, sizeof(absolute));
+    uint8_t* pixels = image_load(absolute, &width, &height);
+
+    if (!pixels)
+    {
+        warn("the sprite '%s' can't be read.", path);
+        return;
+    }
+
+    size_t size = 0;
+    void* compiled = texture_compile_sprite(pixels, width, height, &size);
+    SDL_free(pixels);
+    pak_writer_add(writer, PAK_SPRITE, path, compiled, size, NULL);
+    depend(scene, PAK_SPRITE, path);
+}
+
+static void need_tilemap(CompiledScene* scene, const char* path)
+{
+    const TiledMap* map = asset_get_tilemap(path);
+
+    if (!map)
+    {
+        warn("the tilemap '%s' can't be read.", path);
+        return;
+    }
+
+    char tileset[SCENE_PATH_SIZE * 2];
+    scene_tilemap_tileset_path(path, map, tileset, sizeof(tileset));
+    need_sprite(scene, tileset);
+
+    if (!pak_writer_has(writer, pak_key(PAK_TILEMAP, path)))
+    {
+        Blob blob = { 0 };
+        struct TiledMap stored = *map;
+        blob_add(&blob, &stored, sizeof(stored));
+
+        for (int layer = 0; layer < TILED_MAX_LAYERS; layer++)
+        {
+            stored.layers[layer].tiles = layer < map->layer_count ? (uint32_t*)(uintptr_t)blob_add(&blob, map->layers[layer].tiles,
+                sizeof(uint32_t) * (size_t)map->width * (size_t)map->height) : NULL;
+        }
+
+        stored.storage = NULL;
+        SDL_memcpy(blob.data, &stored, sizeof(stored));
+        pak_writer_add(writer, PAK_TILEMAP, path, blob.data, blob.size, NULL);
+    }
+
+    depend(scene, PAK_TILEMAP, path);
+}
+
+// A short sound as its samples : nothing to decode when it's played. Anything longer as it is in its file.
+static void need_audio(CompiledScene* scene, const char* path, int is_music)
+{
+    if (pak_writer_has(writer, pak_key(PAK_AUDIO, path)))
+    {
+        depend(scene, PAK_AUDIO, path);
+        return;
+    }
+
+    char absolute[PATH_SIZE];
+    SDL_AudioSpec spec;
+    asset_absolute_path(path, absolute, sizeof(absolute));
+    MIX_AudioDecoder* decoder = MIX_CreateAudioDecoder(absolute, 0);
+
+    if (!decoder || !MIX_GetAudioDecoderFormat(decoder, &spec))
+    {
+        warn("the sound '%s' can't be read : %s", path, SDL_GetError());
+        return;
+    }
+
+    uint32_t info[3] = { PAK_AUDIO_FILE, 0, 0 };
+    spec.format = SDL_AUDIO_S16;
+    size_t limit = (size_t)(PCM_MAX_SECONDS * (float)spec.freq) * (size_t)spec.channels * 2;
+    size_t size = 0;
+    uint8_t* data = is_music ? NULL : SDL_malloc(limit);
+
+    while (data)
+    {
+        // One more read than what fits : it's short enough only if there's nothing left.
+        uint8_t overflow[64];
+        int full = size == limit;
+        int read = MIX_DecodeAudio(decoder, full ? overflow : data + size, full ? (int)sizeof(overflow) : (int)(limit - size), &spec);
+
+        if (read <= 0 && size > 0)
+        {
+            info[0] = PAK_AUDIO_PCM16;
+            info[1] = (uint32_t)spec.freq;
+            info[2] = (uint32_t)spec.channels;
+            break;
+        }
+
+        if (read <= 0 || full)
+        {
+            SDL_free(data);
+            data = NULL;
+            size = 0;
+            break;
+        }
+
+        size += (size_t)read;
+    }
+
+    MIX_DestroyAudioDecoder(decoder);
+
+    if (!data)
+    {
+        data = SDL_LoadFile(absolute, &size);
+    }
+
+    if (data)
+    {
+        pak_writer_add(writer, PAK_AUDIO, path, data, size, info);
+        depend(scene, PAK_AUDIO, path);
+    }
+}
+
+static void add_environment(const char* name, EnvironmentData* data)
+{
+    Blob blob = { 0 };
+    EnvironmentData stored = *data;
+    blob_add(&blob, &stored, sizeof(stored));
+    stored.panorama = (const uint16_t*)(uintptr_t)blob_add(&blob, data->panorama, (size_t)data->width * (size_t)data->height * 8);
+
+    for (int m = 0; m < data->prefiltered_mips; m++)
+    {
+        size_t size = (size_t)SDL_max(1, data->prefiltered_width >> m) * (size_t)SDL_max(1, data->prefiltered_height >> m) * 8;
+        stored.prefiltered[m] = (const uint16_t*)(uintptr_t)blob_add(&blob, data->prefiltered[m], size);
+    }
+
+    SDL_memcpy(blob.data, &stored, sizeof(stored));
+    pak_writer_add(writer, PAK_ENVIRONMENT, name, blob.data, blob.size, NULL);
+}
+
+static void need_environment(CompiledScene* compiled)
+{
+    const Scene* scene = compiled->scene;
+    EnvironmentData data;
+
+    if (scene->skybox[0])
+    {
+        char absolute[PATH_SIZE];
+        asset_absolute_path(scene->skybox, absolute, sizeof(absolute));
+
+        if (pak_writer_has(writer, pak_key(PAK_ENVIRONMENT, scene->skybox)))
+        {
+            depend(compiled, PAK_ENVIRONMENT, scene->skybox);
+            return;
+        }
+
+        if (environment_build_file(absolute, &data))
+        {
+            add_environment(scene->skybox, &data);
+            environment_data_free(&data);
+            depend(compiled, PAK_ENVIRONMENT, scene->skybox);
+            return;
+        }
+
+        warn("the skybox '%s' can't be read.", scene->skybox);
+    }
+
+    char name[SCENE_PATH_SIZE + 16];
+    const float sun[3] = {
+        SDL_cosf(scene->sun_pitch) * SDL_sinf(scene->sun_yaw),
+        SDL_sinf(scene->sun_pitch),
+        SDL_cosf(scene->sun_pitch) * SDL_cosf(scene->sun_yaw)
+    };
+    SDL_snprintf(name, sizeof(name), "%s#sky", compiled->path);
+    environment_build_procedural(sun, &data);
+    add_environment(name, &data);
+    environment_data_free(&data);
+    depend(compiled, PAK_ENVIRONMENT, name);
+}
+
+// Without the faces of tool materials (nodraw, clip...), that only collide.
+static void add_level_mesh(CompiledScene* scene, const char* name, uint32_t handle)
+{
+    const EditMesh* mesh = edit_mesh_store_get(handle);
+
+    if (!mesh)
+    {
+        return;
+    }
+
+    EditMeshGeometry geometry;
+    edit_mesh_geometry_create(mesh, &geometry);
+
+    // The vertices stay as they were baked : lightmap UVs are per vertex.
+    uint32_t* indices = SDL_malloc(sizeof(uint32_t) * (size_t)SDL_max(1, geometry.index_count));
+    int index_count = 0;
+    int part_count = 0;
+
+    for (int p = 0; p < geometry.part_count; p++)
+    {
+        LevelMeshPart part = geometry.parts[p];
+
+        if (!part.tool)
+        {
+            SDL_memcpy(&indices[index_count], &geometry.indices[part.first_index], sizeof(uint32_t) * (size_t)part.index_count);
+            part.first_index = index_count;
+            index_count += part.index_count;
+            geometry.parts[part_count++] = part;
+        }
+    }
+
+    Blob blob = { 0 };
+    PakLevelMesh stored;
+    SDL_zero(stored);
+    blob_add(&blob, &stored, sizeof(stored));
+    uint64_t parts = blob_add(&blob, geometry.parts, sizeof(LevelMeshPart) * (size_t)part_count);
+
+    for (int p = 0; p < part_count; p++)
+    {
+        const char* material = geometry.parts[p].material;
+        uint64_t offset = blob_add(&blob, material, SDL_strlen(material) + 1);
+        ((LevelMeshPart*)(blob.data + parts))[p].material = (const char*)(uintptr_t)offset;
+    }
+
+    stored.kept_size = (uint32_t)blob.size;
+    stored.level.vertex_count = geometry.vertex_count;
+    stored.level.parts = (const LevelMeshPart*)(uintptr_t)parts;
+    stored.level.part_count = part_count;
+    SDL_memcpy(stored.level.bounds, geometry.bounds, sizeof(stored.level.bounds));
+    stored.index_count = index_count;
+    stored.vertices = blob_add(&blob, geometry.vertices, index_count > 0 ? sizeof(MeshVertex) * (size_t)geometry.vertex_count : 0);
+    stored.indices = blob_add(&blob, indices, sizeof(uint32_t) * (size_t)index_count);
+    SDL_memcpy(blob.data, &stored, sizeof(stored));
+
+    pak_writer_add(writer, PAK_LEVEL_MESH, name, blob.data, blob.size, NULL);
+    depend(scene, PAK_LEVEL_MESH, name);
+    SDL_free(indices);
+    edit_mesh_geometry_free(&geometry);
+}
+
+// Everything but the models and their textures, which are the longest to import : those are done together.
+static void gather(CompiledScene* compiled)
+{
+    Scene* scene = compiled->scene;
+    int is_3d = project->settings.render_path != RENDER_PATH_2D;
+    uint32_t mesh_handles = 0;
+
+    for (int i = 0; i < scene->count; i++)
+    {
+        SceneObject* object = &scene->objects[i];
+        char mesh_name[SCENE_PATH_SIZE + 16];
+        SDL_snprintf(mesh_name, sizeof(mesh_name), "%s#%u", compiled->path, mesh_handles + 1);
+
+        if (object->mesh)
+        {
+            const EditMesh* mesh = edit_mesh_store_get(object->mesh);
+
+            for (int m = 0; mesh && m < mesh->material_count; m++)
+            {
+                if (!asset_is_tool_material(mesh->materials[m]))
+                {
+                    need_surface(compiled, mesh->materials[m]);
+                }
+            }
+        }
+        else if (object->model[0])
+        {
+            int index = find_model(object->model);
+            CompiledModel* model = &models[index];
+
+            for (int t = 0; model->loaded && t < model->data.texture_count; t++)
+            {
+                if (model->textures[t] >= 0)
+                {
+                    depend_texture(compiled, model->textures[t]);
+                }
+            }
+
+            if (model->loaded)
+            {
+                depend(compiled, PAK_MODEL, object->model);
+            }
+        }
+        else if (object->tilemap[0])
+        {
+            need_tilemap(compiled, object->tilemap);
+        }
+        else if (object->sprite[0])
+        {
+            need_sprite(compiled, object->sprite);
+        }
+
+        if (object->override_material && object->material[0])
+        {
+            need_surface(compiled, object->material);
+        }
+        else if (object->override_material)
+        {
+            need_texture(compiled, object->albedo_texture, 1, 0);
+            need_texture(compiled, object->normal_texture, 0, 1);
+            need_texture(compiled, object->metallic_roughness_texture, 0, 0);
+        }
+
+        if (object->audio[0])
+        {
+            need_audio(compiled, object->audio, object->audio_is_music);
+        }
+
+        const PhysicsMaterial* physics_material = object->physics_material[0] ? asset_get_physics_material(object->physics_material) : NULL;
+
+        if (physics_material)
+        {
+            if (!pak_writer_has(writer, pak_key(PAK_PHYSICS_MATERIAL, object->physics_material)))
+            {
+                pak_writer_add(writer, PAK_PHYSICS_MATERIAL, object->physics_material,
+                    SDL_memcpy(SDL_malloc(sizeof(PhysicsMaterial)), physics_material, sizeof(PhysicsMaterial)), sizeof(PhysicsMaterial), NULL);
+            }
+
+            depend(compiled, PAK_PHYSICS_MATERIAL, object->physics_material);
+        }
+
+        need_collision(compiled, object, mesh_name);
+
+        if (object->mesh)
+        {
+            add_level_mesh(compiled, mesh_name, object->mesh);
+            object->mesh = ++mesh_handles;
+        }
+
+        object->hidden = object->selected = 0;
+    }
+
+    if (is_3d)
+    {
+        need_environment(compiled);
+    }
+}
+
+// --- Models and textures --------------------------------------------------------------------------------------------
+
+static void load_models(void* context, int begin, int end)
+{
+    (void)context;
+
+    for (int i = begin; i < end; i++)
+    {
+        char absolute[PATH_SIZE];
+        asset_absolute_path(models[i].path, absolute, sizeof(absolute));
+        models[i].loaded = model_load(absolute, &models[i].data);
+    }
+}
+
+static void compile_textures(void* context, int begin, int end)
+{
+    CompiledTexture* batch = context;
+
+    for (int i = begin; i < end; i++)
+    {
+        CompiledTexture* texture = &batch[i];
+        PbrImage image;
+        int loaded = 0;
+        uint8_t* builtin = texture->data ? NULL : asset_builtin_pixels(texture->path, ASSET_BUILTIN_TEXTURE_SIZE);
+
+        if (builtin)
+        {
+            pbr_image_from_pixels(builtin, ASSET_BUILTIN_TEXTURE_SIZE, ASSET_BUILTIN_TEXTURE_SIZE, texture->srgb, &image);
+            SDL_free(builtin);
+            loaded = 1;
+        }
+        else
+        {
+            loaded = texture->data ? pbr_image_load_memory(texture->data, texture->data_size, texture->srgb, &image) :
+                pbr_image_load(texture->path, texture->srgb, &image);
+        }
+
+        if (loaded)
+        {
+            texture->info = image.info;
+            texture->compiled = texture_compile(&image, texture->is_normal_map, project->build.compress_textures, &texture->compiled_size);
+            pbr_image_free(&image);
+        }
+
+        int done = SDL_AddAtomicInt(&textures_done, 1) + 1;
+        progress(20 + 60 * done / SDL_max(1, texture_count), "Texture %s", texture->name);
+    }
+}
+
+static void add_model(const CompiledModel* model)
+{
+    const ModelData* data = &model->data;
+    Blob blob = { 0 };
+    PakModel stored;
+    SDL_zero(stored);
+    blob_add(&blob, &stored, sizeof(stored));
+
+    ModelAsset* asset = &stored.asset;
+    asset->vertex_count = data->vertex_count;
+    asset->submesh_count = data->submesh_count;
+    asset->material_count = data->material_count;
+    asset->submeshes = (const ModelSubmesh*)(uintptr_t)blob_add(&blob, data->submeshes, sizeof(ModelSubmesh) * (size_t)data->submesh_count);
+
+    for (int axis = 0; axis < 3; axis++)
+    {
+        asset->bounds[axis] = data->bounds_min[axis];
+        asset->bounds[axis + 3] = data->bounds_max[axis];
+    }
+
+    PbrTextureInfo* infos = SDL_calloc((size_t)SDL_max(1, data->texture_count), sizeof(PbrTextureInfo));
+    PbrMaterial* materials = SDL_malloc(sizeof(PbrMaterial) * (size_t)SDL_max(1, data->material_count));
+    uint64_t* keys = SDL_calloc((size_t)SDL_max(1, data->material_count) * PAK_MATERIAL_TEXTURES, sizeof(uint64_t));
+
+    for (int t = 0; t < data->texture_count; t++)
+    {
+        if (model->textures[t] >= 0)
+        {
+            infos[t] = textures[model->textures[t]].info;
+        }
+    }
+
+    for (int m = 0; m < data->material_count; m++)
+    {
+        int slots[MODEL_SLOT_COUNT];
+        model_material_convert(&data->materials[m], infos, &materials[m], slots);
+
+        for (int slot = 0; slot < MODEL_SLOT_COUNT; slot++)
+        {
+            if (slots[slot] != MODEL_NO_TEXTURE)
+            {
+                const CompiledTexture* texture = &textures[model->textures[slots[slot]]];
+                keys[m * PAK_MATERIAL_TEXTURES + slot] = pak_key(texture->srgb ? PAK_TEXTURE_SRGB : PAK_TEXTURE, texture->name);
+            }
+        }
+    }
+
+    asset->materials = (const PbrMaterial*)(uintptr_t)blob_add(&blob, materials, sizeof(PbrMaterial) * (size_t)data->material_count);
+    stored.texture_keys = blob_add(&blob, keys, sizeof(uint64_t) * PAK_MATERIAL_TEXTURES * (size_t)data->material_count);
+    SDL_free(infos);
+    SDL_free(materials);
+    SDL_free(keys);
+
+    if (data->rig)
+    {
+        const AnimRig* rig = data->rig;
+        AnimClip* clips = SDL_malloc(sizeof(AnimClip) * (size_t)SDL_max(1, rig->clip_count));
+
+        for (int c = 0; c < rig->clip_count; c++)
+        {
+            const AnimClip* clip = &rig->clips[c];
+            int constants = 0;
+
+            for (int t = 0; t < clip->constant_track_count; t++)
+            {
+                constants = SDL_max(constants, clip->constant_tracks[t].offset + (clip->constant_tracks[t].channel == ANIM_ROTATION ? 4 : 3));
+            }
+
+            clips[c] = *clip;
+            clips[c].samples = (float*)(uintptr_t)blob_add(&blob, clip->samples, sizeof(float) * (size_t)clip->sample_count * (size_t)clip->row_size);
+            clips[c].constants = (float*)(uintptr_t)blob_add(&blob, clip->constants, sizeof(float) * (size_t)constants);
+            clips[c].tracks = (AnimTrack*)(uintptr_t)blob_add(&blob, clip->tracks, sizeof(AnimTrack) * (size_t)clip->track_count);
+            clips[c].constant_tracks = (AnimTrack*)(uintptr_t)blob_add(&blob, clip->constant_tracks, sizeof(AnimTrack) * (size_t)clip->constant_track_count);
+        }
+
+        stored.rig = *rig;
+        stored.rig.nodes = (AnimNode*)(uintptr_t)blob_add(&blob, rig->nodes, sizeof(AnimNode) * (size_t)rig->node_count);
+        stored.rig.joints = (AnimJoint*)(uintptr_t)blob_add(&blob, rig->joints, sizeof(AnimJoint) * (size_t)rig->joint_count);
+        stored.rig.clips = (AnimClip*)(uintptr_t)blob_add(&blob, clips, sizeof(AnimClip) * (size_t)rig->clip_count);
+        SDL_free(clips);
+
+        // What deforms it on the CPU stays there.
+        stored.skins = blob_add(&blob, data->skins, sizeof(VertexSkin) * (size_t)data->vertex_count);
+        stored.vertices = blob_add(&blob, data->vertices, sizeof(MeshVertex) * (size_t)data->vertex_count);
+        stored.kept_size = (uint32_t)blob.size;
+    }
+    else
+    {
+        stored.kept_size = (uint32_t)blob.size;
+        stored.vertices = blob_add(&blob, data->vertices, sizeof(MeshVertex) * (size_t)data->vertex_count);
+    }
+
+    stored.index_count = data->index_count;
+    stored.indices = blob_add(&blob, data->indices, sizeof(uint32_t) * (size_t)data->index_count);
+    SDL_memcpy(blob.data, &stored, sizeof(stored));
+    pak_writer_add(writer, PAK_MODEL, model->path, blob.data, blob.size, NULL);
+}
+
+// --- Baked lighting ---------------------------------------------------------------------------------------------------
+
+static int add_lighting(const CompiledScene* scene)
+{
+    char relative[ASSET_PATH_SIZE];
+    char path[PATH_SIZE];
+    char name[SCENE_PATH_SIZE + 32];
+    SDL_snprintf(relative, sizeof(relative), "%s", scene->path);
+    char* dot = SDL_strrchr(relative, '.');
+
+    if (dot)
+    {
+        *dot = '\0';
+    }
+
+    SDL_strlcat(relative, ".bake", sizeof(relative));
+    asset_absolute_path(relative, path, sizeof(path));
+
+    if (!project->settings.use_baked_lighting || !SDL_GetPathInfo(path, NULL))
+    {
+        return 0;
+    }
+
+    BakeResult* bake = bake_load(path);
+
+    if (!bake)
+    {
+        warn("the baked lighting of '%s' can't be read.", scene->path);
+        return 0;
+    }
+
+    Blob blob = { 0 };
+    BakeCompiledHeader header;
+    SDL_zero(header);
+    blob_add(&blob, &header, sizeof(header));
+    header.probes = bake->probes;
+    header.probes.data = NULL;
+    header.has_probes = bake->has_probes;
+    header.probes_cover = bake->probes_cover;
+    header.page_size = bake->page_size;
+    header.page_count = bake->page_count;
+    header.object_count = bake->object_count;
+    header.has_sun = bake->has_sun;
+    SDL_memcpy(header.sun_direction, bake->sun_direction, sizeof(header.sun_direction));
+    header.has_culling = bake->has_culling;
+    SDL_memcpy(header.culling_origin, bake->culling_origin, sizeof(header.culling_origin));
+    header.culling_cell = bake->culling_cell;
+    SDL_memcpy(header.culling_cells, bake->culling_cells, sizeof(header.culling_cells));
+    header.culling_objects = bake->culling_objects;
+    header.reflection_probe_count = bake->reflection_probe_count;
+
+    BakeCompiledObject* objects = SDL_calloc((size_t)SDL_max(1, bake->object_count), sizeof(BakeCompiledObject));
+
+    for (int i = 0; i < bake->object_count; i++)
+    {
+        const BakeObjectEntry* entry = &bake->objects[i];
+        objects[i].key = entry->key;
+        objects[i].vertex_count = entry->vertex_count;
+
+        if (entry->uvs)
+        {
+            objects[i].part_count = entry->part_count;
+            objects[i].part_pages_offset = (uint32_t)blob_add(&blob, entry->part_pages, sizeof(int) * (size_t)entry->part_count);
+            objects[i].uvs_offset = (uint32_t)blob_add(&blob, entry->uvs, sizeof(float) * 2 * (size_t)entry->vertex_count);
+        }
+    }
+
+    header.objects_offset = (uint32_t)blob_add(&blob, objects, sizeof(BakeCompiledObject) * (size_t)bake->object_count);
+    SDL_free(objects);
+
+    if (bake->has_culling)
+    {
+        size_t cells = (size_t)bake->culling_cells[0] * (size_t)bake->culling_cells[1] * (size_t)bake->culling_cells[2];
+        header.culling_offset = (uint32_t)blob_add(&blob, bake->culling_bits, cells * (size_t)((bake->culling_objects + 7) / 8));
+    }
+
+    BakeReflectionProbe* probes = SDL_malloc(sizeof(BakeReflectionProbe) * (size_t)SDL_max(1, bake->reflection_probe_count));
+
+    for (int i = 0; i < bake->reflection_probe_count; i++)
+    {
+        const BakeReflectionProbe* probe = &bake->reflection_probes[i];
+        size_t texels = (size_t)probe->width * (size_t)probe->height;
+        float* rgb = SDL_malloc(sizeof(float) * 3 * SDL_max(1, texels));
+
+        for (size_t t = 0; t < texels; t++)
+        {
+            for (int c = 0; c < 3; c++)
+            {
+                rgb[t * 3 + c] = half_to_float(probe->pixels[t * 4 + c]);
+            }
+        }
+
+        EnvironmentData data;
+
+        if (environment_build_pixels(rgb, probe->width, probe->height, &data))
+        {
+            SDL_snprintf(name, sizeof(name), "%s#probe%d", scene->path, i);
+            add_environment(name, &data);
+            environment_data_free(&data);
+        }
+
+        SDL_free(rgb);
+        probes[i] = *probe;
+        probes[i].pixels = NULL;
+    }
+
+    header.reflection_probes_offset = (uint32_t)blob_add(&blob, probes, sizeof(BakeReflectionProbe) * (size_t)bake->reflection_probe_count);
+    SDL_free(probes);
+    SDL_memcpy(blob.data, &header, sizeof(header));
+    pak_writer_add(writer, PAK_LIGHTING, scene->path, blob.data, blob.size, NULL);
+
+    size_t page_size = (size_t)bake->page_size * (size_t)bake->page_size * 8;
+
+    for (int i = 0; i < bake->page_count; i++)
+    {
+        PakTexture* page = SDL_malloc(sizeof(PakTexture) + page_size);
+        page->width = page->height = bake->page_size;
+        page->format = GPU_FORMAT_RGBA16F;
+        page->mip_count = 1;
+        SDL_memcpy(page + 1, bake_page_pixels(bake, i), page_size);
+        SDL_snprintf(name, sizeof(name), "%s#%d", scene->path, i);
+        pak_writer_add(writer, PAK_LIGHTMAP, name, page, sizeof(PakTexture) + page_size, NULL);
+    }
+
+    BakeProbeVolume volume;
+
+    if (bake_probe_volume(bake, &volume))
+    {
+        pak_writer_add(writer, PAK_PROBES, scene->path, SDL_memcpy(SDL_malloc(volume.size), volume.data, volume.size), volume.size, NULL);
+    }
+
+    bake_free(bake);
+    return 1;
+}
+
+static void add_scene(const CompiledScene* compiled)
+{
+    const Scene* scene = compiled->scene;
+    size_t tail = sizeof(Scene) - offsetof(Scene, count);
+    PakScene stored;
+    SDL_zero(stored);
+    stored.object_count = scene->count;
+    stored.dependency_count = compiled->dependency_count;
+    stored.has_lighting = add_lighting(compiled);
+
+    for (int i = 0; i < scene->count; i++)
+    {
+        stored.level_mesh_count += scene->objects[i].mesh != 0;
+    }
+
+    // The Scene's tail right after the header, whatever its alignment.
+    Blob blob = { 0 };
+    uint8_t* head = SDL_malloc(sizeof(stored) + tail);
+    SDL_memcpy(head + sizeof(stored), &scene->count, tail);
+    ((Scene*)(head + sizeof(stored) - offsetof(Scene, count)))->selected = -1;
+    blob_add(&blob, head, sizeof(stored) + tail);
+    stored.objects = blob_add(&blob, scene->objects, sizeof(SceneObject) * (size_t)scene->count);
+    stored.dependencies = blob_add(&blob, compiled->dependencies, sizeof(uint64_t) * (size_t)compiled->dependency_count);
+    SDL_memcpy(blob.data, &stored, sizeof(stored));
+    SDL_free(head);
+    pak_writer_add(writer, PAK_SCENE, compiled->path, blob.data, blob.size, NULL);
+}
+
+// --- The game -----------------------------------------------------------------------------------------------------------
+
+// The ones the renderer loads with this project's settings : not the editor's debug views, nor the 3D ones of a 2D game.
+static SDL_EnumerationResult SDLCALL add_shader(void* user_data, const char* directory, const char* name)
+{
+    int* count = user_data;
+    char path[1024];
+    size_t size = 0;
+    int is_debug = SDL_strncmp(name, "dbg_", 4) == 0 || SDL_strstr(name, "_debug_") != NULL;
+
+    if (is_debug || (project->settings.render_path == RENDER_PATH_2D && SDL_strncmp(name, "sprite", 6) != 0))
+    {
+        return SDL_ENUM_CONTINUE;
+    }
+
+    SDL_snprintf(path, sizeof(path), "%s%s", directory, name);
+    void* data = SDL_LoadFile(path, &size);
+
+    if (data)
+    {
+        pak_writer_add(writer, PAK_SHADER, name, data, size, NULL);
+        (*count)++;
+    }
+
+    return SDL_ENUM_CONTINUE;
+}
+
+static int load_scenes(void)
+{
+    for (int i = -1; i < project->build.scene_count; i++)
+    {
+        const char* path = i < 0 ? project->settings.startup_scene : project->build.scenes[i];
+        int known = path[0] == '\0';
+
+        for (int s = 0; s < scene_count; s++)
+        {
+            known |= SDL_strcmp(scenes[s].path, path) == 0;
+        }
+
+        if (known)
+        {
+            continue;
+        }
+
+        CompiledScene* compiled = &scenes[scene_count];
+        char absolute[PATH_SIZE];
+        SDL_zerop(compiled);
+        SDL_snprintf(compiled->path, sizeof(compiled->path), "%s", path);
+        asset_absolute_path(path, absolute, sizeof(absolute));
+        compiled->scene = SDL_calloc(1, sizeof(Scene));
+
+        if (scene_load(compiled->scene, absolute))
+        {
+            scene_count++;
+        }
+        else
+        {
+            SDL_free(compiled->scene);
+
+            if (i < 0)
+            {
+                printf("Error: the project's startup scene '%s' can't be read.\n", path);
+                return 0;
+            }
+
+            warn("the scene '%s' can't be read : it's left out.", path);
+        }
+    }
+
+    return scene_count > 0;
+}
+
+static void find_models(void)
+{
+    int capacity = 0;
+
+    for (int s = 0; s < scene_count; s++)
+    {
+        capacity += scenes[s].scene->count;
+    }
+
+    models = SDL_calloc((size_t)SDL_max(1, capacity), sizeof(CompiledModel));
+
+    for (int s = 0; s < scene_count; s++)
+    {
+        for (int i = 0; i < scenes[s].scene->count; i++)
+        {
+            const SceneObject* object = &scenes[s].scene->objects[i];
+
+            if (object->model[0] && !object->mesh && find_model(object->model) < 0)
+            {
+                SDL_snprintf(models[model_count++].path, sizeof(models[0].path), "%s", object->model);
+            }
+        }
+    }
+}
+
+static int copy_runtime(const char* folder)
+{
+    char from[1024];
+    char to[1024];
+    const char* base_path = SDL_GetBasePath();
+    SDL_snprintf(from, sizeof(from), "%s" RUNTIME_NAME EXECUTABLE_EXTENSION, base_path ? base_path : "");
+    SDL_snprintf(to, sizeof(to), "%s%s" EXECUTABLE_EXTENSION, folder, project->name);
+
+    size_t size = 0;
+    void* program = SDL_LoadFile(from, &size);
+    int copied = program && SDL_SaveFile(to, program, size);
+    SDL_free(program);
+
+    if (!copied)
+    {
+        printf("Error: could not copy the runtime '%s' to '%s': %s\n", from, to, SDL_GetError());
+        return 0;
+    }
+
+#ifndef _WIN32
+    char* arguments[] = { "chmod", "+x", to, NULL };
+    SDL_Process* process = SDL_CreateProcess((const char* const*)arguments, false);
+    SDL_WaitProcess(process, true, NULL);
+    SDL_DestroyProcess(process);
+#endif
+
+    return 1;
+}
+
+static void compile_assets(void)
+{
+    progress(2, "Models");
+    find_models();
+    jobs_parallel_for(model_count, 1, load_models, NULL);
+
+    for (int i = 0; i < model_count; i++)
+    {
+        if (models[i].loaded)
+        {
+            find_model_textures(&models[i]);
+        }
+        else
+        {
+            warn("the model '%s' can't be read.", models[i].path);
+        }
+    }
+
+    for (int i = 0; i < scene_count; i++)
+    {
+        progress(8 + 12 * i / scene_count, "Scene %s", scenes[i].path);
+        gather(&scenes[i]);
+    }
+
+    // As many at a time as there are threads, twice over : enough to keep them busy, not to hold them all in memory.
+    int batch = SDL_max(1, jobs_thread_count() * 2);
+
+    for (int i = 0; i < texture_count; i += batch)
+    {
+        int count = SDL_min(batch, texture_count - i);
+        jobs_parallel_for(count, 1, compile_textures, &textures[i]);
+
+        for (int t = i; t < i + count; t++)
+        {
+            if (textures[t].compiled)
+            {
+                pak_writer_add(writer, textures[t].srgb ? PAK_TEXTURE_SRGB : PAK_TEXTURE, textures[t].name, textures[t].compiled, textures[t].compiled_size, NULL);
+            }
+            else
+            {
+                warn("the texture '%s' can't be read.", textures[t].name);
+            }
+        }
+    }
+
+    progress(82, "Geometry");
+
+    for (int i = 0; i < model_count; i++)
+    {
+        if (models[i].loaded)
+        {
+            add_model(&models[i]);
+        }
+    }
+
+    for (int i = 0; i < scene_count; i++)
+    {
+        progress(88 + 8 * i / scene_count, "Lighting of %s", scenes[i].path);
+        add_scene(&scenes[i]);
+    }
+}
+
+static void release(void)
+{
+    for (int i = 0; i < model_count; i++)
+    {
+        SDL_free(models[i].textures);
+
+        if (models[i].loaded)
+        {
+            model_free(&models[i].data);
+        }
+    }
+
+    for (int i = 0; i < scene_count; i++)
+    {
+        SDL_free(scenes[i].scene);
+        SDL_free(scenes[i].dependencies);
+    }
+
+    SDL_free(models);
+    SDL_free(textures);
+    models = NULL;
+    textures = NULL;
+    model_count = texture_count = texture_capacity = scene_count = 0;
+    asset_database_close();
+}
+
+int game_compile(const Project* source, const char* output)
+{
+    Uint64 start = SDL_GetTicks();
+    char folder[PATH_SIZE];
+    char path[PATH_SIZE + 32];
+    char shaders[1024];
+    int shader_count = 0;
+    project = source;
+    warning_count = 0;
+    SDL_SetAtomicInt(&textures_done, 0);
+
+    // The folder : absolute, or in the project.
+    const char* wanted = output && output[0] ? output : project->build.output;
+
+    if (output && output[0])
+    {
+        SDL_snprintf(folder, sizeof(folder), "%s", output);
+    }
+    else if (wanted[0] == '/' || (wanted[0] && wanted[1] == ':'))
+    {
+        SDL_snprintf(folder, sizeof(folder), "%s", wanted);
+    }
+    else
+    {
+        SDL_snprintf(folder, sizeof(folder), "%s%s", project->root, wanted[0] ? wanted : "Build");
+    }
+
+    size_t length = SDL_strlen(folder);
+
+    if (folder[length - 1] != '/' && folder[length - 1] != '\\')
+    {
+        SDL_strlcat(folder, "/", sizeof(folder));
+    }
+
+    if (!SDL_CreateDirectory(folder))
+    {
+        printf("Error: could not create '%s': %s\n", folder, SDL_GetError());
+        return 0;
+    }
+
+    progress(0, "%s", project->name);
+    MIX_Init();
+    asset_database_open(project);
+
+    // Written next to the previous one, which it replaces only once it's complete.
+    char temporary[PATH_SIZE + 32];
+    SDL_snprintf(path, sizeof(path), "%s" PAK_FILE_NAME, folder);
+    SDL_snprintf(temporary, sizeof(temporary), "%s.tmp", path);
+
+    int compiled = load_scenes() && (writer = pak_writer_open(temporary)) != NULL;
+
+    if (compiled)
+    {
+        PakGame* game = SDL_calloc(1, sizeof(PakGame));
+        SDL_snprintf(game->name, sizeof(game->name), "%s", project->name);
+        SDL_snprintf(game->startup_scene, sizeof(game->startup_scene), "%s", project->settings.startup_scene);
+        game->settings = project->settings;
+        pak_writer_add(writer, PAK_GAME, "", game, sizeof(PakGame), NULL);
+
+        const char* base_path = SDL_GetBasePath();
+        SDL_snprintf(shaders, sizeof(shaders), "%sshaders", base_path ? base_path : "");
+        SDL_EnumerateDirectory(shaders, add_shader, &shader_count);
+
+        if (shader_count == 0)
+        {
+            warn("there are no compiled shaders in '%s' : the game won't start.", shaders);
+        }
+
+        compile_assets();
+        progress(96, "Writing " PAK_FILE_NAME);
+        compiled = pak_writer_close(writer) && SDL_RenamePath(temporary, path);
+        writer = NULL;
+    }
+
+    release();
+    MIX_Quit();
+
+    if (!compiled || !copy_runtime(folder))
+    {
+        printf("Error: the game couldn't be built.\n");
+        return 0;
+    }
+
+    SDL_PathInfo info;
+    SDL_zero(info);
+    SDL_GetPathInfo(path, &info);
+    progress(100, "Built '%s' in %.1f s : " PAK_FILE_NAME " takes %.1f MB, %d warning(s).", folder, (double)(SDL_GetTicks() - start) / 1000.0,
+        (double)info.size / (1024.0 * 1024.0), warning_count);
+
+    return 1;
+}
