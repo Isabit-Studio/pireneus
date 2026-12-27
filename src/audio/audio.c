@@ -150,6 +150,20 @@ void audio_set_volumes(float master, float music, float sound)
     }
 }
 
+static AudioClip* create_clip(MIX_Audio* audio, const char* name)
+{
+    if (!audio)
+    {
+        printf("Could not load audio '%s': %s\n", name, SDL_GetError());
+        return NULL;
+    }
+
+    AudioClip* clip = SDL_malloc(sizeof(AudioClip));
+    clip->audio = audio;
+
+    return clip;
+}
+
 AudioClip* audio_load(const char* path, int stream)
 {
     if (!mixer)
@@ -157,16 +171,42 @@ AudioClip* audio_load(const char* path, int stream)
         return NULL;
     }
 
-    MIX_Audio* audio = MIX_LoadAudio(mixer, path, !stream);
+    return create_clip(MIX_LoadAudio(mixer, path, !stream), path);
+}
 
-    if (!audio)
+AudioClip* audio_load_memory(void* data, size_t size)
+{
+    if (!mixer)
     {
-        printf("Could not load audio '%s': %s\n", path, SDL_GetError());
+        SDL_free(data);
         return NULL;
     }
 
-    AudioClip* clip = SDL_malloc(sizeof(AudioClip));
-    clip->audio = audio;
+    AudioClip* clip = create_clip(MIX_LoadAudioNoCopy(mixer, data, size, true), "a compiled sound");
+
+    if (!clip)
+    {
+        SDL_free(data);
+    }
+
+    return clip;
+}
+
+AudioClip* audio_create_pcm16(void* samples, size_t size, int rate, int channels)
+{
+    if (!mixer)
+    {
+        SDL_free(samples);
+        return NULL;
+    }
+
+    SDL_AudioSpec spec = { SDL_AUDIO_S16, channels, rate };
+    AudioClip* clip = create_clip(MIX_LoadRawAudioNoCopy(mixer, samples, size, &spec, true), "a compiled sound");
+
+    if (!clip)
+    {
+        SDL_free(samples);
+    }
 
     return clip;
 }

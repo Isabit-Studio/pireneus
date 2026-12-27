@@ -17,6 +17,7 @@
 #define PI_F 3.14159265f
 
 R3State r3;
+const R3DebugHooks* r3_debug_hooks;
 
 SDL_COMPILE_TIME_ASSERT(instance_size, sizeof(R3Instance) == 240);
 // FRAME_SHADOW_MATRICES_OFFSET in render3d_common.slang.
@@ -133,14 +134,6 @@ void render3d_default_look(Render3DLook* out_look)
     out_look->cloud_wind[0] = 8.0f;
     out_look->cloud_wind[1] = 3.0f;
     out_look->cloud_shadows = 0.6f;
-}
-
-void render3d_default_debug(Render3DDebug* out_debug)
-{
-    SDL_zerop(out_debug);
-    out_debug->lightmap_density = 8.0f;
-    out_debug->probe_size = 0.08f;
-    out_debug->distance = 40.0f;
 }
 
 void render3d_default_light(Render3DLight* out_light)
@@ -293,8 +286,8 @@ int render3d_create(void)
     if (!shadow_pipeline || !shadow_masked_pipeline || !ao_pipeline || !ao_blur_pipeline || !bloom_down_pipeline ||
         !bloom_up_pipeline || !tonemap_pipeline || !fxaa_pipeline || !taa_pipeline || !sharpen_pipeline || !volumetrics_pipeline ||
         !volumetrics_composite_pipeline || !brdf_lut ||
-        !forward_plus_create() || !deferred_plus_create() ||
-        !r3_lights_create() || !r3_gi_create() || !r3_culling_create() || !r3_skinning_create() || !r3_debug_create())
+        !r3_lights_create() || !r3_gi_create() || !r3_culling_create() || !r3_skinning_create() ||
+        (r3_debug_hooks && !r3_debug_hooks->create()))
     {
         printf("Could not create the 3D renderer's GPU objects.\n");
         render3d_destroy();
@@ -303,7 +296,6 @@ int render3d_create(void)
 
     render3d_default_quality(&r3.quality);
     render3d_default_look(&r3.look);
-    render3d_default_debug(&r3.debug);
 
     DEBUG_LOG("[render3d] renderer created\n");
 
@@ -336,7 +328,11 @@ static void destroy_targets(void)
     forward_plus_destroy_targets();
     deferred_plus_destroy_targets();
     r3_culling_destroy_targets();
-    r3_debug_destroy_targets();
+
+    if (r3_debug_hooks)
+    {
+        r3_debug_hooks->destroy_targets();
+    }
 
     r3_destroy_target(&r3.depth_target);
     r3_destroy_target(&r3.hdr_target);
@@ -400,7 +396,11 @@ void render3d_destroy(void)
     r3_gi_destroy();
     r3_culling_destroy();
     r3_skinning_destroy();
-    r3_debug_destroy();
+
+    if (r3_debug_hooks)
+    {
+        r3_debug_hooks->destroy();
+    }
 
     destroy_pipeline(&shadow_pipeline);
     destroy_pipeline(&shadow_masked_pipeline);
@@ -452,18 +452,6 @@ void render3d_set_environment(const Environment* new_environment, const float di
     environment = new_environment;
     SDL_memcpy(sun_direction, direction, sizeof(sun_direction));
     SDL_memcpy(sun_color, color, sizeof(sun_color));
-}
-
-void render3d_set_debug(const Render3DDebug* debug)
-{
-    if (debug)
-    {
-        r3.debug = *debug;
-    }
-    else
-    {
-        render3d_default_debug(&r3.debug);
-    }
 }
 
 void render3d_begin(const Render3DCamera* new_camera)
@@ -693,7 +681,9 @@ static int ensure_targets(int width, int height, int window_width, int window_he
         bloom_level_count++;
     }
 
-    int pipeline_targets = pipeline == RENDER3D_FORWARD_PLUS ? forward_plus_create_targets() : deferred_plus_create_targets();
+    // A pipeline's own objects are created the first time it is used : most games only ever use one.
+    int pipeline_targets = pipeline == RENDER3D_FORWARD_PLUS ? forward_plus_create() && forward_plus_create_targets() :
+        deferred_plus_create() && deferred_plus_create_targets();
 
     if (!r3.depth_target || !r3.hdr_target || !ao_target || !ao_blur_target || !ldr_target || !sharpen_source || !volumetrics_target || !taa_targets[0] ||
         !taa_targets[1] || !final_target || !pipeline_targets || !r3_culling_create_targets())
@@ -1187,7 +1177,7 @@ static float image_exposure(void)
 }
 
 // Bloom (a chain of downsamples, then back up, each level adding to the next), tone mapping, then
-// anti-aliasing at the window's resolution. `overlay` : with the debug tools' (r3_debug_draw()).
+// anti-aliasing at the window's resolution. `overlay` : with the debug tools'.
 static void render_post(R3PassConstants* constants, const R3Frame* frame, int overlay)
 {
     Texture* lit_image = r3.hdr_target;
@@ -1277,7 +1267,7 @@ static void render_post(R3PassConstants* constants, const R3Frame* frame, int ov
 
     if (overlay)
     {
-        r3_debug_draw(constants, ldr_target, image_exposure(), frame);
+        r3_debug_hooks->draw(constants, ldr_target, image_exposure(), frame);
     }
 
     int sharpen = r3.quality.sharpness > 0.0f;
@@ -1308,7 +1298,7 @@ static void render_frame(int width, int height)
         return;
     }
 
-    int overlay = r3_debug_prepare();
+    int overlay = r3_debug_hooks && r3_debug_hooks->prepare();
 
     GpuFrameAllocation frame_memory = gpu_frame_alloc(sizeof(R3Frame));
     GpuFrameAllocation instance_memory = gpu_frame_alloc(sizeof(R3Instance) * (size_t)SDL_max(1, r3.draw_count));

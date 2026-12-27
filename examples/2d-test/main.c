@@ -2,10 +2,11 @@
 
 #include <SDL3/SDL.h>
 
+#include "assets/image_file.h"
 #include "platforms/platforms_window.h"
 #include "renderer/renderer.h"
 #include "renderer/sprite_batch.h"
-#include "tiled/tiled_map.h"
+#include "tiled/tiled_map_file.h"
 #include "tiled/tiled_map_render.h"
 #include "debug.h"
 #include "example.h"
@@ -99,7 +100,10 @@ static void render(void)
 
 static int init(void)
 {
-    map = tiled_map_load("resources/2D-test/sample_map.json");
+    char map_path[512];
+    const char* base_path = SDL_GetBasePath();
+    SDL_snprintf(map_path, sizeof(map_path), "%sresources/2D-test/sample_map.json", base_path ? base_path : "");
+    map = tiled_map_load(map_path);
 
     if (!map)
     {
@@ -110,7 +114,7 @@ static int init(void)
     char tileset_path[512];
     SDL_snprintf(tileset_path, sizeof(tileset_path), "resources/2D-test/%s", tiled_map_tileset_image(map));
 
-    tileset_texture = create_texture(tileset_path, &tileset_width, &tileset_height);
+    tileset_texture = image_create_texture(tileset_path, &tileset_width, &tileset_height);
 
     if (!tileset_texture)
     {

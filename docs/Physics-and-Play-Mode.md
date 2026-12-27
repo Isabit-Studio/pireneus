@@ -20,6 +20,9 @@ physics_destroy(world);
   automatic mode, it comes from the model, the editable mesh or the sprite:
   - a static editable mesh gets an exact collider (its triangles);
   - a dynamic one gets its convex hull.
+- **Cooked geometry**: hulls and triangle meshes come from `asset_get_collision()`. The editor cooks them
+  (`editor/authoring/physics/collision_cook.c`); a game's pack already has them. A hull has 44 vertices at most: Box3D
+  numbers its half-edges on 8 bits.
 - **Density, friction, restitution**: the object's physics material's, or its own without one.
 - **Layers**: collisions are filtered by the project's layers and their matrix.
 
@@ -43,4 +46,6 @@ rides moving platforms.
 - **Controls**: click in the view to take control of the character; Escape releases it.
 - **Stopping**: Stop (`editor_stop()`) restores the copy, so nothing that moved in game stays in the
   scene.
+- **Same as the game**: `editor/app/play_mode.cpp` only starts, feeds and stops `scene_runtime`, which
+  [standalone games](Standalone-Games) run too.
 - **Tool materials**: `tool_nodraw` and `tool_clip` are invisible in game, but keep their collision.

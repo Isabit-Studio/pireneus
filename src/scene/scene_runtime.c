@@ -5,15 +5,25 @@
 
 #include <SDL3/SDL.h>
 
-#include "assets/asset_database.h"
+#include "assets/assets.h"
 #include "audio/audio.h"
 #include "physics/physics.h"
+#include "platforms/platforms_input.h"
 #include "debug.h"
 
 #define MAX_STEPS_PER_FRAME 8 // past this, the simulation slows down rather than spiraling
 #define CAMERA_DISTANCE 5.0f
 #define CAMERA_HEIGHT 0.6f
 #define ORTHO_HALF_HEIGHT 6.0f
+
+// The player's keys, by their place on the keyboard (WASD, whatever its layout calls them).
+#define KEY_FORWARD SCANCODE_W
+#define KEY_BACKWARD SCANCODE_S
+#define KEY_LEFT SCANCODE_A
+#define KEY_RIGHT SCANCODE_D
+#define KEY_JUMP SCANCODE_SPACE
+#define KEY_SPRINT SCANCODE_LSHIFT
+#define LOOK_SENSITIVITY 0.003f // radians per pixel
 
 typedef struct
 {
@@ -50,7 +60,7 @@ int scene_runtime_start(Scene* new_scene, const ProjectSettings* new_settings)
 
         if (object->audio[0] && object->audio_autoplay)
         {
-            AudioClip* clip = asset_get_audio(object->audio);
+            AudioClip* clip = assets_audio(object->audio);
 
             if (clip)
             {
@@ -110,6 +120,21 @@ static void character_input(const RuntimeInput* input, CharacterInput* out, int 
     out->move[2] = z;
 }
 
+void scene_runtime_read_input(RuntimeInput* out)
+{
+    float dx = 0.0f;
+    float dy = 0.0f;
+    input_get_mouse_delta(&dx, &dy);
+
+    SDL_zerop(out);
+    out->move_forward = (float)(input_is_key_down(KEY_FORWARD) - input_is_key_down(KEY_BACKWARD));
+    out->move_right = (float)(input_is_key_down(KEY_RIGHT) - input_is_key_down(KEY_LEFT));
+    out->look_x = dx * LOOK_SENSITIVITY;
+    out->look_y = dy * LOOK_SENSITIVITY;
+    out->jump = input_is_key_down(KEY_JUMP);
+    out->sprint = input_is_key_down(KEY_SPRINT);
+}
+
 void scene_runtime_update(const RuntimeInput* input, float delta_time)
 {
     if (!physics)
@@ -152,7 +177,7 @@ void scene_runtime_update(const RuntimeInput* input, float delta_time)
     }
 }
 
-int scene_runtime_camera(RuntimeCamera* out_camera)
+int scene_runtime_camera(SceneCamera* out_camera)
 {
     if (!physics)
     {
@@ -174,15 +199,14 @@ int scene_runtime_camera(RuntimeCamera* out_camera)
     if (object->is_2d)
     {
         out_camera->orthographic = 1;
-        out_camera->ortho_half_height = ORTHO_HALF_HEIGHT;
+        out_camera->half_height = ORTHO_HALF_HEIGHT;
         out_camera->eye = vec3(position.x, position.y, 50.0f);
         out_camera->target = vec3(position.x, position.y, 0.0f);
     }
     else
     {
         Vec3 pivot = vec3_add(position, vec3(0.0f, CAMERA_HEIGHT, 0.0f));
-        Vec3 offset = vec3(SDL_cosf(camera_pitch) * SDL_sinf(camera_yaw), SDL_sinf(camera_pitch), SDL_cosf(camera_pitch) * SDL_cosf(camera_yaw));
-        out_camera->eye = vec3_add(pivot, vec3_scale(offset, CAMERA_DISTANCE));
+        out_camera->eye = scene_view_orbit(pivot, camera_yaw, camera_pitch, CAMERA_DISTANCE);
         out_camera->target = pivot;
     }
 

@@ -10,7 +10,8 @@ extern "C" {
 //   textures by path) ;
 // - a physics material (.physmat) : how a body slides, bounces, and weighs.
 //
-// Paths here are absolute ; asset_database.h loads and caches them by asset path.
+// Found by asset path with assets_material() and assets_physics_material() (assets/assets.h) ; their files are the
+// editor's to read and write (editor/authoring/assets/material_file.h).
 
 #define MATERIAL_EXTENSION ".material"
 #define PHYSICS_MATERIAL_EXTENSION ".physmat"
@@ -44,13 +45,7 @@ typedef struct
     float restitution;
 } PhysicsMaterial;
 
-void material_default(MaterialAsset* out_material);
-int material_load(MaterialAsset* out_material, const char* path); // 0 on failure ; what the file leaves out is the default
-int material_save(const MaterialAsset* material, const char* path); // 0 on failure
-
-void physics_material_default(PhysicsMaterial* out_material);
-int physics_material_load(PhysicsMaterial* out_material, const char* path);
-int physics_material_save(const PhysicsMaterial* material, const char* path);
+int material_is_asset(const char* path); // a material asset's path, rather than a texture's or a built-in material's
 
 #ifdef __cplusplus
 }

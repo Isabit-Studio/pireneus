@@ -1,0 +1,146 @@
+#ifndef _PAK_H_
+#define _PAK_H_
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "assets/assets.h"
+#include "project/project_settings.h"
+#include "scene/scene.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// A standalone game's pack : one file with its settings, scenes, assets and shaders, compiled by the editor's tools
+// (editor/build-tool) into what the engine and the GPU use directly. Nothing is parsed, converted or searched for at
+// runtime : textures are block-compressed with their mips, models are vertex and index buffers with their materials
+// ready, collision geometry is Box3D's own, the lighting and the skies are precomputed.
+//
+// Loading a scene reads what it needs that isn't there yet, in large sequential reads (its assets follow each other in
+// the file), decompresses it on every core, and hands it to the GPU ; what only the previous scene used is released.
+//
+//     pak_open(path, &game);         // before create_renderer() : it also provides the shaders
+//     ...
+//     pak_load_scene(game->startup_scene, &scene);
+//     scene_render_prepare(&scene, &game->settings, ...);
+
+#define PAK_FILE_NAME "game.pak"
+
+typedef struct
+{
+    char name[64];
+    char startup_scene[SCENE_PATH_SIZE];
+    ProjectSettings settings;
+} PakGame;
+
+const PakGame* pak_open(const char* path); // NULL on failure : no such file, or another version of the engine's. Becomes the assets' source
+void pak_close(void);                      // the GPU must be idle, and the scene's rendering cleared
+
+int pak_load_scene(const char* path, Scene* out_scene); // 0 : the game has no such scene. Waits for the GPU
+
+// --- The file ---------------------------------------------------------------------------------------------
+// A header, the entries' data, then the table of contents : sorted by key, so that an asset is found by a binary search
+// on the hash of its path. It's only for the engine that made it (pak_layout()) : structs are stored as they are in
+// memory, on a 64-bit little-endian machine, with offsets from the entry's start in place of their pointers.
+
+#define PAK_MAGIC "PIRENPAK"
+#define PAK_ALIGNMENT 16
+
+typedef enum
+{
+    PAK_GAME,               // a PakGame
+    PAK_SHADER,             // a compiled shader, by file name
+    PAK_SCENE,              // a PakScene
+    PAK_TEXTURE,            // a PakTexture : data (normals...)
+    PAK_TEXTURE_SRGB,       // the same : colors
+    PAK_SPRITE,             // the same, without mips
+    PAK_ENVIRONMENT,        // an EnvironmentData, and its images
+    PAK_MATERIAL,           // a MaterialAsset
+    PAK_PHYSICS_MATERIAL,   // a PhysicsMaterial
+    PAK_TILEMAP,            // a TiledMap, and its layers' tiles
+    PAK_AUDIO,              // PakEntry::info : a PakAudioFormat, and for samples their rate and channels
+    PAK_MODEL,              // a PakModel
+    PAK_LEVEL_MESH,         // a PakLevelMesh, by "<scene>#<handle>"
+    PAK_COLLISION_MESH,     // a b3MeshData, by its model's or its level mesh's name
+    PAK_COLLISION_HULL,     // a b3HullData
+    PAK_LIGHTING,           // a BakeCompiledHeader, by scene
+    PAK_LIGHTMAP,           // a PakTexture, by "<scene>#<page>"
+    PAK_PROBES              // the probe volume's data, by scene
+} PakKind;
+
+typedef enum
+{
+    PAK_AUDIO_FILE,         // a sound file, decoded while playing : music
+    PAK_AUDIO_PCM16         // interleaved samples : short sounds
+} PakAudioFormat;
+
+typedef struct
+{
+    char magic[8];
+    uint32_t layout;        // pak_layout()
+    uint32_t entry_count;
+    uint64_t toc_offset;    // of the PakEntry array
+} PakHeader;
+
+typedef struct
+{
+    uint64_t key;           // pak_key()
+    uint64_t offset;
+    uint64_t packed_size;   // LZ4 ; the same as `size` : stored as it is
+    uint64_t size;
+    uint32_t kind;          // PakKind
+    uint32_t info[3];
+} PakEntry;
+
+typedef struct
+{
+    int32_t width;
+    int32_t height;
+    int32_t format;         // GpuFormat
+    int32_t mip_count;
+    // The levels follow, one after the other (gpu_format_level_size()).
+} PakTexture;
+
+#define PAK_MATERIAL_TEXTURES 5 // base color, emissive, normal, metallic-roughness, occlusion
+
+typedef struct
+{
+    ModelAsset asset;       // without its mesh, textures and skins buffer
+    AnimRig rig;            // node_count = 0 : none
+    int32_t index_count;
+    uint32_t kept_size;     // what's still needed once it's on the GPU : the geometry comes last (first, a rig's)
+    uint64_t vertices;      // offsets
+    uint64_t indices;
+    uint64_t skins;
+    uint64_t texture_keys;  // PAK_MATERIAL_TEXTURES per material ; 0 : none
+} PakModel;
+
+typedef struct
+{
+    LevelMesh level;
+    int32_t index_count;
+    uint32_t kept_size;
+    uint64_t vertices;
+    uint64_t indices;
+} PakLevelMesh;
+
+// Followed by what a Scene has after its objects (from Scene::count).
+typedef struct
+{
+    int32_t object_count;
+    int32_t dependency_count;
+    int32_t level_mesh_count;
+    int32_t has_lighting;
+    uint64_t objects;       // offsets
+    uint64_t dependencies;  // the keys of the entries it needs
+} PakScene;
+
+uint64_t pak_key(PakKind kind, const char* name);
+uint32_t pak_layout(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // _PAK_H_

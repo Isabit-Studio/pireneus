@@ -18,7 +18,6 @@ typedef struct
     int (*begin_frame)(void);
     void (*end_frame)(void);
 
-    Texture* (*create_texture)(const char*, int*, int*);
     void (*destroy_texture)(Texture*);
     Texture* (*white_texture)(void);
     void (*texture_get_size)(Texture*, int*, int*);
@@ -76,5 +75,9 @@ typedef struct
     // Statistics : fills only what the backend knows (backend, gpu_name, gpu_frame_ms, vram_*).
     void (*get_stats)(RendererStats*);
 } RendererBackend;
+
+// For the backends : a compiled shader ("sprite.vert", ".spv"), from wherever the application keeps them.
+// SDL_free() it ; NULL if there's none.
+void* renderer_load_shader(const char* name, const char* extension, size_t* out_size);
 
 #endif // _RENDERER_BACKEND_H_

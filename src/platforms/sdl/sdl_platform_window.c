@@ -147,6 +147,14 @@ void set_window_title(const char* title)
     SDL_SetWindowTitle(window, title);
 }
 
+void set_window_fullscreen(int fullscreen)
+{
+    if (!SDL_SetWindowFullscreen(window, fullscreen != 0))
+    {
+        printf("Could not go fullscreen: %s\n", SDL_GetError());
+    }
+}
+
 void set_redraw_callback(RedrawCallback callback)
 {
     redraw_callback = callback;

@@ -8,6 +8,7 @@
 
 #include "renderer/gpu.h"
 #include "renderer/render3d/render3d.h"
+#include "renderer/render3d/render3d_debug_view.h"
 
 #define R3_MAX_DRAWS 4095 // Deferred+'s visibility buffer ID holds 12 bits of draw (all ones means "empty")
 #define R3_MAX_CASCADES 4
@@ -192,13 +193,18 @@ int r3_gi_available(void);
 int r3_gi_prepare(R3Frame* frame);
 void r3_gi_update(R3PassConstants* constants);
 
-// The debug tools' overlay (render3d_debug.c) : r3_debug_prepare() before any pass (1 if there's something to
-// draw), r3_debug_draw() over the tone-mapped image, at the internal resolution.
-int r3_debug_create(void);
-void r3_debug_destroy(void);
-void r3_debug_destroy_targets(void);
-int r3_debug_prepare(void);
-void r3_debug_draw(R3PassConstants* constants, Texture* target, float exposure, const R3Frame* frame);
+// The debug tools, which only the editor has (editor/authoring/render/render3d_debug.c). Without them (NULL), the
+// debug views' pipelines aren't created either, and r3.debug stays all zero : the normal image.
+typedef struct
+{
+    int (*create)(void);
+    void (*destroy)(void);
+    void (*destroy_targets)(void);
+    int (*prepare)(void); // before any pass : 1 if there's an overlay to draw
+    void (*draw)(R3PassConstants* constants, Texture* target, float exposure, const R3Frame* frame); // over the tone-mapped image
+} R3DebugHooks;
+
+extern const R3DebugHooks* r3_debug_hooks;
 
 // GPU-driven rendering (render3d_culling.c). The views objects are culled for, each with its own draws :
 // the camera's in two parts with occlusion culling, what was visible last frame, then the rest.
@@ -229,7 +235,7 @@ void r3_culling_end(void);       // after the last of them
 void r3_culling_draw(R3PassConstants* constants, R3View view, int masked); // inside a pass, its pipeline bound
 void r3_culling_stats(Render3DStats* out_stats);
 
-// Each pipeline : its GPU objects, its own targets, then two stages of a frame. `geometry` writes
+// Each pipeline : its GPU objects (create() does nothing once they exist), its own targets, then two stages of a frame. `geometry` writes
 // r3.scene_depth (the shared ambient occlusion runs on it next), `lighting` writes r3.hdr_target.
 int forward_plus_create(void);
 void forward_plus_destroy(void);

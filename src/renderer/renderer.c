@@ -1,5 +1,4 @@
-// The backend dispatcher : picks the rendering backend once, on the first create_renderer() (the
-// PIRENEUS_RENDERER environment variable, else a dialog on Windows, else Metal on macOS, else Vulkan), then
+// The backend dispatcher : picks the rendering backend once, on the first create_renderer(), then
 // forwards every renderer.h and gpu.h call to it. Checks shared by all backends live here too.
 
 #include "renderer/renderer.h"
@@ -32,107 +31,84 @@ typedef struct
 static DrawCounts counting;
 static DrawCounts counted;
 
-#if defined(_WIN32) && !defined(PIRENEUS_UWP)
-// Only asked on Windows, the one platform where there's an actual choice to make (DX12 isn't
-// compiled anywhere else, see renderer_backend.h/dx12_renderer.h). Uses a native SDL message box
-// rather than a terminal prompt, so it also works for GUI-subsystem builds with no console. Enter
-// picks the compiled-in default (PIRENEUS_DEFAULT_RENDERER), as does closing the dialog (Escape /
-// close button) or any failure to show it ; scripts/automation set PIRENEUS_RENDERER instead.
-static const RendererBackend* prompt_backend_choice(void)
+static const char* wanted_backend = PIRENEUS_DEFAULT_RENDERER;
+static ShaderLoader shader_loader;
+
+const char* renderer_default_backend(void)
 {
-    enum { CHOICE_VULKAN = 1, CHOICE_DX12 = 2 };
-
-    int default_is_dx12 = SDL_strcmp(PIRENEUS_DEFAULT_RENDERER, "dx12") == 0;
-    SDL_MessageBoxButtonFlags default_flags = SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT;
-
-    SDL_MessageBoxButtonData buttons[2];
-    buttons[0].flags = default_is_dx12 ? 0 : default_flags;
-    buttons[0].buttonID = CHOICE_VULKAN;
-    buttons[0].text = default_is_dx12 ? "Vulkan" : "Vulkan (default)";
-    buttons[1].flags = default_is_dx12 ? default_flags : 0;
-    buttons[1].buttonID = CHOICE_DX12;
-    buttons[1].text = default_is_dx12 ? "DirectX 12 (default)" : "DirectX 12";
-
-    SDL_MessageBoxData data;
-    SDL_zero(data);
-    data.flags = SDL_MESSAGEBOX_INFORMATION | SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT;
-    data.window = NULL;
-    data.title = "Pireneus";
-    data.message = "Select a rendering backend:";
-    data.numbuttons = 2;
-    data.buttons = buttons;
-
-    int choice = -1;
-
-    if (!SDL_ShowMessageBox(&data, &choice))
-    {
-        printf("Unable to show the backend selection dialog (%s), using the default backend.\n", SDL_GetError());
-    }
-
-    if (choice == CHOICE_VULKAN)
-    {
-        return vulkan_get_backend();
-    }
-
-    if (choice == CHOICE_DX12)
-    {
-        return dx12_get_backend();
-    }
-
-    return default_is_dx12 ? dx12_get_backend() : vulkan_get_backend();
+    return PIRENEUS_DEFAULT_RENDERER;
 }
-#endif
 
-// Picks the backend to use, once, the first time create_renderer() is called. PIRENEUS_RENDERER
-// (an environment variable, same name/values as the PIRENEUS_RENDERER CMake variable which only
-// sets the compiled-in default via PIRENEUS_DEFAULT_RENDERER) lets scripts/automation skip the
-// prompt entirely ; interactive runs without it get a small dialog box instead (Windows only). On
-// macOS, Metal is the default without asking : Vulkan there is only MoltenVK, a translation to Metal that
-// isn't even installed by default. Elsewhere, Vulkan is the eventual fallback : the one backend compiled
-// on every platform but UWP.
-static const RendererBackend* select_backend(void)
+void renderer_set_backend(const char* name)
+{
+    wanted_backend = name && name[0] ? name : PIRENEUS_DEFAULT_RENDERER;
+}
+
+void renderer_set_shader_loader(ShaderLoader loader)
+{
+    shader_loader = loader;
+}
+
+void* renderer_load_shader(const char* name, const char* extension, size_t* out_size)
+{
+    char path[512];
+
+    if (shader_loader)
+    {
+        SDL_snprintf(path, sizeof(path), "%s%s", name, extension);
+        return shader_loader(path, out_size);
+    }
+
+    const char* base_path = SDL_GetBasePath();
+    SDL_snprintf(path, sizeof(path), "%sshaders/%s%s", base_path ? base_path : "", name, extension);
+
+    return SDL_LoadFile(path, out_size);
+}
+
+// The backend of this name, NULL if this platform doesn't have it.
+static const RendererBackend* find_backend(const char* name)
 {
 #ifdef PIRENEUS_UWP
     return dx12_get_backend(); // the only graphics API a UWP app has
 #else
-    const char* requested = SDL_getenv("PIRENEUS_RENDERER");
-
-    if (requested)
+    if (SDL_strcmp(name, "vulkan") == 0)
     {
-        if (SDL_strcmp(requested, "vulkan") == 0)
-        {
-            return vulkan_get_backend();
-        }
+        return vulkan_get_backend();
+    }
 
 #ifdef _WIN32
-        if (SDL_strcmp(requested, "dx12") == 0)
-        {
-            return dx12_get_backend();
-        }
+    if (SDL_strcmp(name, "dx12") == 0)
+    {
+        return dx12_get_backend();
+    }
 #endif
 
 #ifdef __APPLE__
-        if (SDL_strcmp(requested, "metal") == 0)
-        {
-            return metal_get_backend();
-        }
-
-        printf("Unknown or unavailable PIRENEUS_RENDERER backend '%s', falling back to Metal.\n", requested);
+    if (SDL_strcmp(name, "metal") == 0)
+    {
         return metal_get_backend();
-#else
-        printf("Unknown or unavailable PIRENEUS_RENDERER backend '%s', falling back to Vulkan.\n", requested);
-        return vulkan_get_backend();
+    }
 #endif
+
+    return NULL;
+#endif
+}
+
+// Picks the backend, once, the first time create_renderer() is called : the PIRENEUS_RENDERER environment
+// variable's, else renderer_set_backend()'s, else the compiled-in default (the CMake variable of the same name).
+static const RendererBackend* select_backend(void)
+{
+    const char* requested = SDL_getenv("PIRENEUS_RENDERER");
+    const char* name = requested ? requested : wanted_backend;
+    const RendererBackend* found = find_backend(name);
+
+    if (!found)
+    {
+        printf("Unknown or unavailable rendering backend '%s', falling back to %s.\n", name, PIRENEUS_DEFAULT_RENDERER);
+        found = find_backend(PIRENEUS_DEFAULT_RENDERER);
     }
 
-#if defined(_WIN32)
-    return prompt_backend_choice();
-#elif defined(__APPLE__)
-    return SDL_strcmp(PIRENEUS_DEFAULT_RENDERER, "vulkan") == 0 ? vulkan_get_backend() : metal_get_backend();
-#else
-    return vulkan_get_backend();
-#endif
-#endif // PIRENEUS_UWP
+    return found;
 }
 
 int create_renderer(Window* window)
@@ -177,11 +153,6 @@ void renderer_get_stats(RendererStats* out_stats)
     out_stats->vertices_2d = counted.vertices_2d;
     out_stats->mesh_draws = counted.mesh_draws;
     out_stats->indirect_draws = counted.indirect_draws;
-}
-
-Texture* create_texture(const char* file_path, int* out_width, int* out_height)
-{
-    return backend->create_texture(file_path, out_width, out_height);
 }
 
 void destroy_texture(Texture* texture)

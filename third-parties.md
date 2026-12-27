@@ -8,26 +8,36 @@ at the version shown. The full text of each license ships with the downloaded so
 All of these licenses are permissive. They usually require **keeping the copyright notice and the
 license text** in source and binary distributions.
 
-## Compiled into the engine
+## Compiled into standalone games
+
+What `pireneus-runtime` holds, and a game distributed with it must credit:
 
 | Library | Version | License | Purpose |
 | --- | --- | --- | --- |
 | [SDL3](https://github.com/libsdl-org/SDL) | 3.4.20 | zlib | Window, input, files, platform layer |
-| [SDL_image](https://github.com/libsdl-org/SDL_image) | 3.4.8 | zlib | Image loading (built-in stb_image-based decoder) |
 | [SDL_mixer](https://github.com/libsdl-org/SDL_mixer) | 3.2.4 | zlib | Audio: mixing, 3D voices, buses |
-| [miniz](https://github.com/richgel999/miniz) | 3.1.2 | MIT | zlib decompression for Tiled maps and EXR files |
-| [ufbx](https://github.com/ufbx/ufbx) | 0.22.0 | MIT or public domain (Unlicense), at your choice | FBX and OBJ import |
-| [cgltf](https://github.com/jkuhlmann/cgltf) | 1.15 | MIT | glTF 2.0 and GLB import |
-| [tinyexr](https://github.com/syoyo/tinyexr) | 1.0.9 | BSD 3-Clause | OpenEXR skies |
+| [LZ4](https://github.com/lz4/lz4) | 1.10.0 | BSD 2-Clause | Decompressing packs |
 | [Box2D](https://github.com/erincatto/box2d) | 3.2.0 | MIT | 2D physics |
 | [Box3D](https://github.com/erincatto/box3d) | 0.1.0 | MIT | 3D physics |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | SDK 1.4.357.0 | Apache 2.0 or MIT | Vulkan headers |
 | [volk](https://github.com/zeux/volk) | SDK 1.4.357.0 | MIT | Vulkan function loading |
 | [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | 3.5.0 | MIT | GPU memory management on Vulkan |
+
+## Compiled into the editor and the tools only
+
+| Library | Version | License | Purpose |
+| --- | --- | --- | --- |
+| [SDL_image](https://github.com/libsdl-org/SDL_image) | 3.4.8 | zlib | Image loading (built-in stb_image-based decoder) |
+| [miniz](https://github.com/richgel999/miniz) | 3.1.2 | MIT | zlib decompression for Tiled maps and EXR files |
+| [ufbx](https://github.com/ufbx/ufbx) | 0.22.0 | MIT or public domain (Unlicense), at your choice | FBX and OBJ import |
+| [cgltf](https://github.com/jkuhlmann/cgltf) | 1.15 | MIT | glTF 2.0 and GLB import |
+| [tinyexr](https://github.com/syoyo/tinyexr) | 1.0.9 | BSD 3-Clause | OpenEXR skies |
+| [stb_dxt](https://github.com/nothings/stb) | 1.13 | MIT or public domain, at your choice | Compressing textures to BC1, BC3 and BC5 |
+| LZ4 HC (same library as above) | 1.10.0 | BSD 2-Clause | Compressing packs |
 | [Dear ImGui](https://github.com/ocornut/imgui) (docking branch) | 1.92.9b | MIT | UI of the menu, the editor and the tools |
 | [ImGuizmo](https://github.com/CedricGuillemet/ImGuizmo) | commit `105e4fd` | MIT | Editor transform gizmos |
 
-Bundled inside those libraries, and therefore in the binary:
+Bundled inside those libraries, and therefore in the binaries:
 
 | Component | Bundled by | License |
 | --- | --- | --- |
@@ -36,7 +46,7 @@ Bundled inside those libraries, and therefore in the binary:
 | [dr_libs](https://github.com/mackron/dr_libs) (dr_mp3, dr_flac) | SDL_mixer | MIT-0 or public domain, at your choice |
 | OpenEXR code (Industrial Light & Magic) | tinyexr | BSD 3-Clause |
 
-## Assets shipped with the executable
+## Assets shipped with the editor
 
 | Asset | Version | License | Purpose |
 | --- | --- | --- | --- |

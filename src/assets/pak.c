@@ -1,0 +1,898 @@
+#include "assets/pak.h"
+
+#include <SDL3/SDL.h>
+#include <lz4.h>
+#include <stddef.h>
+#include <stdio.h>
+
+#include "jobs/jobs.h"
+#include "renderer/gpu.h"
+#include "scene/scene_animation.h"
+#include "scene/scene_lighting.h"
+#include "scene/scene_render.h"
+#include "tiled/tiled_map_internal.h"
+#include "debug.h"
+
+#define PAK_VERSION 1
+#define BATCH_SIZE (64ull << 20) // read at once
+#define MAX_GAP (1ull << 20)     // of the file, read for nothing rather than skipped
+
+typedef enum
+{
+    SLOT_EMPTY,
+    SLOT_LOADED,
+    SLOT_FAILED // not tried again
+} SlotState;
+
+// What an entry was loaded as.
+typedef struct
+{
+    void* value;
+    SlotState state;
+    int needed; // by the scene being loaded
+} Slot;
+
+typedef struct
+{
+    Texture* texture;
+    int width;
+    int height;
+} Sprite;
+
+typedef struct
+{
+    PakModel* model; // its blob
+    ModelAsset asset;
+} Model;
+
+static SDL_IOStream* file;
+static PakEntry* entries;
+static Slot* slots;
+static int entry_count;
+static PakGame* game;
+static char scene_path[SCENE_PATH_SIZE]; // the current one's
+static int* level_meshes;                // its meshes' entries, by handle - 1 ; -1 : none
+static int level_mesh_count;
+
+uint64_t pak_key(PakKind kind, const char* name)
+{
+    uint64_t hash = assets_hash(name) ^ ((uint64_t)kind + 1) * 0x9E3779B97F4A7C15ull;
+    return hash ? hash : 1; // 0 : none
+}
+
+uint32_t pak_layout(void)
+{
+    const size_t sizes[] = {
+        PAK_VERSION, sizeof(void*), sizeof(PakGame), sizeof(PakEntry), sizeof(PakTexture), sizeof(PakModel), sizeof(PakLevelMesh), sizeof(PakScene),
+        sizeof(ProjectSettings), sizeof(Render3DQuality), sizeof(Render3DLook), sizeof(Render2DSettings), sizeof(Scene), sizeof(SceneObject),
+        sizeof(EnvironmentData), sizeof(MaterialAsset), sizeof(PhysicsMaterial), sizeof(struct TiledMap), sizeof(PbrMaterial), sizeof(ModelSubmesh),
+        sizeof(LevelMeshPart), sizeof(MeshVertex), sizeof(VertexSkin), sizeof(AnimNode), sizeof(AnimJoint), sizeof(AnimClip), sizeof(AnimTrack),
+        sizeof(BakeCompiledHeader), sizeof(BakeCompiledObject), sizeof(BakeReflectionProbe), GPU_FORMAT_BC5
+    };
+    uint32_t hash = 2166136261u;
+
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+    {
+        hash = (hash ^ (uint32_t)sizes[i]) * 16777619u;
+    }
+
+    return hash;
+}
+
+// --- Reading ------------------------------------------------------------------------------------------------
+
+static int find_entry(uint64_t key)
+{
+    int low = 0;
+    int high = entry_count - 1;
+
+    while (low <= high)
+    {
+        int middle = (low + high) / 2;
+
+        if (entries[middle].key == key)
+        {
+            return middle;
+        }
+
+        if (entries[middle].key < key)
+        {
+            low = middle + 1;
+        }
+        else
+        {
+            high = middle - 1;
+        }
+    }
+
+    return -1;
+}
+
+static int read_at(uint64_t offset, void* out, uint64_t size)
+{
+    uint8_t* bytes = out;
+
+    if (SDL_SeekIO(file, (Sint64)offset, SDL_IO_SEEK_SET) < 0)
+    {
+        return 0;
+    }
+
+    while (size > 0)
+    {
+        size_t read = SDL_ReadIO(file, bytes, (size_t)size);
+
+        if (read == 0)
+        {
+            return 0;
+        }
+
+        bytes += read;
+        size -= read;
+    }
+
+    return 1;
+}
+
+static int unpack(const PakEntry* entry, const void* packed, void* out)
+{
+    if (entry->packed_size == entry->size)
+    {
+        SDL_memcpy(out, packed, (size_t)entry->size);
+        return 1;
+    }
+
+    return LZ4_decompress_safe(packed, out, (int)entry->packed_size, (int)entry->size) == (int)entry->size;
+}
+
+// One entry, alone. SDL_free() it ; NULL on failure.
+static void* read_entry(int index)
+{
+    if (index < 0)
+    {
+        return NULL;
+    }
+
+    const PakEntry* entry = &entries[index];
+    void* data = SDL_malloc((size_t)SDL_max(1, entry->size));
+
+    if (entry->packed_size == entry->size)
+    {
+        if (data && read_at(entry->offset, data, entry->size))
+        {
+            return data;
+        }
+    }
+    else
+    {
+        void* packed = SDL_malloc((size_t)entry->packed_size);
+        int read = data && packed && read_at(entry->offset, packed, entry->packed_size) && unpack(entry, packed, data);
+        SDL_free(packed);
+
+        if (read)
+        {
+            return data;
+        }
+    }
+
+    SDL_free(data);
+    return NULL;
+}
+
+// --- From an entry's data to what the engine uses -------------------------------------------------------------
+
+// A pointer that was stored as an offset.
+#define RELOCATE(pointer, base) ((pointer) = (void*)((uint8_t*)(base) + (uintptr_t)(pointer)))
+
+static Texture* create_texture(const PakTexture* source)
+{
+    GpuTextureDesc desc;
+    SDL_zero(desc);
+    desc.width = source->width;
+    desc.height = source->height;
+    desc.mip_count = source->mip_count;
+    desc.format = (GpuFormat)source->format;
+    desc.usage = GPU_USAGE_SAMPLED;
+
+    if (!gpu_format_supported(desc.format))
+    {
+        printf("The GPU can't sample this game's compressed textures.\n");
+        return NULL;
+    }
+
+    const uint8_t* level = (const uint8_t*)(source + 1);
+
+    for (int m = 0; m < desc.mip_count; m++)
+    {
+        desc.mips[m] = level;
+        level += gpu_format_level_size(desc.format, SDL_max(1, source->width >> m), SDL_max(1, source->height >> m));
+    }
+
+    return gpu_create_texture(&desc);
+}
+
+static Environment* create_environment(EnvironmentData* data)
+{
+    Environment* environment = SDL_malloc(sizeof(Environment));
+    RELOCATE(data->panorama, data);
+
+    for (int m = 0; m < data->prefiltered_mips; m++)
+    {
+        RELOCATE(data->prefiltered[m], data);
+    }
+
+    if (!environment || !environment_create(data, environment))
+    {
+        SDL_free(environment);
+        return NULL;
+    }
+
+    return environment;
+}
+
+static void* entry_value(int index);
+
+static Texture* texture_by_key(uint64_t key)
+{
+    return key ? entry_value(find_entry(key)) : NULL;
+}
+
+// Takes `blob`.
+static Model* create_model(PakModel* blob)
+{
+    Mesh* mesh = create_mesh((const MeshVertex*)((uint8_t*)blob + blob->vertices), blob->asset.vertex_count,
+        (const uint32_t*)((uint8_t*)blob + blob->indices), blob->index_count);
+
+    if (!mesh)
+    {
+        SDL_free(blob);
+        return NULL;
+    }
+
+    // The geometry is the GPU's now.
+    PakModel* kept = SDL_realloc(blob, blob->kept_size);
+    blob = kept ? kept : blob;
+
+    Model* model = SDL_malloc(sizeof(Model));
+    ModelAsset* asset = &model->asset;
+    model->model = blob;
+    *asset = blob->asset;
+    asset->mesh = mesh;
+    RELOCATE(asset->submeshes, blob);
+    RELOCATE(asset->materials, blob);
+
+    PbrMaterial* materials = (PbrMaterial*)asset->materials;
+    const uint64_t* textures = (const uint64_t*)((uint8_t*)blob + blob->texture_keys);
+
+    for (int i = 0; i < asset->material_count; i++, textures += PAK_MATERIAL_TEXTURES)
+    {
+        materials[i].base_color_texture = texture_by_key(textures[0]);
+        materials[i].emissive_texture = texture_by_key(textures[1]);
+        materials[i].normal_texture = texture_by_key(textures[2]);
+        materials[i].metallic_roughness_texture = texture_by_key(textures[3]);
+        materials[i].occlusion_texture = texture_by_key(textures[4]);
+    }
+
+    if (blob->rig.node_count > 0)
+    {
+        AnimRig* rig = &blob->rig;
+        RELOCATE(rig->nodes, blob);
+        RELOCATE(rig->joints, blob);
+        RELOCATE(rig->clips, blob);
+
+        for (int c = 0; c < rig->clip_count; c++)
+        {
+            AnimClip* clip = &rig->clips[c];
+            RELOCATE(clip->samples, blob);
+            RELOCATE(clip->constants, blob);
+            RELOCATE(clip->tracks, blob);
+            RELOCATE(clip->constant_tracks, blob);
+        }
+
+        asset->rig = rig;
+        asset->vertices = (const MeshVertex*)((uint8_t*)blob + blob->vertices);
+        asset->skins = (const VertexSkin*)((uint8_t*)blob + blob->skins);
+        asset->skins_buffer = gpu_create_buffer(asset->skins, sizeof(VertexSkin) * (size_t)asset->vertex_count);
+    }
+
+    return model;
+}
+
+// Takes `blob`.
+static PakLevelMesh* create_level_mesh(PakLevelMesh* blob)
+{
+    Mesh* mesh = blob->index_count > 0 ? create_mesh((const MeshVertex*)((uint8_t*)blob + blob->vertices), blob->level.vertex_count,
+        (const uint32_t*)((uint8_t*)blob + blob->indices), blob->index_count) : NULL;
+    PakLevelMesh* kept = SDL_realloc(blob, blob->kept_size);
+    blob = kept ? kept : blob;
+    blob->level.mesh = mesh;
+    RELOCATE(blob->level.parts, blob);
+
+    for (int p = 0; p < blob->level.part_count; p++)
+    {
+        RELOCATE(((LevelMeshPart*)blob->level.parts)[p].material, blob);
+    }
+
+    return blob;
+}
+
+// Takes `blob`.
+static TiledMap* create_tilemap(TiledMap* blob)
+{
+    TiledMap* map = SDL_malloc(sizeof(struct TiledMap));
+    *map = *blob;
+    map->storage = blob;
+
+    for (int layer = 0; layer < map->layer_count; layer++)
+    {
+        RELOCATE(map->layers[layer].tiles, blob);
+    }
+
+    return map;
+}
+
+// Kinds whose data is only needed until they're on the GPU.
+static int is_transient(uint32_t kind)
+{
+    return kind == PAK_TEXTURE || kind == PAK_TEXTURE_SRGB || kind == PAK_SPRITE || kind == PAK_ENVIRONMENT;
+}
+
+// Takes `data`, unless the kind is transient. NULL on failure.
+static void* create_value(const PakEntry* entry, void* data)
+{
+    switch (entry->kind)
+    {
+    case PAK_TEXTURE:
+    case PAK_TEXTURE_SRGB:
+        return create_texture(data);
+
+    case PAK_SPRITE:
+    {
+        Sprite* sprite = SDL_malloc(sizeof(Sprite));
+        sprite->texture = create_texture(data);
+        sprite->width = ((const PakTexture*)data)->width;
+        sprite->height = ((const PakTexture*)data)->height;
+        return sprite;
+    }
+
+    case PAK_ENVIRONMENT:
+        return create_environment(data);
+
+    case PAK_MODEL:
+        return create_model(data);
+
+    case PAK_LEVEL_MESH:
+        return create_level_mesh(data);
+
+    case PAK_TILEMAP:
+        return create_tilemap(data);
+
+    case PAK_AUDIO:
+        return entry->info[0] == PAK_AUDIO_PCM16 ? audio_create_pcm16(data, (size_t)entry->size, (int)entry->info[1], (int)entry->info[2]) :
+            audio_load_memory(data, (size_t)entry->size);
+
+    default:
+        return data; // ready as it is
+    }
+}
+
+static void release_value(const PakEntry* entry, void* value)
+{
+    if (!value)
+    {
+        return;
+    }
+
+    switch (entry->kind)
+    {
+    case PAK_TEXTURE:
+    case PAK_TEXTURE_SRGB:
+        destroy_texture(value);
+        break;
+
+    case PAK_SPRITE:
+        if (((Sprite*)value)->texture)
+        {
+            destroy_texture(((Sprite*)value)->texture);
+        }
+
+        SDL_free(value);
+        break;
+
+    case PAK_ENVIRONMENT:
+        environment_destroy(value);
+        SDL_free(value);
+        break;
+
+    case PAK_MODEL:
+    {
+        Model* model = value;
+        destroy_mesh(model->asset.mesh);
+        gpu_destroy_buffer(model->asset.skins_buffer);
+        SDL_free(model->model);
+        SDL_free(model);
+        break;
+    }
+
+    case PAK_LEVEL_MESH:
+        if (((PakLevelMesh*)value)->level.mesh)
+        {
+            destroy_mesh(((PakLevelMesh*)value)->level.mesh);
+        }
+
+        SDL_free(value);
+        break;
+
+    case PAK_TILEMAP:
+        tiled_map_destroy(value);
+        break;
+
+    case PAK_AUDIO:
+        audio_destroy_clip(value);
+        break;
+
+    default:
+        SDL_free(value);
+        break;
+    }
+}
+
+// --- Loading many entries ---------------------------------------------------------------------------------------
+
+typedef struct
+{
+    const int* indices;
+    const uint8_t* packed;  // the batch, as read
+    uint64_t packed_offset; // where it starts in the file
+    void** data;            // per entry : unpacked ; NULL on failure
+} UnpackJob;
+
+static void unpack_entries(void* context, int begin, int end)
+{
+    UnpackJob* job = context;
+
+    for (int i = begin; i < end; i++)
+    {
+        const PakEntry* entry = &entries[job->indices[i]];
+        const uint8_t* packed = job->packed + (entry->offset - job->packed_offset);
+
+        // Straight from the batch to the GPU.
+        if (is_transient(entry->kind) && entry->packed_size == entry->size)
+        {
+            job->data[i] = (void*)packed;
+            continue;
+        }
+
+        job->data[i] = SDL_malloc((size_t)SDL_max(1, entry->size));
+
+        if (job->data[i] && !unpack(entry, packed, job->data[i]))
+        {
+            SDL_free(job->data[i]);
+            job->data[i] = NULL;
+        }
+    }
+}
+
+// Textures first, for the models that use them ; then in the file's order.
+static int SDLCALL compare_loads(const void* a, const void* b)
+{
+    const PakEntry* x = &entries[*(const int*)a];
+    const PakEntry* y = &entries[*(const int*)b];
+    int late_x = !is_transient(x->kind);
+    int late_y = !is_transient(y->kind);
+
+    if (late_x != late_y)
+    {
+        return late_x - late_y;
+    }
+
+    return x->offset < y->offset ? -1 : x->offset > y->offset;
+}
+
+static void load_entries(int* indices, int count)
+{
+    uint8_t* packed = NULL;
+    uint64_t packed_capacity = 0;
+    void** data = SDL_malloc(sizeof(void*) * (size_t)SDL_max(1, count));
+    SDL_qsort(indices, (size_t)count, sizeof(int), compare_loads);
+
+    for (int begin = 0; begin < count;)
+    {
+        const PakEntry* first = &entries[indices[begin]];
+        uint64_t span_end = first->offset + first->packed_size;
+        int end = begin + 1;
+
+        for (; end < count; end++)
+        {
+            const PakEntry* next = &entries[indices[end]];
+
+            if (next->offset < span_end || next->offset - span_end > MAX_GAP || next->offset + next->packed_size - first->offset > BATCH_SIZE)
+            {
+                break;
+            }
+
+            span_end = next->offset + next->packed_size;
+        }
+
+        uint64_t size = span_end - first->offset;
+
+        if (size > packed_capacity)
+        {
+            SDL_free(packed);
+            packed_capacity = size;
+            packed = SDL_malloc((size_t)size);
+        }
+
+        int read = packed && read_at(first->offset, packed, size);
+
+        if (read)
+        {
+            UnpackJob job = { indices + begin, packed, first->offset, data };
+            jobs_parallel_for(end - begin, 1, unpack_entries, &job);
+        }
+        else
+        {
+            printf("Could not read the game's pack: %s\n", SDL_GetError());
+        }
+
+        for (int i = begin; i < end; i++)
+        {
+            const PakEntry* entry = &entries[indices[i]];
+            void* unpacked = read ? data[i - begin] : NULL;
+            void* value = unpacked ? create_value(entry, unpacked) : NULL;
+            slots[indices[i]].value = value;
+            slots[indices[i]].state = value ? SLOT_LOADED : SLOT_FAILED;
+
+            if (is_transient(entry->kind) && entry->packed_size != entry->size)
+            {
+                SDL_free(unpacked);
+            }
+        }
+
+        begin = end;
+    }
+
+    SDL_free(packed);
+    SDL_free(data);
+}
+
+static void* entry_value(int index)
+{
+    if (index < 0)
+    {
+        return NULL;
+    }
+
+    // Everything a scene needs is loaded with it : only what a game asks for by itself gets here.
+    if (slots[index].state == SLOT_EMPTY)
+    {
+        load_entries(&index, 1);
+    }
+
+    return slots[index].value;
+}
+
+static void* find(PakKind kind, const char* name)
+{
+    return entry_value(find_entry(pak_key(kind, name)));
+}
+
+// --- The engine's asset source ------------------------------------------------------------------------------------
+
+static const ModelAsset* pak_model(const char* path)
+{
+    const Model* model = find(PAK_MODEL, path);
+    return model ? &model->asset : NULL;
+}
+
+static const LevelMesh* pak_level_mesh(uint32_t handle)
+{
+    const PakLevelMesh* mesh = handle > 0 && handle <= (uint32_t)level_mesh_count ? entry_value(level_meshes[handle - 1]) : NULL;
+    return mesh ? &mesh->level : NULL;
+}
+
+static Texture* pak_texture(const char* path, int srgb)
+{
+    return find(srgb ? PAK_TEXTURE_SRGB : PAK_TEXTURE, path);
+}
+
+static Texture* pak_sprite(const char* path, int* out_width, int* out_height)
+{
+    const Sprite* sprite = find(PAK_SPRITE, path);
+
+    if (!sprite)
+    {
+        return NULL;
+    }
+
+    if (out_width)
+    {
+        *out_width = sprite->width;
+    }
+
+    if (out_height)
+    {
+        *out_height = sprite->height;
+    }
+
+    return sprite->texture;
+}
+
+static const Environment* pak_environment(const char* path)
+{
+    return find(PAK_ENVIRONMENT, path);
+}
+
+// Computed for the scene's sun, which nothing moves.
+static const Environment* pak_sky(const float sun_direction[3])
+{
+    char name[SCENE_PATH_SIZE + 16];
+    (void)sun_direction;
+    SDL_snprintf(name, sizeof(name), "%s#sky", scene_path);
+    return find(PAK_ENVIRONMENT, name);
+}
+
+static const MaterialAsset* pak_material(const char* path)
+{
+    return find(PAK_MATERIAL, path);
+}
+
+static const PhysicsMaterial* pak_physics_material(const char* path)
+{
+    return find(PAK_PHYSICS_MATERIAL, path);
+}
+
+static const TiledMap* pak_tilemap(const char* path)
+{
+    return find(PAK_TILEMAP, path);
+}
+
+static AudioClip* pak_audio(const char* path)
+{
+    return find(PAK_AUDIO, path);
+}
+
+static void* pak_collision(const char* model, uint32_t mesh, CollisionKind kind)
+{
+    PakKind entry_kind = kind == COLLISION_HULL ? PAK_COLLISION_HULL : PAK_COLLISION_MESH;
+
+    if (mesh)
+    {
+        char name[SCENE_PATH_SIZE + 16];
+        SDL_snprintf(name, sizeof(name), "%s#%u", scene_path, mesh);
+        return find(entry_kind, name);
+    }
+
+    return find(entry_kind, model);
+}
+
+// The pack's, kept with the rest of the scene.
+static void pak_release_collision(void* data, CollisionKind kind)
+{
+    (void)data;
+    (void)kind;
+}
+
+static const AssetSource source = {
+    pak_model,
+    pak_level_mesh,
+    pak_texture,
+    pak_sprite,
+    pak_environment,
+    pak_sky,
+    pak_material,
+    pak_physics_material,
+    pak_tilemap,
+    pak_audio,
+    pak_collision,
+    pak_release_collision
+};
+
+static void* load_shader(const char* file_name, size_t* out_size)
+{
+    int index = find_entry(pak_key(PAK_SHADER, file_name));
+    *out_size = index >= 0 ? (size_t)entries[index].size : 0;
+    return read_entry(index);
+}
+
+// --- Games and scenes ------------------------------------------------------------------------------------------
+
+const PakGame* pak_open(const char* path)
+{
+    PakHeader header;
+    file = SDL_IOFromFile(path, "rb");
+
+    if (!file)
+    {
+        printf("Could not open '%s': %s\n", path, SDL_GetError());
+        return NULL;
+    }
+
+    if (!read_at(0, &header, sizeof(header)) || SDL_memcmp(header.magic, PAK_MAGIC, sizeof(header.magic)) != 0 || header.layout != pak_layout())
+    {
+        printf("'%s' isn't a pack, or was made by another version of the engine.\n", path);
+        pak_close();
+        return NULL;
+    }
+
+    entry_count = (int)header.entry_count;
+    entries = SDL_malloc(sizeof(PakEntry) * (size_t)SDL_max(1, entry_count));
+    slots = SDL_calloc((size_t)SDL_max(1, entry_count), sizeof(Slot));
+
+    if (entries && slots && read_at(header.toc_offset, entries, sizeof(PakEntry) * (uint64_t)entry_count))
+    {
+        game = read_entry(find_entry(pak_key(PAK_GAME, "")));
+    }
+
+    if (!game)
+    {
+        printf("'%s' is damaged.\n", path);
+        pak_close();
+        return NULL;
+    }
+
+    assets_set_source(&source);
+    renderer_set_shader_loader(load_shader);
+    DEBUG_LOG("[pak] \"%s\" : %d entries\n", game->name, entry_count);
+
+    return game;
+}
+
+void pak_close(void)
+{
+    for (int i = 0; slots && i < entry_count; i++)
+    {
+        release_value(&entries[i], slots[i].value);
+    }
+
+    if (file)
+    {
+        SDL_CloseIO(file);
+    }
+
+    SDL_free(entries);
+    SDL_free(slots);
+    SDL_free(game);
+    SDL_free(level_meshes);
+    file = NULL;
+    entries = NULL;
+    slots = NULL;
+    game = NULL;
+    level_meshes = NULL;
+    entry_count = level_mesh_count = 0;
+    assets_set_source(NULL);
+    renderer_set_shader_loader(NULL);
+}
+
+// The scene's baked lighting, given to scene_lighting.h, which releases it.
+static void load_lighting(void)
+{
+    int index = find_entry(pak_key(PAK_LIGHTING, scene_path));
+    SceneLighting lighting;
+    SDL_zero(lighting);
+    lighting.bake = index >= 0 ? bake_from_compiled(read_entry(index), (size_t)entries[index].size) : NULL;
+
+    if (!lighting.bake)
+    {
+        return;
+    }
+
+    char name[SCENE_PATH_SIZE + 32];
+    int page_count = bake_page_count(lighting.bake);
+    lighting.pages = SDL_calloc((size_t)SDL_max(1, page_count), sizeof(Texture*));
+
+    for (int i = 0; i < page_count; i++)
+    {
+        SDL_snprintf(name, sizeof(name), "%s#%d", scene_path, i);
+        PakTexture* page = read_entry(find_entry(pak_key(PAK_LIGHTMAP, name)));
+        lighting.pages[i] = page ? create_texture(page) : NULL;
+        SDL_free(page);
+    }
+
+    int probes = find_entry(pak_key(PAK_PROBES, scene_path));
+
+    if (probes >= 0)
+    {
+        void* data = read_entry(probes);
+        lighting.probes = data ? gpu_create_buffer(data, (size_t)entries[probes].size) : NULL;
+        SDL_free(data);
+    }
+
+    int reflection_count = bake_reflection_probe_count(lighting.bake);
+    lighting.reflections = SDL_calloc((size_t)SDL_max(1, reflection_count), sizeof(Environment));
+
+    for (int i = 0; i < reflection_count; i++)
+    {
+        SDL_snprintf(name, sizeof(name), "%s#probe%d", scene_path, i);
+        void* data = read_entry(find_entry(pak_key(PAK_ENVIRONMENT, name)));
+        Environment* environment = data ? create_environment(data) : NULL;
+
+        if (environment)
+        {
+            lighting.reflections[i] = *environment;
+        }
+
+        SDL_free(environment);
+        SDL_free(data);
+    }
+
+    scene_lighting_set(&lighting);
+}
+
+int pak_load_scene(const char* path, Scene* out_scene)
+{
+    Uint64 start = SDL_GetTicks();
+    PakScene* stored = read_entry(find_entry(pak_key(PAK_SCENE, path)));
+
+    if (!stored)
+    {
+        printf("The game has no scene '%s'.\n", path);
+        return 0;
+    }
+
+    SDL_memcpy(out_scene->objects, (uint8_t*)stored + stored->objects, sizeof(SceneObject) * (size_t)stored->object_count);
+    SDL_memcpy(&out_scene->count, stored + 1, sizeof(Scene) - offsetof(Scene, count));
+    SDL_snprintf(scene_path, sizeof(scene_path), "%s", path);
+
+    wait_renderer_idle();
+    scene_animation_clear();
+    scene_render_clear();
+    scene_lighting_set(NULL);
+
+    for (int i = 0; i < entry_count; i++)
+    {
+        slots[i].needed = 0;
+    }
+
+    const uint64_t* dependencies = (const uint64_t*)((uint8_t*)stored + stored->dependencies);
+    int* missing = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, stored->dependency_count));
+    int missing_count = 0;
+
+    for (int d = 0; d < stored->dependency_count; d++)
+    {
+        int index = find_entry(dependencies[d]);
+
+        if (index >= 0)
+        {
+            slots[index].needed = 1;
+
+            if (slots[index].state == SLOT_EMPTY)
+            {
+                missing[missing_count++] = index;
+            }
+        }
+    }
+
+    for (int i = 0; i < entry_count; i++)
+    {
+        if (!slots[i].needed && slots[i].state != SLOT_EMPTY)
+        {
+            release_value(&entries[i], slots[i].value);
+            slots[i].value = NULL;
+            slots[i].state = SLOT_EMPTY;
+        }
+    }
+
+    load_entries(missing, missing_count);
+    SDL_free(missing);
+
+    level_mesh_count = stored->level_mesh_count;
+    SDL_free(level_meshes);
+    level_meshes = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, level_mesh_count));
+
+    for (int i = 0; i < level_mesh_count; i++)
+    {
+        char name[SCENE_PATH_SIZE + 16];
+        SDL_snprintf(name, sizeof(name), "%s#%d", path, i + 1);
+        level_meshes[i] = find_entry(pak_key(PAK_LEVEL_MESH, name));
+    }
+
+    if (stored->has_lighting)
+    {
+        load_lighting();
+    }
+
+    SDL_free(stored);
+    printf("Loaded '%s' in %d ms.\n", path, (int)(SDL_GetTicks() - start));
+
+    return 1;
+}

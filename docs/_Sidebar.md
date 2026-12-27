@@ -24,6 +24,8 @@
 **Editor**
 - [Editor](Editor)
 - [Level editing](Level-Editing)
+- [Tilemaps](Tilemaps)
+- [Standalone games](Standalone-Games)
 
 **Contributing**
 - [Code style](Code-Style)

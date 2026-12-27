@@ -10,6 +10,7 @@
 
 #include "platforms/platforms_input.h"
 #include "platforms/platforms_window.h"
+#include "render/environment_build.h"
 #include "renderer/renderer.h"
 #include "renderer/render3d/render3d.h"
 #include "model/model.h"

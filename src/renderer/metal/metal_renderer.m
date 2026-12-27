@@ -23,7 +23,6 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_metal.h>
-#include <SDL3_image/SDL_image.h>
 
 #include <stdio.h>
 #include <stdint.h>
@@ -501,16 +500,12 @@ static id<MTLFunction> load_function(const char* name)
         }
     }
 
-    const char* base_path = SDL_GetBasePath();
-    char path[512];
-    SDL_snprintf(path, sizeof(path), "%sshaders/%s.metal", base_path ? base_path : "", name);
-
     size_t size = 0;
-    void* data = SDL_LoadFile(path, &size);
+    void* data = renderer_load_shader(name, ".metal", &size);
 
     if (!data)
     {
-        printf("Could not load the Metal shader '%s': %s\n", path, SDL_GetError());
+        printf("Could not load the Metal shader '%s': %s\n", name, SDL_GetError());
         return nil;
     }
 
@@ -777,65 +772,6 @@ static Texture* create_rgba8_texture(const void* pixels, int width, int height)
             return NULL;
         }
     }
-
-    return texture;
-}
-
-Texture* metal_create_texture(const char* file_path, int* out_width, int* out_height)
-{
-    const char* base_path = SDL_GetBasePath();
-
-    char path[512];
-    SDL_snprintf(path, sizeof(path), "%s%s", base_path ? base_path : "", file_path);
-
-    SDL_Surface* surface = IMG_Load(path);
-
-    if (!surface)
-    {
-        printf("Could not load texture '%s': %s\n", path, SDL_GetError());
-        return NULL;
-    }
-
-    SDL_Surface* converted = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
-    SDL_DestroySurface(surface);
-
-    if (!converted)
-    {
-        printf("Could not convert texture '%s' to RGBA32: %s\n", path, SDL_GetError());
-        return NULL;
-    }
-
-    // SDL may pad rows : the texture wants them tightly packed.
-    int width = converted->w;
-    int height = converted->h;
-    uint8_t* pixels = SDL_malloc((size_t)width * (size_t)height * 4);
-
-    for (int y = 0; y < height; y++)
-    {
-        SDL_memcpy(pixels + (size_t)y * (size_t)width * 4, (const uint8_t*)converted->pixels + (size_t)y * (size_t)converted->pitch, (size_t)width * 4);
-    }
-
-    SDL_DestroySurface(converted);
-
-    Texture* texture = create_rgba8_texture(pixels, width, height);
-    SDL_free(pixels);
-
-    if (!texture)
-    {
-        return NULL;
-    }
-
-    if (out_width)
-    {
-        *out_width = width;
-    }
-
-    if (out_height)
-    {
-        *out_height = height;
-    }
-
-    DEBUG_LOG("[metal] texture loaded: \"%s\" (%dx%d)\n", file_path, width, height);
 
     return texture;
 }
@@ -2015,7 +1951,6 @@ static const RendererBackend metal_backend = {
     .get_stats = metal_get_stats,
     .begin_frame = metal_begin_frame,
     .end_frame = metal_end_frame,
-    .create_texture = metal_create_texture,
     .destroy_texture = metal_destroy_texture,
     .white_texture = metal_white_texture,
     .texture_get_size = metal_texture_get_size,

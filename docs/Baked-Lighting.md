@@ -1,6 +1,7 @@
 # Baked lighting
 
-- Code: `src/bake/` (the baker), `examples/scene-editor/lighting.cpp` (the editor's side).
+- Code: `editor/authoring/bake/` (the baker, `.bake` files), `editor/app/lighting.cpp` (the editor's side), `src/bake/`
+  and `src/scene/scene_lighting` (using the result, in the editor and in games).
 - Used by both [3D pipelines](3D-Rendering), and what Forward+ is meant to rely on.
 
 The baker computes on the CPU, on every core, by ray tracing the static geometry through a BVH (binned

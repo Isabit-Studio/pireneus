@@ -1,14 +1,19 @@
 #ifndef _ENVIRONMENT_H_
 #define _ENVIRONMENT_H_
 
+#include <stdint.h>
+
 #include "renderer/renderer.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// What lights a 3D scene from afar : a sky, loaded from an HDR panorama or computed from
-// the sun's position. Everything is derived on the CPU when it's created, identically on every backend.
+// What lights a 3D scene from afar : a sky, or what a reflection probe captured. Its images are computed ahead, on
+// the CPU, identically for every backend : by the editor and the tools (editor/authoring/render/environment_build.h).
+
+#define ENVIRONMENT_MAX_MIPS 8
+
 typedef struct
 {
     Texture* panorama;      // RGBA16F equirectangular image, the background
@@ -22,18 +27,23 @@ typedef struct
     int show_sun_disk;      // the panorama doesn't contain the sun's disk : the renderer draws it
 } Environment;
 
-// An equirectangular panorama (.exr, .hdr, or an 8-bit image). `path` is absolute. If an HDR panorama
-// contains a sun, it's taken out of the image and becomes the directional light, whose shadows it
-// casts. 0 on failure.
-int environment_load(const char* path, Environment* out_environment);
+// The same, before it's on the GPU : images are RGBA16F, tightly packed.
+typedef struct
+{
+    int width, height;
+    const uint16_t* panorama;
+    int prefiltered_width, prefiltered_height; // of the first mip
+    int prefiltered_mips;
+    const uint16_t* prefiltered[ENVIRONMENT_MAX_MIPS];
+    float sh[9][3];
+    float average_luminance;
+    int has_sun;
+    float sun_direction[3];
+    float sun_color[3];
+    int show_sun_disk;
+} EnvironmentData;
 
-// From an equirectangular panorama already in memory : RGB floats, top row first (a reflection probe's
-// capture). 0 on failure.
-int environment_create_from_pixels(const float* rgb, int width, int height, Environment* out_environment);
-
-// A physically based sky (Rayleigh and Mie single scattering) for a sun in this direction.
-int environment_create_procedural(const float sun_direction[3], Environment* out_environment);
-
+int environment_create(const EnvironmentData* data, Environment* out_environment); // 0 on failure
 void environment_destroy(Environment* environment); // the GPU must be done with it
 
 #ifdef __cplusplus

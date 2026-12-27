@@ -3,7 +3,7 @@
 #include <SDL3/SDL.h>
 
 #include "animation/animation.h"
-#include "assets/asset_database.h"
+#include "assets/assets.h"
 
 #define FADE 0.25f // seconds, from a clip to the next
 
@@ -35,10 +35,10 @@ void scene_animation_clear(void)
 }
 
 // Its animator, playing what the object asks for ; NULL if it isn't animated.
-static Animator* prepare(const SceneObject* object, AnimatedObject* slot, const LoadedModel** out_model)
+static Animator* prepare(const SceneObject* object, AnimatedObject* slot, const ModelAsset** out_model)
 {
-    const LoadedModel* model = object->animation[0] && object->model[0] ? asset_get_model(object->model) : NULL;
-    int clip = model && model->data.rig ? anim_rig_find_clip(model->data.rig, object->animation) : -1;
+    const ModelAsset* model = object->animation[0] && object->model[0] ? assets_model(object->model) : NULL;
+    int clip = model && model->rig ? anim_rig_find_clip(model->rig, object->animation) : -1;
 
     if (clip < 0)
     {
@@ -46,11 +46,11 @@ static Animator* prepare(const SceneObject* object, AnimatedObject* slot, const 
         return NULL;
     }
 
-    if (!slot->animator || slot->rig != model->data.rig)
+    if (!slot->animator || slot->rig != model->rig)
     {
         forget(slot);
-        slot->animator = animator_create(model->data.rig);
-        slot->rig = model->data.rig;
+        slot->animator = animator_create(model->rig);
+        slot->rig = model->rig;
         slot->loop = object->animation_loop;
         animator_play(slot->animator, clip, slot->loop, 0.0f);
         animator_set_time(slot->animator, object->animation_start);
@@ -69,7 +69,7 @@ static Animator* prepare(const SceneObject* object, AnimatedObject* slot, const 
 void scene_animation_update(const Scene* scene, float delta_time)
 {
     static Animator* playing[SCENE_MAX_OBJECTS];
-    static const LoadedModel* models[SCENE_MAX_OBJECTS];
+    static const ModelAsset* models[SCENE_MAX_OBJECTS];
     int playing_count = 0;
 
     for (int i = 0; i < scene->count; i++)
@@ -100,13 +100,13 @@ void scene_animation_update(const Scene* scene, float delta_time)
             continue;
         }
 
-        const ModelData* data = &models[i]->data;
-        slot->skin.vertices = data->vertices;
-        slot->skin.skins = data->skins;
-        slot->skin.vertex_count = data->vertex_count;
-        slot->skin.skins_buffer = models[i]->skins_buffer;
+        const ModelAsset* model = models[i];
+        slot->skin.vertices = model->vertices;
+        slot->skin.skins = model->skins;
+        slot->skin.vertex_count = model->vertex_count;
+        slot->skin.skins_buffer = model->skins_buffer;
         slot->skin.joints = animator_joint_matrices(slot->animator);
-        slot->skin.joint_count = data->rig->joint_count;
+        slot->skin.joint_count = model->rig->joint_count;
         slot->skin.revision = animator_revision(slot->animator);
         SDL_memcpy(slot->skin.bounds, animator_bounds(slot->animator), sizeof(slot->skin.bounds));
     }

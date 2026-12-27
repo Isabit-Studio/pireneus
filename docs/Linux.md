@@ -32,7 +32,7 @@ cmake --build build -j
 ```
 
 ```bash
-build/examples/pireneus-examples
+build/bin/Debug/pireneus-editor
 ```
 
 There is no backend dialog on Linux: Vulkan is the only backend.
@@ -70,7 +70,7 @@ Arguments: the configuration (`Release`, `Debug`, `RelWithDebInfo`) and, optiona
 The `PIRENEUS_STEAMRT_IMAGE` environment variable selects another image (a pinned version, for
 example `.../steamrt4/sdk:4.0.20261021.265997`).
 
-The result is in `build-steamrt4/examples/`: the executable, `shaders/` and `resources/`.
+The result is in `build-steamrt4/bin/Release/`: the programs, `shaders/` and `resources/`.
 
 ### Testing without Steam
 
@@ -78,14 +78,15 @@ If Steam has installed *Steam Linux Runtime 4.0* (it does so for any game that n
 from the Library, "Tools" section), its container can run the build directly:
 
 ```bash
-cd build-steamrt4/examples
-~/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4/run -- ./pireneus-examples
+cd build-steamrt4/bin/Release
+~/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4/run -- ./pireneus-editor
 ```
 
 ### Shipping on Steam
 
-1. Upload the contents of `build-steamrt4/examples/` as the Linux depot.
-2. In Steamworks, add a launch option for Linux running `pireneus-examples` (or your game's executable).
+1. Make the game with this build's tools (`build-steamrt4/bin/Release/pireneus-build <project>`, or the editor), and
+   upload the [two files](Standalone-Games) as the Linux depot.
+2. In Steamworks, add a launch option for Linux running the game's program.
 3. Under *Installation > Linux Runtime*, select **Steam Linux Runtime 4.0**.
 
 On the Steam Deck, Gamescope provides the window, and SDL picks the Wayland or X11 driver itself.
@@ -96,7 +97,7 @@ On the Steam Deck, Gamescope provides the window, and SDL picks the Wayland or X
   `~/Documents/Pireneus Projects/` (XDG `DOCUMENTS` folder).
 - **Models made on Windows**: their texture paths use backslashes (`Textures\Wood.dds`) and sometimes a
   different case than the files. The model loader converts the separators, then looks up the file name
-  without regard to case if it doesn't exist as written (`src/model/model.c`).
+  without regard to case if it doesn't exist as written (`editor/authoring/model/model.c`).
 - **Trash**: deleting an asset moves it to the
   [freedesktop.org trash](https://specifications.freedesktop.org/trash-spec/) (the one KDE Plasma,
   GNOME and the SteamOS desktop use): `~/.local/share/Trash`, or `.Trash-<uid>` at the top of another

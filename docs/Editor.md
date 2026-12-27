@@ -1,39 +1,58 @@
 # Editor
 
-The editor (`examples/scene-editor/`) opens on a project, from the main menu or with
-`--project <folder>`. It is written in simple C++, on Dear ImGui and ImGuizmo:
+The editor is a program of its own, `pireneus-editor`. It starts on the **hub**: create a project, open one, or
+pick a recent one or a [demo](Demo-Scenes). `--project <folder>` opens a project directly, and **File > Close
+Project** comes back to the hub.
+
+It is written in simple C++, on Dear ImGui and ImGuizmo, in `editor/app/`. Each file has one job:
 
 | File | Contents |
 | --- | --- |
-| `main.cpp` | Lifecycle, 3D view, camera, picking, rendering, undo, play mode, shortcuts |
-| `panels.cpp` | Menus and panels: Tools, Hierarchy, Inspector, Project Settings... |
-| `asset_browser.cpp` | Asset browser, creating assets |
-| `asset_editor.cpp` | Asset Editor window: materials, physics materials |
+| `main.cpp`, `hub.cpp` | The program and its window; the projects |
+| `editor.cpp` | A project being edited: the table of panels, the shortcuts, a frame from start to end |
+| `menu_bar.cpp` | Menus and play buttons |
+| `scene_edit.cpp`, `scene_files.cpp` | Changing the scene: objects, selection, undo; opening and saving it |
+| `viewport.cpp`, `picking.cpp` | The view: camera, overlays, drag and drop, what's under the mouse |
+| `play_mode.cpp` | [Play mode](Physics-and-Play-Mode) |
+| `hierarchy.cpp`, `inspector.cpp`, `tools_panel.cpp`, `environment_panel.cpp`, `project_settings_panel.cpp` | The panels of these names |
+| `asset_browser.cpp`, `asset_editor.cpp` | Asset browser, creating assets; materials and physics materials |
 | `level_editor.cpp` | Level design tools (see [Level editing](Level-Editing)) |
-| `profiler.cpp` | FPS counter and detailed statistics (see [Profiler](#profiler)) |
-| `render_debug.cpp` | Debug views, probes, lightmap pages (see [Rendering debug](#rendering-debug)) |
-| `lighting.cpp` | Baked lighting: the Lighting menu, bakes, reflection probe captures (see [Baked lighting](Baked-Lighting)) |
+| `tilemap_editor.cpp` | [Tilemaps](Tilemaps) |
+| `lighting.cpp` | Bakes, reflection probe captures (see [Baked lighting](Baked-Lighting)) |
+| `build_game.cpp` | Making a [standalone game](Standalone-Games) |
+| `profiler.cpp`, `render_debug.cpp` | [Profiler](#profiler), [rendering debug](#rendering-debug) |
 | `editor.h` | What those files share |
+
+What a scene looks like and how it plays isn't in the editor: it's the engine's `src/scene/`, that games use too.
+
+## Changing the editor
+
+- **A new panel**: a function `void editor_draw_...(bool* open)`, declared in `editor.h`, and a line in the
+  `editor_panels[]` table of `editor.cpp`. It is then in the Window menu, and drawn while it's open.
+- **A new component**: its fields in `SceneObject` (`src/scene/scene.h`), saved in
+  `editor/authoring/scene/scene_file.c`, and a line in the `components[]` table of `inspector.cpp`: its name, whether an
+  object has it, how to draw, add and remove it. It is then in the inspector and in *Add Component*.
+- **A change to the scene** starts with `editor_begin_edit()`, which makes the undo step. In the inspector, a field
+  being dragged returns `true` once, when the drag starts.
 
 ## Layout
 
-- **Menu bar**: File, Edit, View, Assets, Object, Lighting, Window, with Play, Pause and Step in the middle
+- **Menu bar**: File, Edit, View, Assets, Object, Tilemap, Lighting, Window, with Play, Pause and Step in the middle
   (Ctrl+P). Object adds empties, point and spot lights, reflection probes, [adaptive probe
   volumes](Baked-Lighting#volumes), meshes and the
-  built-in primitives, flat or smooth shaded. Window opens and closes the Tools and Sky & Sun panels, and
-  its Profiler submenu the FPS counter and the detailed statistics, and the Rendering Debug and Lightmap
-  Pages windows. View > Debug View picks what the 3D view shows.
+  built-in primitives, flat or smooth shaded. Window opens and closes every panel; its Profiler submenu has the
+  FPS counter and the detailed statistics, followed by the Rendering Debug and Lightmap Pages windows. View > Debug View picks what the 3D view shows.
 - **Panels**, dockable to the edges:
   - Tools: objects mode snapping, grid, 2D view, controls help;
   - Sky & Sun: skybox, sun, clouds;
   - Level and Materials: level editing;
   - 2D Views;
   - Hierarchy: Ctrl for multiple selection, eye icon to hide;
-  - Inspector: Transform, Model or Mesh, Animation, Sprite, Material, Light, Reflection Probe,
+  - Inspector: Transform, Model or Mesh, Animation, Sprite, Tilemap, Material, Light, Reflection Probe,
     Adaptive Probe Volume, Rigid Body,
     Character Controller, Audio Source, Add Component;
-  - Project Settings;
-  - Assets.
+  - Assets;
+  - and, closed at first: Tilemap, Project Settings, Build Game.
 - **Asset browser**:
   - folder tree, thumbnails, search;
   - import (an image can become a Texture, a Sprite or a Skybox);
@@ -80,7 +99,8 @@ Renaming an asset doesn't change what refers to it.
 | Save | Ctrl+S |
 | Play, stop | Ctrl+P |
 
-The positional keys are grouped in `#define KEY_*` at the top of `main.cpp` and `level_editor.cpp`.
+The positional keys are grouped in `#define KEY_*` at the top of `viewport.cpp` and `level_editor.cpp` (the
+character's, in `src/scene/scene_runtime.c`).
 
 Picking (and the highlight of what's under the mouse, every frame) casts a ray into each object's local
 space: its box first, then each submesh's box (skipped if it starts behind the best hit so far), then the
@@ -107,7 +127,7 @@ Displayed values are averaged over half a second, so they can be read.
 
 Where the numbers come from:
 
-- **CPU times**: measured around the editor's `update()` and `render()`.
+- **CPU times**: measured around `editor_update()` and `editor_render()`.
 - **GPU time**: `renderer_get_stats()`, from timestamp queries around each frame's command list, a frame
   or two late. Synchronous passes (shadow maps, render targets) aren't included.
 - **VRAM**: DXGI's `QueryVideoMemoryInfo` on DirectX 12, VMA's budgets (with `VK_EXT_memory_budget`

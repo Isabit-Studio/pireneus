@@ -9,7 +9,6 @@
 #include <dxgi1_6.h>
 
 #include <SDL3/SDL.h>
-#include <SDL3_image/SDL_image.h>
 
 #include <stdio.h>
 #include <stdint.h>
@@ -717,23 +716,13 @@ static int create_root_signature(void)
         create_gpu_root_signature();
 }
 
-static uint8_t* load_shader(const char* file_name, size_t* out_size)
-{
-    const char* base_path = SDL_GetBasePath();
-
-    char path[512];
-    SDL_snprintf(path, sizeof(path), "%sshaders/%s.cso", base_path ? base_path : "", file_name);
-
-    return SDL_LoadFile(path, out_size);
-}
-
 static int create_pipeline_state(void)
 {
     size_t vs_size = 0;
     size_t ps_size = 0;
 
-    uint8_t* vs_code = load_shader("sprite_vs", &vs_size);
-    uint8_t* ps_code = load_shader("sprite_ps", &ps_size);
+    uint8_t* vs_code = renderer_load_shader("sprite_vs", ".cso", &vs_size);
+    uint8_t* ps_code = renderer_load_shader("sprite_ps", ".cso", &ps_size);
 
     if (!vs_code || !ps_code)
     {
@@ -1646,56 +1635,6 @@ int dx12_create_renderer(Window* target_window)
     DEBUG_LOG("[dx12] renderer ready (swapchain %ux%u)\n", swapchain_width, swapchain_height);
 
     return 1;
-}
-
-Texture* dx12_create_texture(const char* file_path, int* out_width, int* out_height)
-{
-    const char* base_path = SDL_GetBasePath();
-
-    char path[512];
-    SDL_snprintf(path, sizeof(path), "%s%s", base_path ? base_path : "", file_path);
-
-    SDL_Surface* surface = IMG_Load(path);
-
-    if (!surface)
-    {
-        printf("Could not load texture '%s': %s\n", path, SDL_GetError());
-        return NULL;
-    }
-
-    SDL_Surface* converted = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
-    SDL_DestroySurface(surface);
-
-    if (!converted)
-    {
-        printf("Could not convert texture '%s' to RGBA32: %s\n", path, SDL_GetError());
-        return NULL;
-    }
-
-    Texture* texture = SDL_calloc(1, sizeof(Texture));
-
-    if (!upload_texture_pixels(texture, (const uint8_t*)converted->pixels, (UINT)converted->w, (UINT)converted->h))
-    {
-        SDL_free(texture);
-        SDL_DestroySurface(converted);
-        return NULL;
-    }
-
-    if (out_width)
-    {
-        *out_width = converted->w;
-    }
-
-    if (out_height)
-    {
-        *out_height = converted->h;
-    }
-
-    SDL_DestroySurface(converted);
-
-    DEBUG_LOG("[dx12] texture loaded: \"%s\" (%dx%d)\n", file_path, out_width ? *out_width : -1, out_height ? *out_height : -1);
-
-    return texture;
 }
 
 void dx12_destroy_texture(Texture* texture)
@@ -2806,8 +2745,8 @@ GpuPipeline* dx12_gpu_create_pipeline(const GpuPipelineDesc* desc)
 {
     size_t vs_size = 0;
     size_t ps_size = 0;
-    uint8_t* vs_code = load_shader(desc->vertex_shader, &vs_size);
-    uint8_t* ps_code = desc->fragment_shader ? load_shader(desc->fragment_shader, &ps_size) : NULL;
+    uint8_t* vs_code = renderer_load_shader(desc->vertex_shader, ".cso", &vs_size);
+    uint8_t* ps_code = desc->fragment_shader ? renderer_load_shader(desc->fragment_shader, ".cso", &ps_size) : NULL;
 
     if (!vs_code || (desc->fragment_shader && !ps_code))
     {
@@ -3117,7 +3056,7 @@ void dx12_gpu_buffer_barrier(GpuBuffer* buffer, GpuBufferUse use)
 GpuPipeline* dx12_gpu_create_compute_pipeline(const char* compute_shader)
 {
     size_t size = 0;
-    uint8_t* code = load_shader(compute_shader, &size);
+    uint8_t* code = renderer_load_shader(compute_shader, ".cso", &size);
 
     if (!code)
     {
@@ -3328,7 +3267,6 @@ static const RendererBackend dx12_backend = {
     .get_stats = dx12_get_stats,
     .begin_frame = dx12_begin_frame,
     .end_frame = dx12_end_frame,
-    .create_texture = dx12_create_texture,
     .destroy_texture = dx12_destroy_texture,
     .white_texture = dx12_white_texture,
     .texture_get_size = dx12_texture_get_size,

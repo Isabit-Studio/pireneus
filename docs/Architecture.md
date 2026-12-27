@@ -2,48 +2,78 @@
 
 ## Overview
 
+The engine is split in two: what a finished game needs, and what it takes to make one.
+
 ```
-pireneus (static library, C)         pireneus_imgui (C++)          pireneus-examples (executable)
-  src/platforms   window, input        src/imgui                     examples/launcher      menu
-  src/renderer    Vulkan/DX12/Metal    Dear ImGui on the RHI         examples/*             examples
-  src/assets      asset database                                     examples/scene-editor  editor
-  src/scene       scenes, runtime
-  src/physics     Box2D / Box3D
-  src/audio       SDL_mixer
-  src/meshedit    editable meshes
-  ...
+src/       pireneus             the runtime: rendering, scenes, physics, sound. Only reads packs.
+runtime/   pireneus-runtime     a standalone game: main() + a pack
+-------------------------------------------------------------------------------------------------
+editor/    pireneus_authoring   importing, baking, compiling, saving: no UI
+           pireneus_imgui       Dear ImGui on the engine's renderer
+           pireneus-editor      the editor
+           pireneus-build       the asset compiler, on the command line
+examples/  pireneus-examples    small programs using the engine directly
 ```
 
-- **`pireneus`** is a static library holding the whole engine (`src/`). It isn't an executable.
-- **`pireneus_imgui`** is a separate library (`src/imgui`). Only the tools that use Dear ImGui link
-  it, so the engine itself stays in C.
-- **`pireneus-examples`** is the only executable (`examples/`). It holds a Dear ImGui menu
-  (`examples/launcher/main.cpp`), the examples and the editor.
-  - Each example is an `Example` descriptor (`examples/example.h`): `init`, `update`, `render` and
-    `shutdown` around the frame.
-  - Each example gets a fresh ImGui context.
+| Target | Links | Contents |
+| --- | --- | --- |
+| `pireneus` (static library, C) | SDL3, SDL_mixer, Box2D, Box3D, LZ4, the graphics APIs | `src/` |
+| `pireneus-runtime` | `pireneus` | `runtime/main.c`, see [Standalone games](Standalone-Games) |
+| `pireneus_authoring` (static library, C) | `pireneus`, SDL_image, ufbx, cgltf, tinyexr, miniz | `editor/authoring/` |
+| `pireneus_imgui` (static library, C++) | `pireneus`, Dear ImGui | `editor/imgui/` |
+| `pireneus-editor` | `pireneus_authoring`, `pireneus_imgui`, ImGuizmo | `editor/app/`, see [Editor](Editor) |
+| `pireneus-build` | `pireneus_authoring`, LZ4 HC, stb_dxt | `editor/build-tool/` |
+| `pireneus-examples` | `pireneus_authoring`, `pireneus_imgui` | `examples/`, see [Examples](Examples) |
 
-## Engine modules
+**`src/` never includes anything from `editor/`.** The runtime knows no source format: no JSON, no FBX, no PNG.
+`-DPIRENEUS_BUILD_EDITOR=OFF` builds it alone, which proves it.
+
+Both sides draw and play a scene with the same code (`src/scene/`): the editor's view, its play mode and a
+standalone game can't diverge.
+
+### Where assets come from
+
+Scenes name their assets by path. `src/assets/assets.h` turns a path into a texture, a model or a sound, through a
+table of functions (`AssetSource`) with two implementations:
+
+- `src/assets/pak.c`: a game's pack, already compiled (runtime);
+- `editor/authoring/assets/asset_database.c`: a project's source files, imported on demand (editor).
+
+## The runtime (`src/`)
 
 | Module | Role |
 | --- | --- |
-| `src/platforms` | Platform abstraction. Window and event loop (`platforms_window.h`), keyboard by scancode (`platforms_input.h`), user folders (`platforms_paths.h`). SDL3 (`sdl/`) and UWP (`uwp/`) implementations, and what macOS needs beyond SDL (`apple/`). |
-| `src/renderer` | The RHI (`renderer.h`) and its dispatch to the backends (`renderer.c`, `renderer_backend.h`). The `vulkan/`, `dx12/` and `metal/` backends, the bindless GPU layer (`gpu.h`), the sprite batch, the Slang shaders, the 2D renderer (`render2d/`) and the 3D renderer, Forward+ and Deferred+ (`render3d/`). |
-| `src/bake` | Baked lighting: lightmaps, the probe volume, occlusion culling, on the CPU. |
-| `src/animation` | [Skeletal animation](Animation): rigs, clips, animators. |
-| `src/jobs` | A thread pool for work done every frame. |
-| `src/math` | Header-only 3D math (`math3d.h`): `Vec3`, row-major `Mat4`, projections. |
-| `src/json` | Hand-written JSON reader. |
-| `src/tiled` | Tiled maps (loading, editing, saving) and culled drawing. |
-| `src/model` | 3D model import (ufbx, cgltf), flattened into per-material submeshes, with their skeletons and clips. |
-| `src/assets` | A project's asset database, caches, built-in assets, HDR and EXR images. |
-| `src/project` | Projects: folder, `project.pireneus` settings, recent projects. |
-| `src/scene` | Scenes (data, JSON) and playing them (`scene_runtime`, `scene_animation`). |
-| `src/meshedit` | The level editor's editable polygon meshes, and their GPU version. |
-| `src/physics` | Box3D and Box2D physics, character controller. |
-| `src/audio` | Clips, 2D and 3D voices, buses. |
-| `src/imgui` | Dear ImGui integration (`pireneus_imgui` library). |
-| `src/debug.h` | `DEBUG_LOG()`, a `printf` that compiles away outside Debug builds. |
+| `platforms` | Platform abstraction. Window and event loop (`platforms_window.h`), keyboard by scancode (`platforms_input.h`), user folders (`platforms_paths.h`). SDL3 (`sdl/`) and UWP (`uwp/`) implementations, and what macOS needs beyond SDL (`apple/`). |
+| `renderer` | The RHI (`renderer.h`) and its dispatch to the backends (`renderer.c`, `renderer_backend.h`). The `vulkan/`, `dx12/` and `metal/` backends, the bindless GPU layer (`gpu.h`), the sprite batch, the Slang shaders, the 2D renderer (`render2d/`) and the 3D renderer, Forward+ and Deferred+ (`render3d/`). |
+| `assets` | What a path refers to (`assets.h`), packs (`pak.h`), materials. |
+| `scene` | Scenes and everything done with one: its data (`scene.h`), camera (`scene_view`), drawing (`scene_render`), baked lighting (`scene_lighting`), tilemaps (`scene_tilemap`), animations (`scene_animation`), playing it (`scene_runtime`). |
+| `bake` | Baked lighting's data: finding a lightmap, a probe, what's visible from a cell. |
+| `animation` | [Skeletal animation](Animation): rigs, clips, animators. |
+| `physics` | Box3D and Box2D physics, character controller. |
+| `audio` | Clips, 2D and 3D voices, buses. |
+| `tiled` | Tile maps in memory, and their culled drawing. |
+| `project` | `ProjectSettings`: what a game is configured with. |
+| `jobs` | A thread pool for work done every frame. |
+| `math` | Header-only 3D math (`math3d.h`): `Vec3`, row-major `Mat4`, projections. |
+| `debug.h` | `DEBUG_LOG()`, a `printf` that compiles away outside Debug builds. |
+
+## The authoring library (`editor/authoring/`)
+
+Its folders mirror those of `src/`, and both are include paths (`#include "scene/scene_file.h"`): file names are
+unique across the two.
+
+| Module | Role |
+| --- | --- |
+| `project` | Projects: folder, `project.pireneus`, recent projects. |
+| `assets` | A project's asset database, its caches, thumbnails, built-in and `.material` materials, images, HDR and EXR. |
+| `model` | 3D model import (ufbx, cgltf), flattened into per-material submeshes, with their skeletons and clips. |
+| `scene` | Scenes as JSON. |
+| `tiled` | Tiled maps: loading, editing, saving. |
+| `meshedit` | The level editor's editable polygon meshes, their triangles, their GPU version. |
+| `bake` | The lighting baker, and `.bake` files. |
+| `physics` | Collision geometry (hulls, triangle meshes) cooked for Box3D. |
+| `render` | Mips and compressed textures, prefiltered skies, debug views, the backend dialog. |
+| `json` | Hand-written JSON reader. |
 
 ## Principles
 
@@ -51,6 +81,9 @@ pireneus (static library, C)         pireneus_imgui (C++)          pireneus-exam
   types (`Texture`, `Window`...). Only the implementation `.c` (and `.m`) files include SDL, Vulkan, D3D12 or Metal, and
   they convert at the boundary.
 - **Headers callable from C++ have `extern "C"` guards.**
+- **The runtime doesn't depend on the tools.** A feature that both need goes in `src/`; what only prepares
+  content goes in `editor/authoring/`. Where the renderer has something for the tools alone (debug views), it calls
+  a table of functions that is empty in a game (`r3_debug_hooks`).
 - **Data modules don't depend on rendering.** `tiled_map.c`, `model.c` and `edit_mesh.c` only load or
   process data. Drawing lives elsewhere (`tiled_map_render.c`, `edit_mesh_gpu.c`).
 - **Dependencies are kept minimal.**
@@ -60,16 +93,16 @@ pireneus (static library, C)         pireneus_imgui (C++)          pireneus-exam
 
 ## A frame
 
-Order of calls in the launcher, for an example with a UI:
+Order of calls in a program with a UI (the editor, or the examples' launcher):
 
 ```c
 handle_events();                 // platform events, also forwarded to ImGui
 pireneus_imgui_new_frame();
-example->update();               // logic, ImGui panels, synchronous offscreen passes
+update();                        // logic, ImGui panels, synchronous offscreen passes
 pireneus_imgui_prepare_frame();  // ImGui::Render() and ImGui's texture updates
 if (begin_frame())
 {
-    example->render();           // drawing into the window
+    render();                    // drawing into the window
     pireneus_imgui_draw();       // the UI on top
     end_frame();
 }

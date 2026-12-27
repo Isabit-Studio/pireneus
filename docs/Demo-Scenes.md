@@ -1,7 +1,7 @@
 # Demo scenes
 
 Demo projects test the engine on real content, too large to live in the repository. They are ordinary
-projects, in `demos/`, and the main menu lists them under **Projects > Demos**. They're opened where they
+projects, in `demos/`, and the editor's hub lists them under **Projects > Demos**. They're opened where they
 are, in the source tree: `resources/` is copied next to the executable at every build, but not their
 assets (see `cmake/copy_resources.cmake`).
 
@@ -34,7 +34,7 @@ The Bistro isn't in the repository (one of its files is over GitHub's 100 MB lim
   maps, and the base color's alpha for foliage cutouts.
 - **Submeshes by region**: an FBX model is split by material and by cells of space, about a thousand
   submeshes here, each culled on its own (view, shadow cascades, light tiles). See
-  [Projects, assets and scenes](Projects-Assets-and-Scenes#models-srcmodel).
+  [Projects, assets and scenes](Projects-Assets-and-Scenes#models-editorauthoringmodel).
 - Vertices welded at import: 2.9 million rather than 8.5 million.
 
 ### Performance

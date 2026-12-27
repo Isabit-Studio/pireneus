@@ -13,6 +13,7 @@
 #include "math/math3d.h"
 #include "model/model.h"
 #include "platforms/platforms_window.h"
+#include "render/environment_build.h"
 #include "renderer/render3d/render3d.h"
 #include "renderer/renderer.h"
 #include "example.h"
@@ -417,5 +418,5 @@ static int init(void)
 extern "C" const Example example_skinned_animation = {
     "skinned-animation", "Skeletal Animation",
     "A crowd of animated characters : poses on every CPU core, meshes deformed on the CPU or the GPU.",
-    init, update, render, shutdown_example, 0
+    init, update, render, shutdown_example
 };

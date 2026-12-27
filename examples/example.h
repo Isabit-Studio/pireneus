@@ -27,23 +27,14 @@ typedef struct
     void (*update)(void);    // optional
     void (*render)(void);    // optional
     void (*shutdown)(void);  // optional ; the GPU is idle when it's called
-    int has_own_menu;        // its UI has a way back to the launcher : no "Menu" button is added
 } Example;
 
 extern const Example example_hello_triangle;
 extern const Example example_2d_test;
 extern const Example example_pixel_perfect;
-extern const Example example_tilemap_editor;
 extern const Example example_forward_plus;
 extern const Example example_deferred_plus;
 extern const Example example_skinned_animation;
-extern const Example example_scene_editor;
-
-// Leaves the running example at the end of the current frame, back to the launcher's menu.
-void example_return_to_menu(void);
-
-// The project the editor opens next (scene-editor/main.cpp).
-void editor_request_project(const char* path);
 
 #ifdef __cplusplus
 }

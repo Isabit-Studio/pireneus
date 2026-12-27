@@ -1,6 +1,6 @@
 # Compiles the engine's shared Slang shader sources (src/renderer/shaders/*.slang) once, to
-# ${CMAKE_BINARY_DIR}/shaders. Every example target copies that shared output next to itself
-# with pireneus_copy_shaders(), instead of each recompiling its own copy.
+# ${CMAKE_BINARY_DIR}/shaders. The editor and the examples get them next to them (pireneus_add_resources(), in
+# cmake/pireneus_program.cmake) ; standalone games, in their pack, from there (editor/build-tool).
 #
 # Each entry point of each source is compiled twice, from the same .slang file :
 # - SPIR-V (Vulkan) : Slang's own backend, generated directly from its IR, no extra dependency.
@@ -165,15 +165,4 @@ function(pireneus_compile_shaders)
     endforeach()
 
     add_custom_target(pireneus_shaders DEPENDS ${outputs})
-endfunction()
-
-# Copies the shared compiled shaders next to TARGET's own output. A target of its own, run on every build
-# (copy_directory only copies what changed) : a POST_BUILD step would only run when TARGET is linked
-# again, and leave a shader-only change behind.
-function(pireneus_copy_shaders TARGET)
-    add_custom_target(${TARGET}_shaders ALL
-        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_BINARY_DIR}/shaders $<TARGET_FILE_DIR:${TARGET}>/shaders
-    )
-    add_dependencies(${TARGET}_shaders pireneus_shaders)
-    add_dependencies(${TARGET} ${TARGET}_shaders)
 endfunction()

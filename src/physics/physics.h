@@ -1,7 +1,7 @@
 #ifndef _PHYSICS_H_
 #define _PHYSICS_H_
 
-#include "project/project.h"
+#include "project/project_settings.h"
 #include "scene/scene.h"
 
 #ifdef __cplusplus
@@ -22,6 +22,9 @@ typedef struct
     int jump;       // held
     int sprint;     // held
 } CharacterInput;
+
+// The shape an object collides as : its own choice, or what SCENE_COLLIDER_AUTO means for it.
+int physics_collider(const SceneObject* object); // SceneColliderShape
 
 // Builds bodies from the scene's objects. The world keeps pointers to `scene` and `settings`.
 PhysicsWorld* physics_create(Scene* scene, const ProjectSettings* settings);

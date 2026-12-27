@@ -21,6 +21,7 @@ void destroy_window(); // destroys the window and cleans up resources
 Window* get_window(void); // returns an opaque handle to the platform window, for use by the renderer
 void get_window_size(int* out_width, int* out_height); // current window size, in pixels
 void set_window_title(const char* title);
+void set_window_fullscreen(int fullscreen); // borderless, on the screen the window is on
 
 // Registers the function that draws one frame, and calls it synchronously whenever the
 // platform needs the window redrawn immediately (e.g. while the user is dragging its border) :

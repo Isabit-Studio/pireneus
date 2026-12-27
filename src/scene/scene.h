@@ -9,10 +9,12 @@
 extern "C" {
 #endif
 
-// A game scene : plain data, saved as JSON. Objects carry a transform and optional "components" (a
-// model, an editable mesh or a sprite, a material, a light, a rigid body, a character controller, a sound), all
-// stored flat in one struct, so that a whole scene can be copied with `=` for undo and for the play mode's
-// snapshot. Editable meshes are the exception : they're referred to by handle (see meshedit/edit_mesh.h).
+// A game scene : plain data. Objects carry a transform and optional "components" (a model, a level mesh, a sprite
+// or a tilemap, a material, a light, a rigid body, a character controller, a sound), all stored flat in one struct,
+// so that a whole scene can be copied with `=`, for undo and for the play mode's snapshot, and stored as it is in a
+// game's pack. Level meshes are the exception : they're referred to by handle (assets_level_mesh()).
+//
+// The editor saves them as JSON (editor/authoring/scene/scene_file.h).
 
 #define SCENE_MAX_OBJECTS 1024
 #define SCENE_PATH_SIZE 192
@@ -69,13 +71,16 @@ typedef struct
     float rotation[3];      // Euler angles in degrees : R = Rz * Ry * Rx
     float scale[3];
 
-    // What's drawn : a model, an editable mesh (the level editor's geometry), or a sprite (a textured
-    // quad in the XY plane).
+    // What's drawn : a model, a level mesh (the level editor's geometry), a sprite (a textured quad in the XY
+    // plane), or a tilemap (in the XY plane too, centered on the object).
     char model[SCENE_PATH_SIZE];
-    uint32_t mesh;          // edit_mesh_store_get() ; 0 = none
+    uint32_t mesh;          // assets_level_mesh() ; 0 = none
     char sprite[SCENE_PATH_SIZE];
     float sprite_size[2];   // in meters
     float sprite_region[4]; // x, y, width, height in pixels ; width = 0 : the whole image
+    char tilemap[SCENE_PATH_SIZE]; // a Tiled map (tiled/tiled_map.h)
+    float tile_size;        // meters : a tile's height
+    float tilemap_depth;    // meters between its layers, toward the camera : sprites can go in between
 
     // The clip a model with a skeleton plays (scene/scene_animation.h) ; "" : none, the model as it is in its file.
     char animation[64];     // by its name in the file
@@ -184,11 +189,6 @@ Mat4 scene_object_matrix(const SceneObject* object);
 // Back from a rotation matrix (row-major 3x3 in the upper-left, unit columns) to Euler angles.
 void scene_euler_from_rotation(const float rotation[9], float out_degrees[3]);
 void scene_rotation_from_euler(const float degrees[3], float out_rotation[9]);
-
-// Loading adds the scene's editable meshes to the mesh store : the previous scene's stay there until
-// collected (edit_mesh_store_collect()).
-int scene_save(const Scene* scene, const char* path); // absolute path ; 0 on failure
-int scene_load(Scene* scene, const char* path);       // 0 on failure
 
 #ifdef __cplusplus
 }

@@ -1,0 +1,50 @@
+#ifndef _SCENE_LIGHTING_H_
+#define _SCENE_LIGHTING_H_
+
+#include "bake/bake_data.h"
+#include "project/project_settings.h"
+#include "renderer/render3d/render3d.h"
+#include "scene/scene.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// A scene's baked lighting, in use : lightmaps, the sun's static shadows, the probe volume, occlusion culling,
+// reflection probes. A game gets it ready from its pack, the editor from what it bakes.
+
+typedef struct
+{
+    BakeResult* bake;
+    Texture** pages;          // bake_page_count() of them, RGBA16F
+    GpuBuffer* probes;        // the probe volume's data ; NULL : none
+    Environment* reflections; // one per baked reflection probe
+} SceneLighting;
+
+// Takes it all, in place of what was there ; NULL : nothing baked. Waits for the GPU if something's released.
+void scene_lighting_set(const SceneLighting* lighting);
+const SceneLighting* scene_lighting(void); // NULL : none
+
+// Per frame, before anything asks for the rest. `sun_direction` : where the sun is now, its baked shadows are only
+// right while it stays where it was.
+void scene_lighting_update(const ProjectSettings* settings, const float sun_direction[3]);
+int scene_lighting_active(void); // there's one, and the project uses it
+
+// The probe volume and the reflection probes, given to the renderer : after render3d_begin().
+void scene_lighting_begin(Vec3 eye, int with_reflections);
+
+// Whether an object is of those baked : a mesh or a model that doesn't move.
+int scene_lighting_bakeable(const SceneObject* object);
+
+// How to draw a part of an object (a model's submesh, 0 for a level mesh). Returns what tells
+// scene_lighting_visible() about it, -1 : always visible.
+int scene_lighting_options(const SceneObject* object, int vertex_count, int part, int alpha_tested, Render3DDrawOptions* out_options);
+int scene_lighting_visible(int id); // from the last begin()'s eye
+
+int scene_lighting_light_baked_out(const SceneObject* object); // a light that's all in the bake
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // _SCENE_LIGHTING_H_

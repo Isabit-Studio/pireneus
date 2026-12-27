@@ -6,8 +6,8 @@
 #
 #     cmake/steamrt/build-steamrt4.sh [Release|Debug|RelWithDebInfo] [build directory]
 #
-# Needs Docker or Podman. The result (build-steamrt4/examples : the executable, shaders/ and
-# resources/) is what goes into the Steam depot, with "Steam Linux Runtime 4.0" selected as the
+# Needs Docker or Podman. The result (build-steamrt4/bin/Release) is the editor and its tools : the
+# games they make (docs/Standalone-Games.md) are what goes into the Steam depot, with "Steam Linux Runtime 4.0" selected as the
 # app's Linux runtime in Steamworks. See docs/Linux.md.
 
 set -eu

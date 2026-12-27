@@ -106,7 +106,7 @@ view, or shorter than a pixel, are skipped, so dense models stay cheap to draw.
 
 ## Internals
 
-### Editable meshes (`src/meshedit/edit_mesh.{h,c}`)
+### Editable meshes (`editor/authoring/meshedit/edit_mesh.{h,c}`)
 
 - **Structure**: vertices are shared by arbitrary polygonal faces (concave allowed). Each face has its
   own material and texture projection.
@@ -130,9 +130,10 @@ view, or shorter than a pixel, are skipped, so dense models stay cheap to draw.
   undo and redo stacks, snapshot).
 - **Duplicating**: duplicating an object duplicates its mesh. Two objects never share a handle.
 
-### Rendering (`src/meshedit/edit_mesh_gpu.{h,c}`)
+### Rendering (`editor/authoring/meshedit/edit_mesh_geometry.{h,c}`, `edit_mesh_gpu.{h,c}`)
 
-- **Building**: meshes are triangulated with flat shading, one part per material.
+- **Building**: meshes are triangulated with flat shading, one part per material (`edit_mesh_geometry`, which the
+  [asset compiler](Standalone-Games) uses too: games only have the triangles).
 - **Lifetime**: they are rebuilt when their revision changes, and released a few frames after their
   last use.
 - **Drawing**: the 3D renderer draws each part with its material's texture. The mesh's vertices and

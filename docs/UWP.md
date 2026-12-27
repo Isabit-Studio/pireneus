@@ -25,25 +25,29 @@ cmake --build build-uwp
 The executable is linked with `/APPCONTAINER /ENTRY:wWinMainCRTStartup`, against a static CRT, in
 C++20.
 
-The package layout is written to `build-uwp/uwp_layout`. It holds:
+Each program has a package layout of its own, `build-uwp/uwp_layout/<program>`: `pireneus-editor`,
+`pireneus-examples` and `pireneus-runtime`. It holds:
 
 - the executable;
 - `AppxManifest.xml`, generated from `cmake/uwp/AppxManifest.xml.in`;
 - the logos;
-- the shaders and resources.
+- the shaders and resources (the runtime's has neither: they are in its pack).
+
+To package a game: make it with a desktop build's `pireneus-build`, copy its `game.pak` into the
+`pireneus-runtime` layout, and set the package's name and logos.
 
 ## Installing and running
 
 Turn on Windows' "Developer Mode", then run from PowerShell:
 
 ```bash
-Add-AppxPackage -Register build-uwp\uwp_layout\AppxManifest.xml
+Add-AppxPackage -Register build-uwp\uwp_layout\pireneus-editor\AppxManifest.xml
 ```
 
-The "Pireneus" app then appears in the Start menu. To uninstall it:
+The "Pireneus Editor" app then appears in the Start menu. To uninstall it:
 
 ```bash
-Get-AppxPackage Pireneus.Examples | Remove-AppxPackage
+Get-AppxPackage Pireneus.Editor | Remove-AppxPackage
 ```
 
 To distribute the package:
@@ -54,8 +58,9 @@ To distribute the package:
 ## Specifics
 
 - **Log**: standard output goes to `log.txt`, in the app's `LocalState` folder
-  (`%LOCALAPPDATA%\Packages\Pireneus.Examples_<id>\LocalState\`).
+  (`%LOCALAPPDATA%\Packages\Pireneus.Editor_<id>\LocalState\`).
 - **Projects**: there is no folder picker, so projects are created in `LocalState\Projects`.
+- **Build Game** isn't there: a sandboxed app can't start `pireneus-build`.
 - **Deleting**: deleting an asset is permanent (there is no recycle bin).
 - **Key labels**: `input_key_label` returns US keyboard labels.
 - **Mouse**: mouse input comes from the `CoreWindow`'s `Pointer*` events.

@@ -2,9 +2,9 @@
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
          IgnorableNamespaces="uap">
-  <Identity Name="Pireneus.Examples" Publisher="@PIRENEUS_UWP_PUBLISHER@" Version="1.0.0.0" ProcessorArchitecture="x64" />
+  <Identity Name="@PIRENEUS_UWP_IDENTITY@" Publisher="@PIRENEUS_UWP_PUBLISHER@" Version="1.0.0.0" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Pireneus</DisplayName>
+    <DisplayName>@PIRENEUS_UWP_DISPLAY_NAME@</DisplayName>
     <PublisherDisplayName>Pireneus</PublisherDisplayName>
     <Logo>Logos\StoreLogo.png</Logo>
   </Properties>
@@ -15,8 +15,8 @@
     <Resource Language="en-us" />
   </Resources>
   <Applications>
-    <Application Id="App" Executable="pireneus-examples.exe" EntryPoint="Pireneus.App">
-      <uap:VisualElements DisplayName="Pireneus" Description="The Pireneus engine's examples and editor" BackgroundColor="#181C24"
+    <Application Id="App" Executable="@PIRENEUS_UWP_EXECUTABLE@.exe" EntryPoint="Pireneus.App">
+      <uap:VisualElements DisplayName="@PIRENEUS_UWP_DISPLAY_NAME@" Description="@PIRENEUS_UWP_DISPLAY_NAME@" BackgroundColor="#181C24"
                           Square150x150Logo="Logos\Square150x150Logo.png" Square44x44Logo="Logos\Square44x44Logo.png">
         <uap:SplashScreen Image="Logos\SplashScreen.png" />
       </uap:VisualElements>

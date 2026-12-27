@@ -24,7 +24,7 @@ cmake --build build -j
 ```
 
 ```bash
-build/examples/pireneus-examples
+build/bin/Release/pireneus-editor
 ```
 
 The build targets the host's processor: arm64 on Apple silicon, x86_64 on an Intel Mac (Slang is

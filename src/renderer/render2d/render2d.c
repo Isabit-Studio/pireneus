@@ -1,5 +1,5 @@
-// The 2D renderer (render2d.h). Sprites are sorted back to front, then batched : consecutive sprites
-// sharing a texture go out in one draw_vertices() call.
+// The 2D renderer (render2d.h). Sprites and layers of tiles are sorted back to front, then batched : consecutive
+// quads sharing a texture go out in one draw_vertices() call.
 
 #include "renderer/render2d/render2d.h"
 
@@ -12,16 +12,26 @@
 typedef struct
 {
     float corners[4][3]; // world space : top-left, top-right, bottom-right, bottom-left
-    Texture* texture;
     float uv[4];
+} Quad;
+
+// What's sorted : a sprite, or a whole layer of tiles.
+typedef struct
+{
+    Texture* texture;
     float color[4];
     float z;
     int order;           // ties keep the order they were added in
-} Sprite;
+    int first_quad;
+    int quad_count;
+} Item;
 
-static Sprite* sprites;
-static int sprite_count;
-static int sprite_capacity;
+static Quad* quads;
+static int quad_count;
+static int quad_capacity;
+static Item* items;
+static int item_count;
+static int item_capacity;
 
 static Render2DCamera camera;
 static Render2DSettings settings;
@@ -53,63 +63,101 @@ void render2d_begin(const Render2DCamera* new_camera, const Render2DSettings* ne
 {
     camera = *new_camera;
     settings = *new_settings;
-    sprite_count = 0;
+    quad_count = 0;
+    item_count = 0;
     target_ready = 0;
 }
 
-void render2d_add(const float model[16], const float size[2], Texture* texture, const float uv[4], const float color[4])
+// A new item, with room for its quads after the others ; NULL if there's no memory for it.
+static Item* add_item(Texture* texture, float z, const float color[4], int count)
 {
-    if (!texture)
+    if (quad_count + count > quad_capacity)
     {
-        return;
-    }
-
-    if (sprite_count == sprite_capacity)
-    {
-        int capacity = sprite_capacity ? sprite_capacity * 2 : 256;
-        Sprite* grown = SDL_realloc(sprites, sizeof(Sprite) * (size_t)capacity);
+        int capacity = SDL_max(256, SDL_max(quad_capacity * 2, quad_count + count));
+        Quad* grown = SDL_realloc(quads, sizeof(Quad) * (size_t)capacity);
 
         if (!grown)
         {
-            return;
+            return NULL;
         }
 
-        sprites = grown;
-        sprite_capacity = capacity;
+        quads = grown;
+        quad_capacity = capacity;
     }
 
-    Sprite* sprite = &sprites[sprite_count];
-    float hw = size[0] * 0.5f;
-    float hh = size[1] * 0.5f;
-    const float local[4][2] = { { -hw, hh }, { hw, hh }, { hw, -hh }, { -hw, -hh } };
+    if (item_count == item_capacity)
+    {
+        int capacity = SDL_max(256, item_capacity * 2);
+        Item* grown = SDL_realloc(items, sizeof(Item) * (size_t)capacity);
+
+        if (!grown)
+        {
+            return NULL;
+        }
+
+        items = grown;
+        item_capacity = capacity;
+    }
+
+    Item* item = &items[item_count];
+    item->texture = texture;
+    SDL_memcpy(item->color, color, sizeof(item->color));
+    item->z = z;
+    item->order = item_count++;
+    item->first_quad = quad_count;
+    item->quad_count = count;
+    quad_count += count;
+    return item;
+}
+
+static void place_quad(Quad* quad, const float model[16], const float min[2], const float max[2], const float uv[4])
+{
+    const float local[4][2] = { { min[0], max[1] }, { max[0], max[1] }, { max[0], min[1] }, { min[0], min[1] } };
 
     for (int c = 0; c < 4; c++)
     {
         for (int r = 0; r < 3; r++)
         {
-            sprite->corners[c][r] = model[r * 4 + 0] * local[c][0] + model[r * 4 + 1] * local[c][1] + model[r * 4 + 3];
+            quad->corners[c][r] = model[r * 4 + 0] * local[c][0] + model[r * 4 + 1] * local[c][1] + model[r * 4 + 3];
         }
     }
 
-    sprite->texture = texture;
-    SDL_memcpy(sprite->uv, uv, sizeof(sprite->uv));
-    SDL_memcpy(sprite->color, color, sizeof(sprite->color));
-    sprite->z = model[11];
-    sprite->order = sprite_count;
-    sprite_count++;
+    SDL_memcpy(quad->uv, uv, sizeof(quad->uv));
 }
 
-static int compare_sprites(const void* a, const void* b)
+void render2d_add(const float model[16], const float size[2], Texture* texture, const float uv[4], const float color[4])
 {
-    const Sprite* sa = (const Sprite*)a;
-    const Sprite* sb = (const Sprite*)b;
+    const float max[2] = { size[0] * 0.5f, size[1] * 0.5f };
+    const float min[2] = { -max[0], -max[1] };
+    const Item* item = texture ? add_item(texture, model[11], color, 1) : NULL;
 
-    if (sa->z != sb->z)
+    if (item)
     {
-        return sa->z < sb->z ? -1 : 1;
+        place_quad(&quads[item->first_quad], model, min, max, uv);
+    }
+}
+
+void render2d_add_tiles(const float model[16], Texture* texture, const Render2DTile* tiles, int count, const float color[4])
+{
+    const Item* item = texture && count > 0 ? add_item(texture, model[11], color, count) : NULL;
+
+    for (int i = 0; item && i < count; i++)
+    {
+        place_quad(&quads[item->first_quad + i], model, tiles[i].min, tiles[i].max, tiles[i].uv);
+    }
+}
+
+static int compare_items(const void* a, const void* b)
+{
+    const Item* x = (const Item*)a;
+    const Item* y = (const Item*)b;
+
+    if (x->z != y->z)
+    {
+        return x->z < y->z ? -1 : 1;
     }
 
-    return sa->order - sb->order;
+    return x->order - y->order;
 }
 
 static void flush(void)
@@ -122,9 +170,18 @@ static void flush(void)
     batch_count = 0;
 }
 
-// One quad, its corners in pixels of the current pass (window or target).
-static void push_quad(const float corners[4][2], Texture* texture, const float uv[4], const float color[4])
+// One quad, its corners in pixels of the current pass (window or target), `width` x `height` large.
+static void push_quad(const float corners[4][2], Texture* texture, const float uv[4], const float color[4], float width, float height)
 {
+    // Out of the image : not worth its vertices.
+    if (SDL_max(SDL_max(corners[0][0], corners[1][0]), SDL_max(corners[2][0], corners[3][0])) <= 0.0f ||
+        SDL_max(SDL_max(corners[0][1], corners[1][1]), SDL_max(corners[2][1], corners[3][1])) <= 0.0f ||
+        SDL_min(SDL_min(corners[0][0], corners[1][0]), SDL_min(corners[2][0], corners[3][0])) >= width ||
+        SDL_min(SDL_min(corners[0][1], corners[1][1]), SDL_min(corners[2][1], corners[3][1])) >= height)
+    {
+        return;
+    }
+
     if (texture != batch_texture || batch_count + 6 > BATCH_SPRITES * 6)
     {
         flush();
@@ -151,7 +208,7 @@ static void push_quad(const float corners[4][2], Texture* texture, const float u
 static void push_rectangle(float x, float y, float w, float h, Texture* texture, const float uv[4], const float color[4])
 {
     const float corners[4][2] = { { x, y }, { x + w, y }, { x + w, y + h }, { x, y + h } };
-    push_quad(corners, texture, uv, color);
+    push_quad(corners, texture, uv, color, x + w + 1.0f, y + h + 1.0f);
 }
 
 static const float full_uv[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
@@ -178,9 +235,9 @@ static int ensure_target(int width, int height)
 
 void render2d_prepare(void)
 {
-    if (sprite_count > 1)
+    if (item_count > 1)
     {
-        qsort(sprites, (size_t)sprite_count, sizeof(Sprite), compare_sprites);
+        qsort(items, (size_t)item_count, sizeof(Item), compare_items);
     }
 
     float view_width = camera.viewport[2];
@@ -225,18 +282,21 @@ void render2d_prepare(void)
         push_rectangle(0.0f, 0.0f, (float)target_width, (float)target_height, white_texture(), full_uv, settings.background);
     }
 
-    for (int i = 0; i < sprite_count; i++)
+    for (int i = 0; i < item_count; i++)
     {
-        const Sprite* sprite = &sprites[i];
-        float corners[4][2];
-
-        for (int c = 0; c < 4; c++)
+        for (int q = 0; q < items[i].quad_count; q++)
         {
-            corners[c][0] = (sprite->corners[c][0] - left) / unit;
-            corners[c][1] = (top - sprite->corners[c][1]) / unit;
-        }
+            const Quad* quad = &quads[items[i].first_quad + q];
+            float corners[4][2];
 
-        push_quad(corners, sprite->texture, sprite->uv, sprite->color);
+            for (int c = 0; c < 4; c++)
+            {
+                corners[c][0] = (quad->corners[c][0] - left) / unit;
+                corners[c][1] = (top - quad->corners[c][1]) / unit;
+            }
+
+            push_quad(corners, items[i].texture, quad->uv, items[i].color, (float)target_width, (float)target_height);
+        }
     }
 
     flush();
@@ -280,30 +340,31 @@ static void present_direct(void)
         push_rectangle(camera.viewport[0], camera.viewport[1], camera.viewport[2], camera.viewport[3], white_texture(), full_uv, settings.background);
     }
 
-    for (int i = 0; i < sprite_count; i++)
+    for (int i = 0; i < item_count; i++)
     {
-        const Sprite* sprite = &sprites[i];
-        float corners[4][2];
-        int visible = 1;
-
-        for (int c = 0; c < 4; c++)
+        for (int q = 0; q < items[i].quad_count; q++)
         {
-            float clip[4];
-            mat4_transform(camera.view_projection, sprite->corners[c][0], sprite->corners[c][1], sprite->corners[c][2], 1.0f, clip);
+            const Quad* quad = &quads[items[i].first_quad + q];
+            float corners[4][2];
+            int visible = 1;
 
-            if (clip[3] <= 0.001f)
+            for (int c = 0; c < 4 && visible; c++)
             {
-                visible = 0;
-                break;
+                float clip[4];
+                mat4_transform(camera.view_projection, quad->corners[c][0], quad->corners[c][1], quad->corners[c][2], 1.0f, clip);
+                visible = clip[3] > 0.001f;
+
+                if (visible)
+                {
+                    corners[c][0] = (clip[0] / clip[3] * 0.5f + 0.5f) * (float)window_width;
+                    corners[c][1] = (0.5f - clip[1] / clip[3] * 0.5f) * (float)window_height;
+                }
             }
 
-            corners[c][0] = (clip[0] / clip[3] * 0.5f + 0.5f) * (float)window_width;
-            corners[c][1] = (0.5f - clip[1] / clip[3] * 0.5f) * (float)window_height;
-        }
-
-        if (visible)
-        {
-            push_quad(corners, sprite->texture, sprite->uv, sprite->color);
+            if (visible)
+            {
+                push_quad(corners, items[i].texture, quad->uv, items[i].color, (float)window_width, (float)window_height);
+            }
         }
     }
 }
@@ -344,8 +405,10 @@ void render2d_shutdown(void)
     target_capacity_height = 0;
     target_ready = 0;
 
-    SDL_free(sprites);
-    sprites = NULL;
-    sprite_count = 0;
-    sprite_capacity = 0;
+    SDL_free(quads);
+    SDL_free(items);
+    quads = NULL;
+    items = NULL;
+    quad_count = quad_capacity = 0;
+    item_count = item_capacity = 0;
 }

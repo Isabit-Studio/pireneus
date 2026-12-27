@@ -1,7 +1,7 @@
 # Dear ImGui
 
-`src/imgui/pireneus_imgui.{h,cpp}` makes up the `pireneus_imgui` library. Only the tools that use Dear
-ImGui link it: the launcher, the editor and the tilemap editor.
+`editor/imgui/pireneus_imgui.{h,cpp}` makes up the `pireneus_imgui` library. Only the editor and the examples link
+it: standalone games have no trace of Dear ImGui.
 
 - **Version**: Dear ImGui's *docking* branch (dockable panels). It is fetched with `FetchContent` and
   built with its official SDL3 platform backend.
@@ -32,7 +32,7 @@ end_frame();
 ## Fonts and icons
 
 ImGui's default font is merged with the **Lucide** icon font (ISC), in `MergeMode`
-(`examples/launcher/editor_fonts.h`). Icons can thus be mixed with text in any label
+(`editor/imgui/editor_fonts.h`). Icons can thus be mixed with text in any label
 (`ICON_FOLDER " Browse"`).
 
 Lucide's codepoints change from one version to the next. So:

@@ -51,7 +51,7 @@ render3d_add(mesh, first_index, index_count, matrix, bounds, &material, &options
 
 ## How it works
 
-### Import (`src/model/model_rig.c`)
+### Import (`editor/authoring/model/model_rig.c`)
 
 - From **FBX** and **glTF**: skeletons, skins and every clip. Meshes with no skin of their own follow
   their node (a hat parented to the head's bone), so files that only move objects work too.

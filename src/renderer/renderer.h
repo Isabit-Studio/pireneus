@@ -6,6 +6,7 @@
 #ifndef _RENDERER_H_
 #define _RENDERER_H_
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "platforms/platforms_window.h"
@@ -24,6 +25,16 @@ typedef struct
     float r, g, b, a;  // vertex tint color (0..1), multiplied with the sampled texel
 } Vertex;
 
+// The graphics API : "vulkan", "dx12" (Windows) or "metal" (macOS). To be called before create_renderer() ; NULL,
+// or not called : the platform's default. The PIRENEUS_RENDERER environment variable has the last word.
+void renderer_set_backend(const char* name);
+const char* renderer_default_backend(void);
+
+// Where compiled shaders come from : files in the "shaders" folder next to the executable, unless a loader is
+// set (a game's pack). `file_name` : with its extension. The result is SDL_free()d ; NULL : no such shader.
+typedef void* (*ShaderLoader)(const char* file_name, size_t* out_size);
+void renderer_set_shader_loader(ShaderLoader loader);
+
 int create_renderer(Window*); // returns 0 on failure, 1 on success
 void destroy_renderer(void);
 void wait_renderer_idle(void);
@@ -31,13 +42,12 @@ void wait_renderer_idle(void);
 int begin_frame(void); // acquires the next frame; returns 0 if the frame should be skipped, 1 otherwise
 void end_frame(void);  // submits and presents the frame started by begin_frame
 
-Texture* create_texture(const char* file_path, int* out_width, int* out_height); // NULL on failure
 void destroy_texture(Texture*);
 Texture* white_texture(void); // a built-in 1x1 opaque white texture, for drawing untextured shapes
 void texture_get_size(Texture* texture, int* out_width, int* out_height);
 
-// Creates a texture from raw, tightly packed RGBA8 pixels (width * height * 4 bytes, top row first),
-// e.g. a font atlas generated at runtime. Must not be called between begin_frame()/end_frame(). NULL
+// Creates a texture from raw, tightly packed RGBA8 pixels (width * height * 4 bytes, top row first) : the engine
+// itself reads no image file (the editor's importers do, see editor/authoring/assets/image_file.h). Must not be called between begin_frame()/end_frame(). NULL
 // on failure ; released with destroy_texture() like any other texture.
 Texture* create_texture_from_pixels(const void* rgba_pixels, int width, int height);
 

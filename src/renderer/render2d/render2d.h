@@ -46,6 +46,16 @@ void render2d_begin(const Render2DCamera* camera, const Render2DSettings* settin
 // texture's region (u0, v0, u1, v1). Sprites are drawn from the lowest world Z to the highest.
 void render2d_add(const float model[16], const float size[2], Texture* texture, const float uv[4], const float color[4]);
 
+// Many quads of one texture, at one depth, in the plane of `model` : a tilemap's layer. In the model's units.
+typedef struct
+{
+    float min[2];
+    float max[2];
+    float uv[4];            // as render2d_add()'s : the top's v first
+} Render2DTile;
+
+void render2d_add_tiles(const float model[16], Texture* texture, const Render2DTile* tiles, int count, const float color[4]);
+
 void render2d_prepare(void);
 void render2d_present(void);
 

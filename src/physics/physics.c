@@ -10,11 +10,10 @@
 #include "box2d/box2d.h"
 #include "box3d/box3d.h"
 
-#include "assets/asset_database.h"
-#include "meshedit/edit_mesh.h"
+#include "assets/assets.h"
+#include "scene/scene_tilemap.h"
 #include "debug.h"
 
-#define MAX_HULL_VERTICES 64
 #define JUMP_COOLDOWN 0.2f // seconds during which a jumping character doesn't count as grounded
 
 typedef struct
@@ -29,6 +28,14 @@ typedef struct
     float current_rotation[4];
 } PhysicsBody;
 
+typedef struct
+{
+    const char* model;   // what it was made from : a model's path (an object's, in the scene), or a level mesh
+    uint32_t mesh;
+    CollisionKind kind;
+    void* data;          // NULL : it couldn't be made
+} CollisionData;
+
 struct PhysicsWorld
 {
     Scene* scene;
@@ -42,8 +49,9 @@ struct PhysicsWorld
     PhysicsBody* bodies;
     int body_count;
 
-    b3MeshData** meshes;  // must outlive their shapes
-    int mesh_count;
+    // The collision geometry in use : one for all the objects sharing it. Meshes must outlive their shapes.
+    CollisionData* collisions;
+    int collision_count;
 
     int character;        // index in bodies, -1 if none
     float character_radius;
@@ -115,8 +123,7 @@ typedef struct
 {
     float half[3];   // half-extents of the object's bounds, scale applied
     float center[3]; // their center, relative to the object, scale applied
-    const LoadedModel* model;
-    const EditMesh* mesh;
+    int has_geometry; // a model's or a level mesh's : triangles to collide with
 } ObjectExtent;
 
 static ObjectExtent object_extent(const SceneObject* object)
@@ -129,25 +136,39 @@ static ObjectExtent object_extent(const SceneObject* object)
 
     if (object->mesh)
     {
-        extent.mesh = edit_mesh_store_get(object->mesh);
+        const LevelMesh* mesh = assets_level_mesh(object->mesh);
 
-        if (extent.mesh && extent.mesh->face_count > 0)
+        if (mesh && mesh->vertex_count > 0)
         {
-            edit_mesh_bounds(extent.mesh, bounds);
-            has_bounds = 1;
-        }
-        else
-        {
-            extent.mesh = NULL;
+            SDL_memcpy(bounds, mesh->bounds, sizeof(bounds));
+            has_bounds = extent.has_geometry = 1;
         }
     }
     else if (object->model[0])
     {
-        extent.model = asset_get_model(object->model);
+        const ModelAsset* model = assets_model(object->model);
 
-        if (extent.model)
+        if (model)
         {
-            SDL_memcpy(bounds, extent.model->bounds, sizeof(bounds));
+            SDL_memcpy(bounds, model->bounds, sizeof(bounds));
+            has_bounds = extent.has_geometry = 1;
+        }
+    }
+    else if (object->tilemap[0])
+    {
+        const TiledMap* map = assets_tilemap(object->tilemap);
+
+        if (map)
+        {
+            float size[2];
+            scene_tilemap_size(object, map, size);
+
+            for (int axis = 0; axis < 2; axis++)
+            {
+                bounds[axis] = -size[axis] * 0.5f;
+                bounds[axis + 3] = size[axis] * 0.5f;
+            }
+
             has_bounds = 1;
         }
     }
@@ -189,8 +210,7 @@ static int is_builtin(const char* model, const char* name)
     return rest[0] == '\0' || SDL_strcmp(rest, SCENE_BUILTIN_SMOOTH) == 0;
 }
 
-// What COLLIDER_AUTO means for this object.
-static int resolve_collider(const SceneObject* object)
+int physics_collider(const SceneObject* object)
 {
     if (object->collider != SCENE_COLLIDER_AUTO)
     {
@@ -217,83 +237,36 @@ static int resolve_collider(const SceneObject* object)
     return object->body_type == SCENE_BODY_STATIC ? SCENE_COLLIDER_MESH : SCENE_COLLIDER_CONVEX;
 }
 
-// The object's points, and its triangles if `out_indices` isn't NULL (SDL_free() both).
-static int collision_geometry(const ObjectExtent* extent, b3Vec3** out_points, int32_t** out_indices, int* out_index_count)
+// The object's collision geometry, already cooked for Box3D ; NULL if it can't be made.
+static const void* collision_data(PhysicsWorld* world, const SceneObject* object, CollisionKind kind)
 {
-    if (extent->mesh)
-    {
-        const EditMesh* mesh = extent->mesh;
-        b3Vec3* points = SDL_malloc(sizeof(b3Vec3) * (size_t)SDL_max(1, mesh->vertex_count));
+    const char* model = object->mesh ? "" : object->model;
 
-        for (int i = 0; i < mesh->vertex_count; i++)
+    for (int i = 0; i < world->collision_count; i++)
+    {
+        const CollisionData* known = &world->collisions[i];
+
+        if (known->kind == kind && known->mesh == object->mesh && SDL_strcmp(known->model, model) == 0)
         {
-            const float* p = edit_mesh_position(mesh, i);
-            points[i].x = p[0];
-            points[i].y = p[1];
-            points[i].z = p[2];
+            return known->data;
         }
-
-        if (out_indices)
-        {
-            int capacity = 0;
-
-            for (int f = 0; f < mesh->face_count; f++)
-            {
-                capacity += (mesh->faces[f].count - 2) * 3;
-            }
-
-            int32_t* indices = SDL_malloc(sizeof(int32_t) * (size_t)SDL_max(1, capacity));
-            int* corners = SDL_malloc(sizeof(int) * 3 * (size_t)SDL_max(1, mesh->loop_count));
-            int count = 0;
-
-            for (int f = 0; f < mesh->face_count; f++)
-            {
-                int triangles = edit_mesh_triangulate_face(mesh, f, corners);
-
-                for (int t = 0; t < triangles * 3; t++)
-                {
-                    indices[count++] = edit_mesh_face_vertex(mesh, f, corners[t]);
-                }
-            }
-
-            SDL_free(corners);
-            *out_indices = indices;
-            *out_index_count = count;
-        }
-
-        *out_points = points;
-        return mesh->vertex_count;
     }
 
-    const ModelData* data = &extent->model->data;
-    b3Vec3* points = SDL_malloc(sizeof(b3Vec3) * (size_t)SDL_max(1, data->vertex_count));
-
-    for (int i = 0; i < data->vertex_count; i++)
-    {
-        points[i].x = data->vertices[i].x;
-        points[i].y = data->vertices[i].y;
-        points[i].z = data->vertices[i].z;
-    }
-
-    if (out_indices)
-    {
-        int32_t* indices = SDL_malloc(sizeof(int32_t) * (size_t)SDL_max(1, data->index_count));
-        SDL_memcpy(indices, data->indices, sizeof(int32_t) * (size_t)data->index_count);
-        *out_indices = indices;
-        *out_index_count = data->index_count;
-    }
-
-    *out_points = points;
-    return data->vertex_count;
+    CollisionData* added = &world->collisions[world->collision_count++];
+    added->model = model;
+    added->mesh = object->mesh;
+    added->kind = kind;
+    added->data = assets_collision(model, object->mesh, kind);
+    return added->data;
 }
 
 static void add_shape_3d(PhysicsWorld* world, b3BodyId body, const SceneObject* object, const b3ShapeDef* def)
 {
     ObjectExtent extent = object_extent(object);
-    int collider = resolve_collider(object);
+    int collider = physics_collider(object);
     b3Vec3 center = { extent.center[0], extent.center[1], extent.center[2] };
 
-    if ((collider == SCENE_COLLIDER_CONVEX || collider == SCENE_COLLIDER_MESH) && !extent.model && !extent.mesh)
+    if ((collider == SCENE_COLLIDER_CONVEX || collider == SCENE_COLLIDER_MESH) && !extent.has_geometry)
     {
         collider = SCENE_COLLIDER_BOX;
     }
@@ -318,17 +291,12 @@ static void add_shape_3d(PhysicsWorld* world, b3BodyId body, const SceneObject* 
 
     case SCENE_COLLIDER_CONVEX:
     {
-        // Every vertex : the hull builder keeps the ones that matter, up to the limit.
-        b3Vec3* points = NULL;
-        int point_count = collision_geometry(&extent, &points, NULL, NULL);
-        b3HullData* hull = b3CreateHull(points, point_count, MAX_HULL_VERTICES);
-        SDL_free(points);
+        const b3HullData* hull = collision_data(world, object, COLLISION_HULL);
 
         if (hull)
         {
             b3Vec3 scale = { object->scale[0], object->scale[1], object->scale[2] };
             b3CreateTransformedHullShape(body, def, hull, b3Transform_identity, scale);
-            b3DestroyHull(hull);
         }
         else
         {
@@ -341,30 +309,10 @@ static void add_shape_3d(PhysicsWorld* world, b3BodyId body, const SceneObject* 
 
     case SCENE_COLLIDER_MESH:
     {
-        b3Vec3* vertices = NULL;
-        int32_t* indices = NULL;
-        int index_count = 0;
-        int vertex_count = collision_geometry(&extent, &vertices, &indices, &index_count);
-
-        b3MeshDef mesh_def;
-        SDL_zero(mesh_def);
-        mesh_def.vertices = vertices;
-        mesh_def.indices = indices;
-        mesh_def.vertexCount = vertex_count;
-        mesh_def.triangleCount = index_count / 3;
-        mesh_def.weldVertices = true;
-        mesh_def.weldTolerance = 1e-4f;
-        mesh_def.identifyEdges = true;
-
-        b3MeshData* mesh = index_count >= 3 ? b3CreateMesh(&mesh_def, NULL, 0) : NULL;
-        SDL_free(vertices);
-        SDL_free(indices);
+        const b3MeshData* mesh = collision_data(world, object, COLLISION_MESH);
 
         if (mesh)
         {
-            world->meshes = SDL_realloc(world->meshes, sizeof(b3MeshData*) * (size_t)(world->mesh_count + 1));
-            world->meshes[world->mesh_count++] = mesh;
-
             b3Vec3 scale = { object->scale[0], object->scale[1], object->scale[2] };
             b3CreateMeshShape(body, def, mesh, scale);
         }
@@ -395,7 +343,7 @@ static void add_shape_3d(PhysicsWorld* world, b3BodyId body, const SceneObject* 
 static void add_shape_2d(b2BodyId body, const SceneObject* object, const b2ShapeDef* def)
 {
     ObjectExtent extent = object_extent(object);
-    int collider = resolve_collider(object);
+    int collider = physics_collider(object);
     b2Vec2 center = { extent.center[0], extent.center[1] };
 
     switch (collider)
@@ -471,7 +419,7 @@ static void create_body(PhysicsWorld* world, int object_index)
     uint64_t mask = settings->layer_masks[layer];
 
     // Its physics material's values, or its own without one.
-    const PhysicsMaterial* material = object->physics_material[0] ? asset_get_physics_material(object->physics_material) : NULL;
+    const PhysicsMaterial* material = assets_physics_material(object->physics_material);
     float density = material ? material->density : object->density;
     float friction = material ? material->friction : object->friction;
     float restitution = material ? material->restitution : object->restitution;
@@ -592,6 +540,7 @@ PhysicsWorld* physics_create(Scene* scene, const ProjectSettings* settings)
     world->settings = settings;
     world->character = -1;
     world->bodies = SDL_malloc(sizeof(PhysicsBody) * (size_t)SDL_max(1, scene->count));
+    world->collisions = SDL_malloc(sizeof(CollisionData) * (size_t)SDL_max(1, scene->count));
 
     for (int i = 0; i < scene->count; i++)
     {
@@ -653,12 +602,12 @@ void physics_destroy(PhysicsWorld* world)
         b2DestroyWorld(world->world2);
     }
 
-    for (int i = 0; i < world->mesh_count; i++)
+    for (int i = 0; i < world->collision_count; i++)
     {
-        b3DestroyMesh(world->meshes[i]);
+        assets_release_collision(world->collisions[i].data, world->collisions[i].kind);
     }
 
-    SDL_free(world->meshes);
+    SDL_free(world->collisions);
     SDL_free(world->bodies);
     SDL_free(world);
 }

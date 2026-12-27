@@ -8,6 +8,7 @@
 #include "renderer/render3d/render3d_internal.h"
 
 #include <SDL3/SDL.h>
+#include <stdio.h>
 
 static GpuPipeline* visibility_pipeline;
 static GpuPipeline* shade_pipeline;
@@ -24,6 +25,11 @@ static Texture* reflections_target;
 
 int deferred_plus_create(void)
 {
+    if (composite_pipeline)
+    {
+        return 1;
+    }
+
     GpuPipelineDesc desc;
     SDL_zero(desc);
     desc.vertex_shader = "r3_geometry_vs";
@@ -36,7 +42,7 @@ int deferred_plus_create(void)
     visibility_pipeline = gpu_create_pipeline(&desc);
 
     shade_pipeline = r3_screen_pipeline("dp_shade_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE);
-    debug_pipeline = r3_screen_pipeline("dp_debug_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE);
+    debug_pipeline = r3_debug_hooks ? r3_screen_pipeline("dp_debug_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE) : NULL;
 
     SDL_zero(desc);
     desc.vertex_shader = "r3_screen_vs";
@@ -50,7 +56,15 @@ int deferred_plus_create(void)
     reflections_pipeline = r3_screen_pipeline("dp_reflections_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE);
     composite_pipeline = r3_screen_pipeline("dp_composite_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE);
 
-    return visibility_pipeline && shade_pipeline && debug_pipeline && shade_surface_pipeline && reflections_pipeline && composite_pipeline;
+    if (!visibility_pipeline || !shade_pipeline || (r3_debug_hooks && !debug_pipeline) || !shade_surface_pipeline || !reflections_pipeline ||
+        !composite_pipeline)
+    {
+        printf("Could not create the Deferred+ pipeline's GPU objects.\n");
+        deferred_plus_destroy();
+        return 0;
+    }
+
+    return 1;
 }
 
 void deferred_plus_destroy(void)

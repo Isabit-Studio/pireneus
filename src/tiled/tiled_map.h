@@ -1,6 +1,6 @@
-// Maps made with the Tiled editor (JSON format) : tile layers (zlib-compressed base64)
-// and a single tileset. Loading and editing only, independent of any rendering : see
-// tiled_map_render.h to draw them. tiled_map_save() writes back what the loader keeps.
+// Tilemaps, as the Tiled editor makes them : tile layers and a single tileset. Independent of any rendering (see
+// tiled_map_render.h and scene/scene_tilemap.h to draw them) and of any file format : a game gets them from its pack,
+// the editor and the examples from Tiled's JSON files (editor/authoring/tiled/tiled_map_file.h).
 
 #ifndef _TILED_MAP_H_
 #define _TILED_MAP_H_
@@ -13,7 +13,6 @@ extern "C" {
 
 typedef struct TiledMap TiledMap;
 
-TiledMap* tiled_map_load(const char* file_path); // NULL on failure; file_path is relative to the executable
 void tiled_map_destroy(TiledMap*);
 
 int tiled_map_width(const TiledMap*);       // in tiles
@@ -31,13 +30,6 @@ const char* tiled_map_layer_name(const TiledMap*, int layer_index); // "" if out
 
 // Sets one tile GID (0 = no tile). Out-of-range layer/coordinates are ignored.
 void tiled_map_set_tile(TiledMap*, int layer_index, int x, int y, uint32_t gid);
-
-// Writes the map back as a Tiled JSON map (layers zlib-compressed + base64-encoded, like the files
-// this loader reads), openable by Tiled itself. `file_path` is relative to the executable, like
-// tiled_map_load(). Only what this loader keeps is written : map size/tile size, every tile layer
-// (name, id, tiles) and the single tileset ; anything else the source file had (object layers,
-// custom properties, ...) is not preserved. Returns 0 on failure, 1 on success.
-int tiled_map_save(const TiledMap*, const char* file_path);
 
 const char* tiled_map_tileset_image(const TiledMap*); // path to the tileset PNG, relative to the map file
 int tiled_map_tileset_columns(const TiledMap*);

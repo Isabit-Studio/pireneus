@@ -5,7 +5,6 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
-#include <SDL3_image/SDL_image.h>
 
 #include <stdio.h>
 #include <stddef.h>
@@ -662,7 +661,7 @@ static int create_logical_device(void)
     return 1;
 }
 
-// A UNORM swapchain on purpose (not *_SRGB) : textures (UNORM, see create_texture) and vertex colors
+// A UNORM swapchain on purpose (not *_SRGB) : textures (UNORM, see create_texture_from_pixels) and vertex colors
 // are already sRGB-encoded values, and the shader just passes them through. An *_SRGB swapchain would
 // make the GPU apply a second linear->sRGB encode on write, washing colors out (visibly brighter /
 // less saturated than DX12, whose swapchain is DXGI_FORMAT_R8G8B8A8_UNORM). It also keeps the swapchain
@@ -1378,16 +1377,6 @@ static VkShaderModule create_shader_module(const uint8_t* code, size_t size)
     return shader_module;
 }
 
-static uint8_t* load_shader(const char* file_name, size_t* out_size)
-{
-    const char* base_path = SDL_GetBasePath();
-
-    char path[512];
-    SDL_snprintf(path, sizeof(path), "%sshaders/%s.spv", base_path ? base_path : "", file_name);
-
-    return SDL_LoadFile(path, out_size);
-}
-
 static int create_pipeline_layout(uint32_t push_constant_size, VkShaderStageFlags stages, VkPipelineLayout* out_layout)
 {
     VkPushConstantRange push_constant_range = {
@@ -1420,7 +1409,7 @@ static int create_pipeline_layouts(void)
 
 typedef struct
 {
-    const char* vertex_shader;   // compiled shader names, see load_shader()
+    const char* vertex_shader;   // compiled shader names, see renderer_load_shader()
     const char* fragment_shader;
     const VkVertexInputBindingDescription* binding;
     const VkVertexInputAttributeDescription* attributes;
@@ -1435,8 +1424,8 @@ static int create_pipeline(const PipelineDescription* description, VkPipeline* o
     size_t vert_size = 0;
     size_t frag_size = 0;
 
-    uint8_t* vert_code = load_shader(description->vertex_shader, &vert_size);
-    uint8_t* frag_code = load_shader(description->fragment_shader, &frag_size);
+    uint8_t* vert_code = renderer_load_shader(description->vertex_shader, ".spv", &vert_size);
+    uint8_t* frag_code = renderer_load_shader(description->fragment_shader, ".spv", &frag_size);
 
     if (!vert_code || !frag_code)
     {
@@ -2307,56 +2296,6 @@ int vulkan_create_renderer(Window* target_window)
     DEBUG_LOG("[vulkan] renderer ready (swapchain %ux%u)\n", swapchain_extent.width, swapchain_extent.height);
 
     return 1;
-}
-
-Texture* vulkan_create_texture(const char* file_path, int* out_width, int* out_height)
-{
-    const char* base_path = SDL_GetBasePath();
-
-    char path[512];
-    SDL_snprintf(path, sizeof(path), "%s%s", base_path ? base_path : "", file_path);
-
-    SDL_Surface* surface = IMG_Load(path);
-
-    if (!surface)
-    {
-        printf("Could not load texture '%s': %s\n", path, SDL_GetError());
-        return NULL;
-    }
-
-    SDL_Surface* converted = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
-    SDL_DestroySurface(surface);
-
-    if (!converted)
-    {
-        printf("Could not convert texture '%s' to RGBA32: %s\n", path, SDL_GetError());
-        return NULL;
-    }
-
-    Texture* texture = SDL_malloc(sizeof(Texture));
-
-    if (!upload_texture_pixels(texture, converted->pixels, (uint32_t)converted->w, (uint32_t)converted->h))
-    {
-        SDL_free(texture);
-        SDL_DestroySurface(converted);
-        return NULL;
-    }
-
-    if (out_width)
-    {
-        *out_width = converted->w;
-    }
-
-    if (out_height)
-    {
-        *out_height = converted->h;
-    }
-
-    SDL_DestroySurface(converted);
-
-    DEBUG_LOG("[vulkan] texture loaded: \"%s\" (%dx%d)\n", file_path, out_width ? *out_width : -1, out_height ? *out_height : -1);
-
-    return texture;
 }
 
 void vulkan_destroy_texture(Texture* texture)
@@ -3341,8 +3280,8 @@ GpuPipeline* vulkan_gpu_create_pipeline(const GpuPipelineDesc* desc)
 
     size_t vert_size = 0;
     size_t frag_size = 0;
-    uint8_t* vert_code = load_shader(desc->vertex_shader, &vert_size);
-    uint8_t* frag_code = desc->fragment_shader ? load_shader(desc->fragment_shader, &frag_size) : NULL;
+    uint8_t* vert_code = renderer_load_shader(desc->vertex_shader, ".spv", &vert_size);
+    uint8_t* frag_code = desc->fragment_shader ? renderer_load_shader(desc->fragment_shader, ".spv", &frag_size) : NULL;
 
     if (!vert_code || (desc->fragment_shader && !frag_code))
     {
@@ -3728,7 +3667,7 @@ void vulkan_gpu_buffer_barrier(GpuBuffer* buffer, GpuBufferUse use)
 GpuPipeline* vulkan_gpu_create_compute_pipeline(const char* compute_shader)
 {
     size_t size = 0;
-    uint8_t* code = load_shader(compute_shader, &size);
+    uint8_t* code = renderer_load_shader(compute_shader, ".spv", &size);
 
     if (!code)
     {
@@ -3987,7 +3926,6 @@ static const RendererBackend vulkan_backend = {
     .get_stats = vulkan_get_stats,
     .begin_frame = vulkan_begin_frame,
     .end_frame = vulkan_end_frame,
-    .create_texture = vulkan_create_texture,
     .destroy_texture = vulkan_destroy_texture,
     .white_texture = vulkan_white_texture,
     .texture_get_size = vulkan_texture_get_size,

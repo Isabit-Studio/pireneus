@@ -1,6 +1,8 @@
 #ifndef _AUDIO_H_
 #define _AUDIO_H_
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -24,6 +26,12 @@ void audio_set_volumes(float master, float music, float sound);
 
 // `path` is absolute. `stream` : decoded while playing rather than up front, for long music.
 AudioClip* audio_load(const char* path, int stream);
+
+// From memory, not copied : `data` is SDL_free()d with the clip, even on failure. The contents of a sound file, decoded
+// while playing ; or samples, already decoded : interleaved 16-bit ones, nothing left to do but mix them.
+AudioClip* audio_load_memory(void* data, size_t size);
+AudioClip* audio_create_pcm16(void* samples, size_t size, int rate, int channels);
+
 void audio_destroy_clip(AudioClip* clip);
 float audio_clip_duration(AudioClip* clip); // seconds
 

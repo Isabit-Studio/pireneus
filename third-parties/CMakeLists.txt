@@ -1,5 +1,7 @@
 include(FetchContent)
 
+# First what the engine is built on, then what only its editor and tools need : see PIRENEUS_BUILD_EDITOR.
+
 # Everything is built statically throughout the project.
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
@@ -35,47 +37,6 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(SDL3)
 
-# --- SDL_image ---
-# Textures imported through the asset browser : PNG, JPEG, TGA and BMP, all through the stb_image
-# backend built into SDL_image rather than libpng/libjpeg, to avoid pulling in libpng, libjpeg and
-# zlib as extra dependencies.
-set(SDLIMAGE_INSTALL OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_SAMPLES OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_TESTS OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_PNG_LIBPNG OFF CACHE BOOL "" FORCE)
-# Not macOS's ImageIO either : the same decoder on every platform.
-set(SDLIMAGE_BACKEND_IMAGEIO OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_ANI OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_AVIF OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_BMP ON CACHE BOOL "" FORCE)
-set(SDLIMAGE_GIF OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_JPG ON CACHE BOOL "" FORCE)
-set(SDLIMAGE_JPG_SAVE OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_JXL OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_LBM OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_PCX OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_PNM OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_QOI OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_SVG OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_TGA ON CACHE BOOL "" FORCE)
-set(SDLIMAGE_TIF OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_WEBP OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_XCF OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_XPM OFF CACHE BOOL "" FORCE)
-set(SDLIMAGE_XV OFF CACHE BOOL "" FORCE)
-
-# None of its submodules (libavif, libjxl, libtiff, aom, dav1d, ...) are needed : the formats kept above
-# are all decoded by the stb_image backend built into SDL_image, not by the vendored libraries. Skipping them also avoids their very long checkout
-# paths, which exceed Windows' default path length limit during git submodule checkout.
-FetchContent_Declare(
-    SDL_image
-    GIT_REPOSITORY https://github.com/libsdl-org/SDL_image.git
-    GIT_TAG release-3.4.8
-    GIT_SHALLOW TRUE
-    GIT_SUBMODULES ""
-)
-FetchContent_MakeAvailable(SDL_image)
-
 # --- SDL_mixer ---
 # Music and sounds (src/audio). Only its built-in decoders : WAV/AIFF natively, MP3 and FLAC through
 # dr_libs, Ogg Vorbis through stb_vorbis, none of which need an external library. Everything that
@@ -103,62 +64,6 @@ FetchContent_Declare(
     GIT_SUBMODULES ""
 )
 FetchContent_MakeAvailable(SDL_mixer)
-
-# --- miniz ---
-# Vendored directly (third-parties/miniz/miniz.{c,h}, from the upstream release archive)
-# rather than fetched/built as a full external project: it's just two files, no build
-# system of its own to manage. Used to inflate the zlib-compressed Tiled map layers.
-add_library(miniz STATIC miniz/miniz.c)
-target_include_directories(miniz PUBLIC miniz)
-
-# --- ufbx ---
-# FBX and OBJ loader (src/model) : a single C source/header pair, MIT / public domain, rather than Assimp
-# (a large C++ project supporting dozens of formats) — in line with the project's preference for C
-# and a minimal footprint. Same
-# SOURCE_SUBDIR trick as volk/VMA below : only the two files are used, not its own build.
-FetchContent_Declare(
-    ufbx
-    GIT_REPOSITORY https://github.com/ufbx/ufbx.git
-    GIT_TAG v0.22.0
-    GIT_SHALLOW TRUE
-    SOURCE_SUBDIR pireneus-no-cmake
-)
-FetchContent_MakeAvailable(ufbx)
-
-add_library(ufbx STATIC ${ufbx_SOURCE_DIR}/ufbx.c)
-target_include_directories(ufbx PUBLIC ${ufbx_SOURCE_DIR})
-
-# --- cgltf ---
-# glTF 2.0 loader for the asset browser (the usual format for PBR models, which ufbx doesn't read) : a
-# single C header, MIT. Its implementation is compiled once, in src/model/model.c.
-FetchContent_Declare(
-    cgltf
-    GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git
-    GIT_TAG v1.15
-    GIT_SHALLOW TRUE
-    SOURCE_SUBDIR pireneus-no-cmake
-)
-FetchContent_MakeAvailable(cgltf)
-
-add_library(cgltf INTERFACE)
-target_include_directories(cgltf INTERFACE ${cgltf_SOURCE_DIR})
-
-# --- tinyexr ---
-# OpenEXR reader for HDR skyboxes (src/assets/hdr_image.c), BSD-3. Its implementation is C++, compiled
-# once in src/assets/tinyexr_impl.cpp against the vendored miniz above (no zlib, no extra dependency).
-FetchContent_Declare(
-    tinyexr
-    GIT_REPOSITORY https://github.com/syoyo/tinyexr.git
-    GIT_TAG v1.0.9
-    GIT_SHALLOW TRUE
-    GIT_SUBMODULES ""
-    SOURCE_SUBDIR pireneus-no-cmake
-)
-FetchContent_MakeAvailable(tinyexr)
-
-add_library(tinyexr INTERFACE)
-target_include_directories(tinyexr INTERFACE ${tinyexr_SOURCE_DIR})
-target_link_libraries(tinyexr INTERFACE miniz)
 
 # --- Box2D / Box3D ---
 # 2D and 3D rigid body physics (src/physics), MIT, both plain C17 from the same author and with the
@@ -201,6 +106,20 @@ target_include_directories(box3d PUBLIC ${box3d_SOURCE_DIR}/include PRIVATE ${bo
 set_target_properties(box3d PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES C_EXTENSIONS YES)
 
 set(PIRENEUS_THIRDPARTIES_INCLUDES ${sdl3_SOURCE_DIR}/include)
+
+# --- LZ4 ---
+# What the assets of a standalone game's pack are compressed with (src/assets/pak.c), BSD-2 : the fastest to decompress.
+# Its slow, high compression half is only for the asset compiler. SOURCE_SUBDIR trick again : only its sources are used.
+FetchContent_Declare(
+    lz4
+    GIT_REPOSITORY https://github.com/lz4/lz4.git
+    GIT_TAG ebb370ca83af193212df4dcbadcc5d87bc0de2f0 # v1.10.0
+    SOURCE_SUBDIR pireneus-no-cmake
+)
+FetchContent_MakeAvailable(lz4)
+
+add_library(lz4 STATIC ${lz4_SOURCE_DIR}/lib/lz4.c)
+target_include_directories(lz4 PUBLIC ${lz4_SOURCE_DIR}/lib)
 
 # --- Vulkan-Headers ---
 # Only the headers/types: Vulkan functions are loaded at runtime by volk (below), no Vulkan SDK /
@@ -258,12 +177,134 @@ target_include_directories(vma INTERFACE ${vulkanmemoryallocator_SOURCE_DIR}/inc
 target_compile_definitions(vma INTERFACE VMA_STATIC_VULKAN_FUNCTIONS=0 VMA_DYNAMIC_VULKAN_FUNCTIONS=0)
 target_link_libraries(vma INTERFACE volk)
 
+# ================================================================================================================
+# The editor's, the asset compiler's and the examples' : nothing below is ever part of a standalone game.
+# ================================================================================================================
+
+if(NOT PIRENEUS_BUILD_EDITOR)
+    return()
+endif()
+
+add_library(lz4hc STATIC ${lz4_SOURCE_DIR}/lib/lz4hc.c)
+target_link_libraries(lz4hc PUBLIC lz4)
+
+# --- stb_dxt ---
+# Block compression (BC1, BC3, BC5) of the textures of standalone games, by the asset compiler
+# (editor/build-tool). A single C header, MIT / public domain.
+FetchContent_Declare(
+    stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG 21866938dc8288aec83f31bb02e655a0d3847cd7
+    SOURCE_SUBDIR pireneus-no-cmake
+)
+FetchContent_MakeAvailable(stb)
+
+add_library(stb INTERFACE)
+target_include_directories(stb INTERFACE ${stb_SOURCE_DIR})
+
+# --- SDL_image ---
+# Textures imported through the asset browser : PNG, JPEG, TGA and BMP, all through the stb_image
+# backend built into SDL_image rather than libpng/libjpeg, to avoid pulling in libpng, libjpeg and
+# zlib as extra dependencies.
+set(SDLIMAGE_INSTALL OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_SAMPLES OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_TESTS OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_PNG_LIBPNG OFF CACHE BOOL "" FORCE)
+# Not macOS's ImageIO either : the same decoder on every platform.
+set(SDLIMAGE_BACKEND_IMAGEIO OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_ANI OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_AVIF OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_BMP ON CACHE BOOL "" FORCE)
+set(SDLIMAGE_GIF OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_JPG ON CACHE BOOL "" FORCE)
+set(SDLIMAGE_JPG_SAVE OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_JXL OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_LBM OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_PCX OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_PNM OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_QOI OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_SVG OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_TGA ON CACHE BOOL "" FORCE)
+set(SDLIMAGE_TIF OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_WEBP OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_XCF OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_XPM OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_XV OFF CACHE BOOL "" FORCE)
+
+# None of its submodules (libavif, libjxl, libtiff, aom, dav1d, ...) are needed : the formats kept above
+# are all decoded by the stb_image backend built into SDL_image, not by the vendored libraries. Skipping them also avoids their very long checkout
+# paths, which exceed Windows' default path length limit during git submodule checkout.
+FetchContent_Declare(
+    SDL_image
+    GIT_REPOSITORY https://github.com/libsdl-org/SDL_image.git
+    GIT_TAG release-3.4.8
+    GIT_SHALLOW TRUE
+    GIT_SUBMODULES ""
+)
+FetchContent_MakeAvailable(SDL_image)
+
+# --- miniz ---
+# Vendored directly (third-parties/miniz/miniz.{c,h}, from the upstream release archive)
+# rather than fetched/built as a full external project: it's just two files, no build
+# system of its own to manage. Used to inflate the zlib-compressed Tiled map layers, and by tinyexr.
+add_library(miniz STATIC miniz/miniz.c)
+target_include_directories(miniz PUBLIC miniz)
+
+# --- ufbx ---
+# FBX and OBJ loader (editor/authoring/model) : a single C source/header pair, MIT / public domain, rather than Assimp
+# (a large C++ project supporting dozens of formats) — in line with the project's preference for C
+# and a minimal footprint. Same
+# SOURCE_SUBDIR trick as volk/VMA below : only the two files are used, not its own build.
+FetchContent_Declare(
+    ufbx
+    GIT_REPOSITORY https://github.com/ufbx/ufbx.git
+    GIT_TAG v0.22.0
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR pireneus-no-cmake
+)
+FetchContent_MakeAvailable(ufbx)
+
+add_library(ufbx STATIC ${ufbx_SOURCE_DIR}/ufbx.c)
+target_include_directories(ufbx PUBLIC ${ufbx_SOURCE_DIR})
+
+# --- cgltf ---
+# glTF 2.0 loader for the asset browser (the usual format for PBR models, which ufbx doesn't read) : a
+# single C header, MIT. Its implementation is compiled once, in editor/authoring/model/model.c.
+FetchContent_Declare(
+    cgltf
+    GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git
+    GIT_TAG v1.15
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR pireneus-no-cmake
+)
+FetchContent_MakeAvailable(cgltf)
+
+add_library(cgltf INTERFACE)
+target_include_directories(cgltf INTERFACE ${cgltf_SOURCE_DIR})
+
+# --- tinyexr ---
+# OpenEXR reader for HDR skyboxes (editor/authoring/assets/hdr_image.c), BSD-3. Its implementation is C++, compiled
+# once in editor/authoring/assets/tinyexr_impl.cpp against the vendored miniz above (no zlib, no extra dependency).
+FetchContent_Declare(
+    tinyexr
+    GIT_REPOSITORY https://github.com/syoyo/tinyexr.git
+    GIT_TAG v1.0.9
+    GIT_SHALLOW TRUE
+    GIT_SUBMODULES ""
+    SOURCE_SUBDIR pireneus-no-cmake
+)
+FetchContent_MakeAvailable(tinyexr)
+
+add_library(tinyexr INTERFACE)
+target_include_directories(tinyexr INTERFACE ${tinyexr_SOURCE_DIR})
+target_link_libraries(tinyexr INTERFACE miniz)
+
 # --- Dear ImGui ---
-# Immediate-mode UI, used by the launcher, the editor and the tools through src/imgui (the
+# Immediate-mode UI, used by the editor and the examples through editor/imgui (the
 # pireneus_imgui library, see the root CMakeLists.txt). The docking branch, so editor panels can be
 # docked around the viewport. ImGui ships no CMake project : its core sources plus the official SDL3
 # platform backend (input, cursors, clipboard) are compiled into a static library here. Rendering
-# does NOT use an official renderer backend (imgui_impl_vulkan/imgui_impl_dx12) : src/imgui renders
+# does NOT use an official renderer backend (imgui_impl_vulkan/imgui_impl_dx12) : editor/imgui renders
 # ImGui's draw lists through the engine's own renderer.h, so it works on every RHI backend as-is.
 FetchContent_Declare(
     imgui
@@ -281,7 +322,7 @@ add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui_demo.cpp
 )
 
-# On UWP, src/imgui feeds ImGui from the platform layer's own events.
+# On UWP, editor/imgui feeds ImGui from the platform layer's own events.
 if(NOT PIRENEUS_UWP)
     target_sources(imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp)
 endif()
@@ -291,7 +332,7 @@ target_link_libraries(imgui PUBLIC SDL3-static)
 
 # --- ImGuizmo ---
 # 3D transform gizmo (translate/rotate/scale) drawn with Dear ImGui, MIT. Used by
-# examples/scene-editor. Pinned to a commit : the project's tags stop at 1.83 (2021), long before
+# the editor. Pinned to a commit : the project's tags stop at 1.83 (2021), long before
 # the Dear ImGui 1.92 API changes it has since been updated for. Its matrices are float[16] in the
 # glm/OpenGL memory layout (column-major), i.e. the transpose of the engine's row-major Mat4.
 FetchContent_Declare(
@@ -307,7 +348,7 @@ target_include_directories(imguizmo PUBLIC ${imguizmo_SOURCE_DIR}/src)
 target_link_libraries(imguizmo PUBLIC imgui)
 
 # --- Lucide icon font ---
-# Open source icon font (ISC license), merged into Dear ImGui's font by examples/scene-editor for
+# Open source icon font (ISC license), merged into Dear ImGui's font by the editor for
 # its toolbar/primitive icons (it has dedicated box/cone/cylinder/torus and move-3d/rotate-3d/
 # scale-3d glyphs). Fetched as the npm release archive, which ships the TTF plus a CSS file mapping
 # icon names to codepoints ; codepoints are specific to a Lucide version, so this one is pinned by

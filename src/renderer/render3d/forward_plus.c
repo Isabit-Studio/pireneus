@@ -9,6 +9,7 @@
 #include "renderer/render3d/render3d_internal.h"
 
 #include <SDL3/SDL.h>
+#include <stdio.h>
 
 typedef struct
 {
@@ -53,14 +54,17 @@ static int create_pipelines(Pipelines* out, int samples)
     desc.samples = samples;
     out->forward = gpu_create_pipeline(&desc);
 
-    desc.fragment_shader = "fp_debug_ps";
-    out->debug = gpu_create_pipeline(&desc);
+    if (r3_debug_hooks)
+    {
+        desc.fragment_shader = "fp_debug_ps";
+        out->debug = gpu_create_pipeline(&desc);
+    }
 
     desc.vertex_shader = "r3_sky_vs";
     desc.fragment_shader = "r3_sky_ps";
     out->sky = gpu_create_pipeline(&desc);
 
-    return out->depth && out->depth_masked && out->forward && out->debug && out->sky;
+    return out->depth && out->depth_masked && out->forward && (out->debug || !r3_debug_hooks) && out->sky;
 }
 
 static void destroy_pipelines(Pipelines* pipelines)
@@ -79,10 +83,22 @@ static void destroy_pipelines(Pipelines* pipelines)
 
 int forward_plus_create(void)
 {
+    if (resolve_color_pipeline)
+    {
+        return 1;
+    }
+
     resolve_depth_pipeline = r3_screen_pipeline("r3_resolve_depth_ps", GPU_FORMAT_R32F, GPU_BLEND_NONE);
     resolve_color_pipeline = r3_screen_pipeline("r3_resolve_color_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE);
 
-    return create_pipelines(&single, 1) && resolve_depth_pipeline && resolve_color_pipeline;
+    if (!create_pipelines(&single, 1) || !resolve_depth_pipeline || !resolve_color_pipeline)
+    {
+        printf("Could not create the Forward+ pipeline's GPU objects.\n");
+        forward_plus_destroy();
+        return 0;
+    }
+
+    return 1;
 }
 
 void forward_plus_destroy(void)

@@ -264,6 +264,18 @@ void set_window_title(const char* title)
     ApplicationView::GetForCurrentView().Title(to_hstring(title));
 }
 
+void set_window_fullscreen(int fullscreen)
+{
+    if (fullscreen)
+    {
+        ApplicationView::GetForCurrentView().TryEnterFullScreenMode();
+    }
+    else
+    {
+        ApplicationView::GetForCurrentView().ExitFullScreenMode();
+    }
+}
+
 void set_redraw_callback(RedrawCallback callback)
 {
     redraw_callback = callback;

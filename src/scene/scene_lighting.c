@@ -1,0 +1,206 @@
+#include "scene/scene_lighting.h"
+
+#include <SDL3/SDL.h>
+
+#include "renderer/gpu.h"
+
+// An object's lightmap, made when it's first asked for.
+typedef struct
+{
+    GpuBuffer* uvs;              // NULL : not made yet
+    Render3DLightmap* lightmaps; // per part ; a NULL texture for parts without one
+} ObjectLightmap;
+
+static SceneLighting current;
+static ObjectLightmap* lightmaps; // one per baked object, in the bake's order
+static int lightmap_count;
+static int active;
+static int sun_shadows;           // still valid
+static int culling;
+static int culling_cell;
+
+static void release(void)
+{
+    if (!current.bake)
+    {
+        return;
+    }
+
+    wait_renderer_idle();
+    render3d_set_probe_volume(NULL);
+
+    for (int i = 0; i < lightmap_count; i++)
+    {
+        gpu_destroy_buffer(lightmaps[i].uvs);
+        SDL_free(lightmaps[i].lightmaps);
+    }
+
+    for (int i = 0; current.pages && i < bake_page_count(current.bake); i++)
+    {
+        if (current.pages[i])
+        {
+            destroy_texture(current.pages[i]);
+        }
+    }
+
+    for (int i = 0; current.reflections && i < bake_reflection_probe_count(current.bake); i++)
+    {
+        environment_destroy(&current.reflections[i]);
+    }
+
+    gpu_destroy_buffer(current.probes);
+    bake_free(current.bake);
+    SDL_free(current.pages);
+    SDL_free(current.reflections);
+    SDL_free(lightmaps);
+    lightmaps = NULL;
+    lightmap_count = 0;
+    active = 0;
+    SDL_zero(current);
+}
+
+void scene_lighting_set(const SceneLighting* lighting)
+{
+    release();
+
+    if (lighting)
+    {
+        current = *lighting;
+        lightmap_count = bake_object_count(current.bake);
+        lightmaps = SDL_calloc((size_t)SDL_max(1, lightmap_count), sizeof(ObjectLightmap));
+    }
+}
+
+const SceneLighting* scene_lighting(void)
+{
+    return current.bake ? &current : NULL;
+}
+
+int scene_lighting_active(void)
+{
+    return active;
+}
+
+void scene_lighting_update(const ProjectSettings* settings, const float sun_direction[3])
+{
+    active = current.bake && settings->use_baked_lighting;
+    culling = active && settings->occlusion_culling;
+    sun_shadows = 0;
+
+    float baked[3];
+
+    if (active && bake_sun_shadows(current.bake, baked))
+    {
+        float d = sun_direction[0] * baked[0] + sun_direction[1] * baked[1] + sun_direction[2] * baked[2];
+        float length = SDL_sqrtf(sun_direction[0] * sun_direction[0] + sun_direction[1] * sun_direction[1] + sun_direction[2] * sun_direction[2]) *
+            SDL_sqrtf(baked[0] * baked[0] + baked[1] * baked[1] + baked[2] * baked[2]);
+        sun_shadows = length > 0.0f && d / length > 0.9999f;
+    }
+}
+
+void scene_lighting_begin(Vec3 eye, int with_reflections)
+{
+    const float point[3] = { eye.x, eye.y, eye.z };
+    culling_cell = culling ? bake_culling_cell(current.bake, point) : -1;
+
+    BakeProbeVolume volume;
+
+    if (!active || !current.probes || !bake_probe_volume(current.bake, &volume))
+    {
+        render3d_set_probe_volume(NULL);
+    }
+    else
+    {
+        Render3DProbeVolume probes;
+        SDL_zero(probes);
+        probes.buffer = current.probes;
+        SDL_memcpy(probes.origin, volume.origin, sizeof(probes.origin));
+        probes.spacing = volume.spacing;
+        probes.levels = volume.levels;
+        SDL_memcpy(probes.cells, volume.cells, sizeof(probes.cells));
+        probes.blocks_offset = volume.blocks_offset;
+        probes.probes_offset = volume.probes_offset;
+        SDL_memcpy(probes.sky_sh, volume.sky_sh, sizeof(probes.sky_sh));
+        probes.sun_shadows = sun_shadows;
+        render3d_set_probe_volume(&probes);
+    }
+
+    for (int i = 0; active && with_reflections && current.reflections && i < bake_reflection_probe_count(current.bake); i++)
+    {
+        const BakeReflectionProbe* baked = bake_reflection_probe(current.bake, i);
+
+        Render3DReflectionProbe probe;
+        probe.environment = &current.reflections[i];
+        SDL_memcpy(probe.position, baked->position, sizeof(probe.position));
+        SDL_memcpy(probe.box_min, baked->box_min, sizeof(probe.box_min));
+        SDL_memcpy(probe.box_max, baked->box_max, sizeof(probe.box_max));
+        probe.blend = baked->blend;
+        render3d_add_reflection_probe(&probe);
+    }
+}
+
+int scene_lighting_bakeable(const SceneObject* object)
+{
+    return !object->hidden && !object->is_character && (object->body_type == SCENE_BODY_NONE || object->body_type == SCENE_BODY_STATIC) &&
+        (object->mesh || object->model[0]) && !object->is_2d && !object->animation[0];
+}
+
+static const Render3DLightmap* find_lightmap(int id, int vertex_count, int part)
+{
+    ObjectLightmap* lightmap = &lightmaps[id];
+    const float* uvs = NULL;
+    const int* part_pages = NULL;
+    int part_count = 0;
+
+    // None, or it changed since it was baked : its lightmap no longer fits it.
+    if (!bake_object_lightmap(current.bake, id, vertex_count, &uvs, &part_pages, &part_count) || part < 0 || part >= part_count)
+    {
+        return NULL;
+    }
+
+    if (!lightmap->uvs)
+    {
+        lightmap->uvs = gpu_create_buffer(uvs, sizeof(float) * 2 * (size_t)vertex_count);
+        lightmap->lightmaps = SDL_calloc((size_t)part_count, sizeof(Render3DLightmap));
+
+        for (int p = 0; p < part_count; p++)
+        {
+            if (part_pages[p] >= 0 && part_pages[p] < bake_page_count(current.bake) && current.pages && current.pages[part_pages[p]])
+            {
+                lightmap->lightmaps[p].texture = current.pages[part_pages[p]];
+                lightmap->lightmaps[p].uvs = lightmap->uvs;
+                lightmap->lightmaps[p].scale_offset[0] = 1.0f;
+                lightmap->lightmaps[p].scale_offset[1] = 1.0f;
+            }
+        }
+    }
+
+    return lightmap->uvs && lightmap->lightmaps[part].texture ? &lightmap->lightmaps[part] : NULL;
+}
+
+int scene_lighting_options(const SceneObject* object, int vertex_count, int part, int alpha_tested, Render3DDrawOptions* out_options)
+{
+    SDL_zerop(out_options);
+
+    if (!active || !scene_lighting_bakeable(object))
+    {
+        return -1;
+    }
+
+    int id = bake_find_object(current.bake, bake_key(object->name));
+
+    out_options->lightmap = id >= 0 ? find_lightmap(id, vertex_count, part) : NULL;
+    out_options->static_shadows = !alpha_tested && bake_probes_cover_scene(current.bake); // what moves outside the volumes needs its shadow
+
+    return id;
+}
+
+int scene_lighting_visible(int id)
+{
+    return !active || bake_visible_from(current.bake, culling_cell, id);
+}
+
+int scene_lighting_light_baked_out(const SceneObject* object)
+{
+    return active && object->light_mode == SCENE_LIGHT_BAKED;
+}

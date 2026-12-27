@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Embedded in the pireneus-examples executable (its __TEXT,__info_plist section, see
-     examples/CMakeLists.txt) : the executable isn't an .app bundle, but Foundation still reads this. -->
+<!-- Embedded in each executable (its __TEXT,__info_plist section, see
+     cmake/pireneus_program.cmake) : it isn't an .app bundle, but Foundation still reads this. -->
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>com.isabitstudio.pireneus-examples</string>
+    <string>com.isabitstudio.@PIRENEUS_PROGRAM@</string>
     <key>CFBundleName</key>
     <string>Pireneus</string>
     <!-- SDL_GetBasePath() : the executable's own folder. Without this, Foundation takes the resources/

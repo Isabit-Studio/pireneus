@@ -1,6 +1,9 @@
 # Projects, assets and scenes
 
-## Projects (`src/project`)
+This page is about a project's source files, as the editor reads them. A finished game doesn't have them: it has a
+pack, see [Standalone games](Standalone-Games).
+
+## Projects (`editor/authoring/project`)
 
 A project is a folder:
 
@@ -11,7 +14,8 @@ My Game/
     Audio/  Materials/  Models/  Scenes/  Skyboxes/  Sprites/  Textures/  Tilemaps/
 ```
 
-`ProjectSettings` holds:
+`Project` has three parts: `ProjectSettings` (`src/project/project_settings.h`), that the game keeps, and `BakeSettings`
+and `BuildSettings`, that only the editor uses. They hold:
 
 - **Physics**: 3D and 2D gravity, rate and substeps, default friction and restitution.
 - **Collision**: up to 16 named layers and their collision matrix.
@@ -25,7 +29,8 @@ My Game/
 - **Baked lighting**: the bake's settings (`"sun_shadows"` among them), and whether to use it and occlusion culling (see
   [Baked lighting](Baked-Lighting)).
 - **Audio**: master, music and sound volumes.
-- **Application**: startup scene.
+- **Application**: startup scene; the game's window (size, fullscreen) and graphics API.
+- **Build**: the scenes and folder of the [standalone game](Standalone-Games), whether its textures are compressed.
 
 Functions:
 
@@ -37,7 +42,7 @@ A 2D project starts with the 2D render path, a 3D project with Deferred+. Settin
 versions are read too: `photoreal` (and `path_traced`) become Deferred+, `forward` becomes 2D in a 2D
 project and Forward+ in a 3D one.
 
-## Asset database (`src/assets/asset_database`)
+## Asset database (`editor/authoring/assets/asset_database`)
 
 - **Scan** of the `Assets` folder: each file is classified by type (texture, sprite, model, sound,
   sky, scene, map, material, physics material).
@@ -56,14 +61,14 @@ Supported formats:
 
 | Kind | Formats | Library |
 | --- | --- | --- |
-| Models | FBX, OBJ, glTF 2.0, GLB | ufbx, cgltf (`src/model`) |
+| Models | FBX, OBJ, glTF 2.0, GLB | ufbx, cgltf (`editor/authoring/model`) |
 | Images | PNG, JPEG, TGA, BMP | SDL_image (stb_image) |
 | Compressed textures | DDS (BC1, BC3, BC5) | `pbr_texture.c` |
 | Skies | HDR (Radiance), EXR, 8-bit images | `hdr_image.c`, tinyexr |
 | Sounds | WAV, AIFF, MP3, FLAC, Ogg Vorbis | SDL_mixer |
-| Maps | Tiled JSON | `src/tiled` |
+| Maps | Tiled JSON (see [Tilemaps](Tilemaps)) | `editor/authoring/tiled`, miniz |
 
-### Materials (`src/assets/material`)
+### Materials (`src/assets/material.h`, `editor/authoring/assets/material_file`)
 
 Two kinds of assets are made in the editor (see [Creating assets](Editor#creating-assets)), as small JSON files:
 
@@ -75,7 +80,7 @@ Two kinds of assets are made in the editor (see [Creating assets](Editor#creatin
 that uses them, `asset_save_...` writes them too. `asset_get_surface()` gives the renderer's `PbrMaterial` of any
 material path: a material asset, a texture, or a built-in material.
 
-### Models (`src/model`)
+### Models (`editor/authoring/model`)
 
 `model_load()` flattens a file's whole scene into triangles, in model space: right-handed, +Y up, in
 meters. The result is split into submeshes (`ModelSubmesh`), with PBR materials, external or embedded
@@ -93,13 +98,13 @@ textures, and tangents. The module doesn't depend on rendering.
 - **glTF**: one submesh per material, its alpha mode as the file says.
 - **Skeletons and clips**, from FBX and glTF: `ModelData.rig` and `skins` (see [Animation](Animation)).
 
-## Scenes (`src/scene`)
+## Scenes (`src/scene`, `editor/authoring/scene`)
 
 A scene (`Scene`) is plain data, saved as JSON (`Assets/Scenes/*.scene`). Its objects (`SceneObject`,
 1024 at most) carry:
 
 - a transform: position, Euler angles in degrees (R = Rz·Ry·Rx), scale;
-- what is drawn: a model, an **editable mesh** or a sprite;
+- what is drawn: a model, an **editable mesh**, a sprite or a [tilemap](Tilemaps);
 - the [animation](Animation) a model plays: clip, speed, start, loop;
 - a material that can override the model's: a material asset, or its own values;
 - a light: point or spot, color, intensity, range, cone, shadows, and its mode (realtime, mixed, baked);
@@ -128,6 +133,12 @@ it's saved: a scene reopens where it was left.
 
 A model's path is relative to the project's root, like every asset. It can lead out of the project
 (`../../resources/...`): that's how the [demo scenes](Demo-Scenes) use assets too large to copy.
+
+### Drawing a scene (`scene_render`)
+
+`scene_render_prepare()` gathers what a view of the scene shows (models, meshes, sprites, tilemaps, lights, baked
+lighting), then `scene_render_draw()` draws it, with the render path of the settings. The editor's view, its reflection
+probe captures and the standalone games all use it.
 
 ### Playing a scene (`scene_runtime`)
 

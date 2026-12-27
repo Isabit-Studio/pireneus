@@ -9,7 +9,8 @@ The engine follows [Orthodox C++](https://bkaradzic.github.io/posts/orthodoxc++/
   - `tinyexr_impl.cpp`;
   - the UWP backend (C++/WinRT);
   - `pireneus_imgui.cpp`.
-- **The tools** (launcher, editor) are simple, C-like C++.
+- **What the tools do is C too** (`editor/authoring/`, `editor/build-tool/`). Their UI (`editor/app/`, the examples'
+  launcher) is simple, C-like C++.
   - No advanced templates, no exceptions, no RTTI, no heavy STL.
   - Plain structs, arrays and free functions.
 - **No abstraction without a real need.** The RHI is a struct of function pointers, and modules expose

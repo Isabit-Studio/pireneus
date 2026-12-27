@@ -34,53 +34,58 @@ endif()
 set(PIRENEUS_RENDERER "dx12" CACHE STRING "Default rendering backend: vulkan, dx12 (Windows only), metal (macOS only)")
 set_property(CACHE PIRENEUS_RENDERER PROPERTY STRINGS vulkan dx12 metal)
 
+# Off : only the engine and the standalone runtime (runtime/), with only what they need : no importers, no Dear ImGui,
+# no shader compiler. Games are made by the editor, or by pireneus-build.
+option(PIRENEUS_BUILD_EDITOR "Build the editor, the asset compiler and the examples" ON)
+
 # Export compile commands for tools like clangd
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Every program goes to the same folder, with the shaders and resources they share. The editor finds the runtime there.
+set(PIRENEUS_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin/$<CONFIG>)
+
 include(cmake/pireneus_shaders.cmake)
+include(cmake/pireneus_program.cmake)
 
 # Include third-party libraries
 add_subdirectory(third-parties)
 
+# The engine's runtime : everything a standalone game needs, and nothing else. It knows no file format but its own
+# packs' (src/assets/pak.h) : importing, baking and editing are editor/authoring's.
 add_library(pireneus STATIC
+    src/renderer/renderer.c
     src/renderer/sprite_batch.c
     src/renderer/render3d/render3d.c
     src/renderer/render3d/forward_plus.c
     src/renderer/render3d/deferred_plus.c
     src/renderer/render3d/render3d_lights.c
     src/renderer/render3d/render3d_gi.c
-    src/renderer/render3d/render3d_debug.c
     src/renderer/render3d/render3d_culling.c
     src/renderer/render3d/render3d_skinning.c
     src/renderer/render3d/environment.c
-    src/renderer/render3d/pbr_texture.c
     src/renderer/render2d/render2d.c
-    src/bake/bake.c
-    src/assets/hdr_image.c
-    src/assets/tinyexr_impl.cpp
-    src/assets/asset_database.c
-    src/assets/material.c
+    src/bake/bake_data.c
+    src/assets/assets.c
+    src/assets/pak.c
     src/audio/audio.c
     src/physics/physics.c
-    src/project/project.c
+    src/project/project_settings.c
     src/scene/scene.c
+    src/scene/scene_view.c
+    src/scene/scene_render.c
+    src/scene/scene_lighting.c
+    src/scene/scene_tilemap.c
     src/scene/scene_runtime.c
     src/scene/scene_animation.c
-    src/json/json.c
     src/tiled/tiled_map.c
     src/tiled/tiled_map_render.c
-    src/model/model.c
-    src/model/model_rig.c
     src/animation/animation.c
     src/jobs/jobs.c
-    src/meshedit/edit_mesh.c
-    src/meshedit/edit_mesh_gpu.c
     src/platforms/platforms_system.c
 )
 
 target_include_directories(pireneus PUBLIC ${PIRENEUS_THIRDPARTIES_INCLUDES} src)
-target_link_libraries(pireneus PUBLIC SDL3-static SDL3_image::SDL3_image SDL3_mixer::SDL3_mixer miniz box2d box3d)
-target_link_libraries(pireneus PRIVATE ufbx cgltf tinyexr)
+target_link_libraries(pireneus PUBLIC SDL3-static SDL3_mixer::SDL3_mixer box2d box3d PRIVATE lz4)
 
 # Enables DEBUG_LOG() (see src/debug.h) throughout the engine and the examples, in Debug builds only.
 target_compile_definitions(pireneus PUBLIC $<$<CONFIG:Debug>:DEBUG>)
@@ -90,7 +95,6 @@ target_compile_definitions(pireneus PUBLIC $<$<CONFIG:Debug>:DEBUG>)
 # Windows, where d3d12.h/dxgi1_6.h and the d3d12/dxgi/dxguid import libs exist, and Metal only on macOS.
 # They, plus src/renderer/renderer.c (the runtime dispatch layer), are compiled into the same binary :
 # PIRENEUS_RENDERER above only picks the default.
-target_sources(pireneus PRIVATE src/renderer/renderer.c)
 
 if(PIRENEUS_UWP)
     target_sources(pireneus PRIVATE src/platforms/uwp/uwp_platform.cpp src/platforms/uwp/uwp_audio.cpp)
@@ -131,12 +135,11 @@ else()
     target_compile_definitions(pireneus PRIVATE PIRENEUS_DEFAULT_RENDERER="vulkan")
 endif()
 
-# Dear ImGui integration (src/imgui) : a separate library, so only the tools that actually use
-# ImGui link it, rather than every program built on the engine.
-add_library(pireneus_imgui STATIC src/imgui/pireneus_imgui.cpp)
-target_link_libraries(pireneus_imgui PUBLIC pireneus imgui)
+# What standalone games are made of : this program, and a pack.
+add_subdirectory(runtime)
 
-pireneus_compile_shaders()
-
-# Every example, in one executable with a Dear ImGui menu.
-add_subdirectory(examples)
+if(PIRENEUS_BUILD_EDITOR)
+    pireneus_compile_shaders()
+    add_subdirectory(editor)
+    add_subdirectory(examples)
+endif()

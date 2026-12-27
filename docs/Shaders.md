@@ -33,8 +33,8 @@ both backends:
   `<SPIR-V name without .spv>.metal`. The Metal backend compiles that source at runtime, so Xcode's
   optional Metal Toolchain (which the offline `metal` compiler needs) isn't required.
 
-`pireneus_copy_shaders(<target>)` copies the result next to an executable, on every build (a change to
-shaders alone is deployed too). Every entry point depends on every `.slang` file, since they include
+The result is copied to `bin/<config>/shaders`, next to the programs, on every build (a change to shaders alone
+is deployed too). A [standalone game](Standalone-Games) has its platform's shaders in its pack instead. Every entry point depends on every `.slang` file, since they include
 each other.
 
 To add an entry point, add a line to `PIRENEUS_SHADER_ENTRY_POINTS`:

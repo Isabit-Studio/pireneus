@@ -41,13 +41,20 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ```
 
-The result is `build/examples/pireneus-examples.exe`, with the compiled `shaders/` and the
-`resources/` copied next to it.
+Every program is written to `build/bin/<Config>/` (here `build/bin/Debug/`), next to the compiled `shaders/` and the
+`resources/`:
+
+| Program | |
+| --- | --- |
+| `pireneus-editor` | The [editor](Editor) |
+| `pireneus-build` | Makes [standalone games](Standalone-Games) from the command line |
+| `pireneus-runtime` | The standalone runtime, copied into every game. It needs a pack to run. |
+| `pireneus-examples` | The [examples](Examples) |
 
 The configuration works differently depending on the generator:
 
 - **Visual Studio** (no `-G`): pick the configuration at build time
-  (`cmake --build build --config Release`). The executable is in `build/examples/<Config>/`.
+  (`cmake --build build --config Release`).
 - **Ninja**: `--config` is ignored, so use one build folder per configuration.
 
 ### CMake options
@@ -55,6 +62,7 @@ The configuration works differently depending on the generator:
 | Option | Default | Effect |
 | --- | --- | --- |
 | `PIRENEUS_RENDERER` | `dx12` | Backend selected by default at startup (`vulkan` or `dx12`). Both are always compiled on Windows. On macOS, Metal unless this is `vulkan`. |
+| `PIRENEUS_BUILD_EDITOR` | `ON` | Off: only the engine and the standalone runtime, with only the dependencies they need. |
 | `PIRENEUS_UWP` | `OFF` | UWP build, see [UWP](UWP). |
 
 In Debug, the `DEBUG` macro is defined for the whole engine, which turns `DEBUG_LOG()` on
@@ -63,23 +71,24 @@ In Debug, the `DEBUG` macro is defined for the whole engine, which turns `DEBUG_
 ## Running
 
 ```bash
-build/examples/pireneus-examples.exe
+build/bin/Debug/pireneus-editor.exe
 ```
 
 1. On Windows, a dialog first asks for the graphics backend. Enter, Escape or closing the dialog picks
    the default.
-2. The main menu opens. Create or open a project (which opens the editor), or start an
-   [example](Examples).
+2. The hub opens: create or open a project.
+
+`pireneus-examples` works the same, with a menu of [examples](Examples).
 
 | Argument / variable | Effect |
 | --- | --- |
-| `--project <folder>` | Opens this project in the editor |
-| `--example <id>` or `PIRENEUS_EXAMPLE=<id>` | Starts an example directly |
+| `pireneus-editor --project <folder>` | Opens this project directly |
+| `pireneus-examples --example <id>` or `PIRENEUS_EXAMPLE=<id>` | Starts an example directly |
 | `PIRENEUS_RENDERER=vulkan`, `dx12` or `metal` | Picks the backend without the dialog (handy for scripts) |
 
-Files the executable writes:
+Files they write:
 
-- Each example saves its window layout to `imgui_<id>.ini`, next to the executable.
+- Window layouts, next to the executable: `imgui_editor.ini`, `imgui_hub.ini`, and `imgui_<id>.ini` for each example.
 - Recent projects are saved to `recent_projects.json`, in the user's data folder
   (`%APPDATA%\Pireneus\Engine\` on Windows, `~/.local/share/Pireneus/Engine/` on Linux).
 
