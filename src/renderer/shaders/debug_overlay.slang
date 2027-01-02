@@ -162,11 +162,11 @@ float3 probe_color(Frame frame, ProbeVaryings input, float3 n, float3 direction)
 
         if (inputs.w == SHOW_VALIDITY)
         {
-            return lerp(float3(0.9, 0.03, 0.02), float3(0.05, 0.6, 0.1), saturate(f16tof32(validity_sun & 0xFFFFu))) * relief;
+            return lerp(float3(0.9, 0.03, 0.02), float3(0.05, 0.6, 0.1), saturate(unpackHalf2x16ToFloat(validity_sun).x)) * relief;
         }
 
         // The light of a probe buried in geometry isn't its own, but its neighbors' (or none).
-        if (f16tof32(validity_sun & 0xFFFFu) <= PROBE_BURIED_VALIDITY)
+        if (unpackHalf2x16ToFloat(validity_sun).x <= PROBE_BURIED_VALIDITY)
         {
             return float3(0.8, 0.02, 0.02) * relief;
         }
@@ -178,7 +178,7 @@ float3 probe_color(Frame frame, ProbeVaryings input, float3 n, float3 direction)
 
         if (inputs.w == SHOW_SUN)
         {
-            float sun = f16tof32(validity_sun >> 16);
+            float sun = unpackHalf2x16ToFloat(validity_sun).y;
             return float3(sun, sun, sun) * relief;
         }
 

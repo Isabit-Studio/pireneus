@@ -168,7 +168,7 @@ static uint32_t render_target_vertex_write_offset;
 static int rendering_to_target;
 
 static VkSemaphore image_available_semaphores[MAX_FRAMES_IN_FLIGHT];
-static VkSemaphore render_finished_semaphores[MAX_FRAMES_IN_FLIGHT];
+static VkSemaphore* render_finished_semaphores; // one per swapchain image, see create_present_semaphores()
 static VkFence in_flight_fences[MAX_FRAMES_IN_FLIGHT];
 static uint32_t current_frame;
 static uint32_t current_image_index;
@@ -942,6 +942,26 @@ static int create_swapchain(void)
     vkGetSwapchainImagesKHR(device, swapchain, &swapchain_image_count, NULL);
     swapchain_images = SDL_malloc(sizeof(VkImage) * swapchain_image_count);
     vkGetSwapchainImagesKHR(device, swapchain, &swapchain_image_count, swapchain_images);
+
+    return 1;
+}
+
+// One per swapchain image, not per frame in flight : the presentation waits for it, and no fence tells when it's
+// done. Only acquiring the same image again does.
+static int create_present_semaphores(void)
+{
+    VkSemaphoreCreateInfo semaphore_create_info = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+
+    render_finished_semaphores = SDL_calloc(swapchain_image_count, sizeof(VkSemaphore));
+
+    for (uint32_t i = 0; i < swapchain_image_count; i++)
+    {
+        if (vkCreateSemaphore(device, &semaphore_create_info, NULL, &render_finished_semaphores[i]) != VK_SUCCESS)
+        {
+            printf("Could not create a Vulkan presentation semaphore.\n");
+            return 0;
+        }
+    }
 
     return 1;
 }
@@ -1741,7 +1761,6 @@ static int create_sync_objects(void)
     for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
     {
         if (vkCreateSemaphore(device, &semaphore_create_info, NULL, &image_available_semaphores[i]) != VK_SUCCESS ||
-            vkCreateSemaphore(device, &semaphore_create_info, NULL, &render_finished_semaphores[i]) != VK_SUCCESS ||
             vkCreateFence(device, &fence_create_info, NULL, &in_flight_fences[i]) != VK_SUCCESS)
         {
             printf("Could not create the Vulkan synchronization objects.\n");
@@ -2341,6 +2360,13 @@ static void cleanup_swapchain(void)
 
     vkDestroySwapchainKHR(device, swapchain, NULL);
     swapchain = VK_NULL_HANDLE;
+
+    for (uint32_t i = 0; i < swapchain_image_count; i++)
+    {
+        vkDestroySemaphore(device, render_finished_semaphores[i], NULL);
+    }
+    SDL_free(render_finished_semaphores);
+    render_finished_semaphores = NULL;
 }
 
 static int recreate_swapchain(void)
@@ -2356,11 +2382,22 @@ static int recreate_swapchain(void)
         SDL_Delay(10);
     }
 
+    // On Windows, a minimized window keeps its size for SDL, but its surface has none, and a swapchain can't be empty :
+    // the old one stays until the window is back. The delay replaces the wait for the screen, as nothing is presented.
+    VkSurfaceCapabilitiesKHR capabilities;
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device, surface, &capabilities);
+
+    if (capabilities.currentExtent.width == 0 || capabilities.currentExtent.height == 0)
+    {
+        SDL_Delay(10);
+        return 0;
+    }
+
     vkDeviceWaitIdle(device);
 
     cleanup_swapchain();
 
-    if (!create_swapchain() || !create_image_views() || !create_framebuffers())
+    if (!create_swapchain() || !create_present_semaphores() || !create_image_views() || !create_framebuffers())
     {
         return 0;
     }
@@ -2512,7 +2549,7 @@ int vulkan_create_renderer(Window* target_window)
 
     create_timestamp_queries();
 
-    if (!create_swapchain())
+    if (!create_swapchain() || !create_present_semaphores())
     {
         return 0;
     }
@@ -3052,7 +3089,7 @@ void vulkan_end_frame(void)
         .commandBufferCount = 1,
         .pCommandBuffers = &current_command_buffer,
         .signalSemaphoreCount = 1,
-        .pSignalSemaphores = &render_finished_semaphores[current_frame]
+        .pSignalSemaphores = &render_finished_semaphores[current_image_index]
     };
 
     if (vkQueueSubmit(graphics_queue, 1, &submit_info, in_flight_fences[current_frame]) != VK_SUCCESS)
@@ -3069,7 +3106,7 @@ void vulkan_end_frame(void)
     VkPresentInfoKHR present_info = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
         .waitSemaphoreCount = 1,
-        .pWaitSemaphores = &render_finished_semaphores[current_frame],
+        .pWaitSemaphores = &render_finished_semaphores[current_image_index],
         .swapchainCount = 1,
         .pSwapchains = &swapchain,
         .pImageIndices = &current_image_index
@@ -3132,7 +3169,6 @@ void vulkan_destroy_renderer(void)
 
     for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
     {
-        vkDestroySemaphore(device, render_finished_semaphores[i], NULL);
         vkDestroySemaphore(device, image_available_semaphores[i], NULL);
         vkDestroyFence(device, in_flight_fences[i], NULL);
 

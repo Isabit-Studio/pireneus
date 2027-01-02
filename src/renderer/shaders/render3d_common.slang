@@ -771,9 +771,11 @@ struct ProbeSample
     float weight;      // 0 : outside the volume, the rest is meaningless
 };
 
+// Not f16tof32() : to SPIR-V, Slang turns it into 16-bit types, hence the Int16 and Float16 capabilities, whose
+// device features not every GPU has. This one is a plain instruction, that Vulkan always has.
 float4 unpack_halves(uint2 packed)
 {
-    return float4(f16tof32(packed.x & 0xFFFFu), f16tof32(packed.x >> 16), f16tof32(packed.y & 0xFFFFu), f16tof32(packed.y >> 16));
+    return float4(unpackHalf2x16ToFloat(packed.x), unpackHalf2x16ToFloat(packed.y));
 }
 
 // The finest brick at a point.
@@ -881,7 +883,7 @@ ProbeSample sample_probes(Frame frame, float3 world, float3 n)
         // A probe behind the surface counts little (as for realtime GI) : it may be on a wall's other side.
         float3 to_probe = normalize(biased + (float3(corner) - fine) * spacing - world + 1e-5);
         float wrap = (dot(to_probe, n) + 1.0) * 0.5;
-        float w = w3.x * w3.y * w3.z * (wrap * wrap + 0.05) * f16tof32(validity_sun & 0xFFFFu);
+        float w = w3.x * w3.y * w3.z * (wrap * wrap + 0.05) * unpackHalf2x16ToFloat(validity_sun).x;
 
         if (w <= 0.0)
         {
@@ -892,7 +894,7 @@ ProbeSample sample_probes(Frame frame, float3 world, float3 n)
         uint4 b_sky = g_buffers[buffer].Load4(offset + 16u);
         s.irradiance += float3(dot(unpack_halves(rg.xy), basis), dot(unpack_halves(rg.zw), basis), dot(unpack_halves(b_sky.xy), basis)) * w;
         s.sky += dot(unpack_halves(b_sky.zw), basis) * w;
-        s.sun += f16tof32(validity_sun >> 16) * w;
+        s.sun += unpackHalf2x16ToFloat(validity_sun).y * w;
         s.weight += w;
     }
 
@@ -921,7 +923,7 @@ float probe_validity(Frame frame, ProbeBrick brick)
         int3 corner = base + int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
         float3 w3 = lerp(1.0 - t, t, float3(corner - base));
         uint offset = frame.probe_layout.z + (brick.index * BRICK_PROBES + uint((corner.z * 4 + corner.y) * 4 + corner.x)) * PROBE_SIZE;
-        sum += w3.x * w3.y * w3.z * f16tof32(g_buffers[frame.probe_grid.w].Load(offset + 32u) & 0xFFFFu);
+        sum += w3.x * w3.y * w3.z * unpackHalf2x16ToFloat(g_buffers[frame.probe_grid.w].Load(offset + 32u)).x;
     }
 
     return saturate(sum);
