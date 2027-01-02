@@ -22,7 +22,7 @@ void scene_tilemap_add(const SceneObject* object, const TiledMap* map, Texture* 
     const SceneView* view, uint32_t layer_mask);
 
 // Where a ray meets the map's plane, in tiles from its top left corner (it may be out of the map). 0 : it doesn't.
-int scene_tilemap_raycast(const SceneObject* object, const TiledMap* map, Vec3 origin, Vec3 direction, float out_tile[2]);
+int scene_tilemap_raycast(const SceneObject* object, const TiledMap* map, WorldPos origin, Vec3 direction, float out_tile[2]);
 
 #ifdef __cplusplus
 }

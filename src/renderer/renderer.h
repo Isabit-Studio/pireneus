@@ -42,13 +42,16 @@ void wait_renderer_idle(void);
 int begin_frame(void); // acquires the next frame; returns 0 if the frame should be skipped, 1 otherwise
 void end_frame(void);  // submits and presents the frame started by begin_frame
 
+// Resources can be created and destroyed at any time, even while a frame is being recorded : nothing waits for the GPU
+// (but textures on Metal, as they're filled). They're filled before the next frame is drawn ; what's destroyed only
+// goes once the GPU is done with it.
 void destroy_texture(Texture*);
 Texture* white_texture(void); // a built-in 1x1 opaque white texture, for drawing untextured shapes
 void texture_get_size(Texture* texture, int* out_width, int* out_height);
 
 // Creates a texture from raw, tightly packed RGBA8 pixels (width * height * 4 bytes, top row first) : the engine
-// itself reads no image file (the editor's importers do, see editor/authoring/assets/image_file.h). Must not be called between begin_frame()/end_frame(). NULL
-// on failure ; released with destroy_texture() like any other texture.
+// itself reads no image file (the editor's importers do, see editor/authoring/assets/image_file.h). NULL on failure ;
+// released with destroy_texture() like any other texture.
 Texture* create_texture_from_pixels(const void* rgba_pixels, int width, int height);
 
 // A fixed-size offscreen color target, e.g. for rendering a whole scene at a low, fixed internal
@@ -95,7 +98,7 @@ typedef struct
 typedef struct Mesh Mesh; // opaque static GPU geometry (vertices + 32-bit indices)
 
 Mesh* create_mesh(const MeshVertex* vertices, int vertex_count, const uint32_t* indices, int index_count); // NULL on failure
-void destroy_mesh(Mesh*); // the GPU must be done with it (e.g. after wait_renderer_idle())
+void destroy_mesh(Mesh*);
 
 // Restricts subsequent draw_vertices() calls to the (x, y, width, height) pixel rectangle of the
 // current pass (window or render target), e.g. for clipped UI. Every begin_frame() and

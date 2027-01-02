@@ -186,7 +186,7 @@ GpuBuffer* gpu_create_buffer(const void* data, size_t size);
 #define GPU_MAX_FRAMES_IN_FLIGHT 2
 GpuBuffer* gpu_create_dynamic_buffer(size_t size, void** out_mapped); // NULL on failure
 
-void gpu_destroy_buffer(GpuBuffer* buffer); // the GPU must be done with it
+void gpu_destroy_buffer(GpuBuffer* buffer);
 uint32_t gpu_buffer_index(GpuBuffer* buffer);
 
 // A mesh's vertices (MeshVertex array) and 32-bit indices, as bindless buffers.

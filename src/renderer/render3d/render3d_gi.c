@@ -4,7 +4,8 @@
 //
 // Per frame : the scene's acceleration structure ; a pass tracing every probe's rays (one texel each) ;
 // a pass integrating them into each probe's spherical harmonics, blended over the previous frames'
-// (ping-pong targets). The grid stays put while the scene fits in it ; moved, it keeps its history.
+// (ping-pong targets). The grid stays put while the scene fits in it ; moved, it keeps its history. In a world that's
+// never there whole (Render3DCamera::gi_distance), it's what's around the camera that has to fit.
 
 #include "renderer/render3d/render3d_internal.h"
 
@@ -27,7 +28,7 @@ static int current;
 static int history_valid;
 static int grid[3];
 static int rays;
-static float origin[3];
+static double origin[3];         // in the world : frames may not have the same
 static float spacing;
 static float requested_spacing; // the quality's, before choose_grid() made it coarser
 static int shift[3];             // how many cells the grid moved this frame
@@ -104,11 +105,13 @@ int r3_gi_available(void)
     return trace_pipeline && update_pipeline;
 }
 
-// What the grid must cover : everything drawn (its boxes).
-static void scene_bounds(float lo[3], float hi[3])
+// What the grid must cover, in the world : everything drawn (its boxes).
+static void scene_bounds(double out_lo[3], double out_hi[3])
 {
-    lo[0] = lo[1] = lo[2] = 1e30f;
-    hi[0] = hi[1] = hi[2] = -1e30f;
+    float lo[3] = { 1e30f, 1e30f, 1e30f };
+    float hi[3] = { -1e30f, -1e30f, -1e30f };
+    double frame_origin[3];
+    world_to_array(r3.camera.origin, frame_origin);
 
     for (int i = 0; i < r3.draw_count; i++)
     {
@@ -134,31 +137,46 @@ static void scene_bounds(float lo[3], float hi[3])
             hi[a] = 5.0f;
         }
     }
+
+    for (int a = 0; a < 3; a++)
+    {
+        out_lo[a] = frame_origin[a] + lo[a];
+        out_hi[a] = frame_origin[a] + hi[a];
+    }
+}
+
+// Or a box around the camera, always as large : `part` of it. There's less to light above and below than all around.
+static void camera_bounds(float part, double out_lo[3], double out_hi[3])
+{
+    double eye[3];
+    world_to_array(world_add(r3.camera.origin, r3.camera.eye), eye);
+
+    for (int a = 0; a < 3; a++)
+    {
+        double half = (double)(r3.camera.gi_distance * part * (a == 1 ? 0.4f : 1.0f));
+        out_lo[a] = eye[a] - half;
+        out_hi[a] = eye[a] + half;
+    }
 }
 
 // The grid : over those bounds and a cell more on every side (things can move a little without the grid
 // following), at the quality's spacing, coarser if it would be too big.
-static void choose_grid(const float bounds_lo[3], const float bounds_hi[3], int out_grid[3], float out_origin[3], float* out_spacing)
+static void choose_grid(const double bounds_lo[3], const double bounds_hi[3], int out_grid[3], double out_origin[3], float* out_spacing)
 {
     float s = SDL_max(0.25f, r3.quality.gi_spacing);
-    float lo[3], hi[3];
 
     for (;;)
     {
-        for (int a = 0; a < 3; a++)
-        {
-            lo[a] = bounds_lo[a] - s;
-            hi[a] = bounds_hi[a] + s;
-        }
-
         long long total = 1;
         int fits = 1;
 
         for (int a = 0; a < 3; a++)
         {
-            out_grid[a] = SDL_clamp((int)SDL_ceilf((hi[a] - lo[a]) / s) + 2, 2, MAX_PER_AXIS);
+            // A little less than that : the same size must always give the same grid, wherever it is.
+            float size = (float)(bounds_hi[a] - bounds_lo[a]) + s * 1.999f;
+            out_grid[a] = SDL_clamp((int)SDL_ceilf(size / s) + 2, 2, MAX_PER_AXIS);
             total *= out_grid[a];
-            fits &= (float)(out_grid[a] - 2) * s >= hi[a] - lo[a] - s * 0.01f;
+            fits &= (float)(out_grid[a] - 2) * s >= size - s * 0.01f;
         }
 
         if (fits && total <= MAX_PROBES)
@@ -172,7 +190,7 @@ static void choose_grid(const float bounds_lo[3], const float bounds_hi[3], int 
     // Snapped to the spacing : a grid that moves moves by whole cells, and keeps its history.
     for (int a = 0; a < 3; a++)
     {
-        out_origin[a] = SDL_floorf((lo[a] - s * 0.5f) / s) * s;
+        out_origin[a] = SDL_floor((bounds_lo[a] - (double)s * 1.5) / (double)s) * (double)s;
     }
 
     *out_spacing = s;
@@ -183,8 +201,19 @@ static void choose_grid(const float bounds_lo[3], const float bounds_hi[3], int 
 // (shifted). Only a new size starts again from nothing.
 static int ensure_targets(void)
 {
-    float lo[3], hi[3];
-    scene_bounds(lo, hi);
+    int around_camera = r3.camera.gi_distance > 0.0f;
+    double lo[3], hi[3];
+
+    // Around the camera, what must stay inside is smaller than the grid : it moves once in a while, not at every step.
+    if (around_camera)
+    {
+        camera_bounds(0.7f, lo, hi);
+    }
+    else
+    {
+        scene_bounds(lo, hi);
+    }
+
     int new_rays = SDL_clamp(r3.quality.gi_rays, 16, 256);
     float wanted_spacing = SDL_max(0.25f, r3.quality.gi_spacing);
     shift[0] = shift[1] = shift[2] = 0;
@@ -195,7 +224,7 @@ static int ensure_targets(void)
 
         for (int a = 0; a < 3; a++)
         {
-            inside &= lo[a] >= origin[a] && hi[a] <= origin[a] + (float)(grid[a] - 1) * spacing;
+            inside &= lo[a] >= origin[a] && hi[a] <= origin[a] + (double)(grid[a] - 1) * (double)spacing;
         }
 
         if (inside)
@@ -204,8 +233,13 @@ static int ensure_targets(void)
         }
     }
 
+    if (around_camera)
+    {
+        camera_bounds(1.0f, lo, hi);
+    }
+
     int new_grid[3];
-    float new_origin[3];
+    double new_origin[3];
     float new_spacing;
     choose_grid(lo, hi, new_grid, new_origin, &new_spacing);
 
@@ -213,7 +247,8 @@ static int ensure_targets(void)
     {
         for (int a = 0; a < 3; a++)
         {
-            shift[a] = (int)SDL_roundf((new_origin[a] - origin[a]) / spacing);
+            double cells = (new_origin[a] - origin[a]) / (double)spacing;
+            shift[a] = (int)SDL_round(SDL_clamp(cells, -1024.0, 1024.0)); // further than the grid is wide : no history left
         }
 
         SDL_memcpy(origin, new_origin, sizeof(origin));
@@ -270,7 +305,10 @@ int r3_gi_prepare(R3Frame* frame)
         return 0;
     }
 
-    SDL_memcpy(frame->gi_origin, origin, sizeof(origin));
+    Vec3 corner = world_sub(world_from_array(origin), r3.camera.origin);
+    frame->gi_origin[0] = corner.x;
+    frame->gi_origin[1] = corner.y;
+    frame->gi_origin[2] = corner.z;
     frame->gi_origin[3] = spacing;
     frame->gi_grid[0] = (uint32_t)grid[0];
     frame->gi_grid[1] = (uint32_t)grid[1];

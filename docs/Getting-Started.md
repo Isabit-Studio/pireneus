@@ -70,6 +70,7 @@ The configuration works differently depending on the generator:
 | --- | --- | --- |
 | `PIRENEUS_RENDERER` | `dx12` | Backend selected by default at startup (`vulkan` or `dx12`). Both are always compiled on Windows. On macOS, Metal unless this is `vulkan`. |
 | `PIRENEUS_BUILD_EDITOR` | `ON` | Off: only the engine and the standalone runtime, with only the dependencies they need. |
+| `PIRENEUS_BUILD_TESTS` | `OFF` | The tests (`tests/`), to run with `ctest`. |
 | `PIRENEUS_UWP` | `OFF` | UWP build, see [UWP](UWP). |
 | `PIRENEUS_SCRIPTS` | | The `Scripts` folder of a project, to link its [scripts](Scripting) into `pireneus-runtime` (UWP). Elsewhere, `pireneus-build` does it. |
 

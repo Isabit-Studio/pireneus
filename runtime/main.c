@@ -7,9 +7,17 @@
 //     game --scene <path>         from another of its scenes
 //     game --pack <file>          another pack
 //     game --frames <count>       quits after that many frames, and prints how long they took : for tests and benchmarks
+//     game --headless             a server : the same simulation without a window, a picture or sounds, at the physics'
+//                                 rate, until Ctrl+C. What it's loaded around is up to the scripts (engine->world.set_source) ;
+//                                 with --frames, as fast as it goes
 
 #include <SDL3/SDL.h>
+#include <signal.h>
 #include <stdio.h>
+
+#if defined(_WIN32) && !defined(PIRENEUS_UWP)
+#include <windows.h>
+#endif
 
 #include "assets/pak.h"
 #include "audio/audio.h"
@@ -26,14 +34,18 @@
 #include "script/script_registry.h"
 
 #define MAX_FRAME_TIME 0.1f // a slower frame slows the game down, rather than making it jump
+#define MAX_SERVER_DELAY 0.25 // seconds : a server that's later than that doesn't catch up with the clock anymore
 
 static const PakGame* game;
 static Scene scene;
 static char scene_path[SCENE_PATH_SIZE];
+static WorldPos view_origin; // it follows the camera
 static Uint64 last_time;
 static int mouse_released; // Escape gives the mouse back to the player, when a script has it (and takes it again)
 static int mouse_captured;
 static int escape_was_down;
+static int headless;
+static volatile sig_atomic_t interrupted;
 
 // What a script chose, or where the scene was last seen from in the editor.
 static void find_camera(SceneCamera* camera)
@@ -44,15 +56,16 @@ static void find_camera(SceneCamera* camera)
     }
 
     SDL_zerop(camera);
-    Vec3 target = vec3(scene.view_target[0], scene.view_target[1], scene.view_target[2]);
+    WorldPos target = world_from_array(scene.view_target);
     float distance = scene.has_view ? scene.view_distance : 10.0f;
     int is_2d = game->settings.render_path == RENDER_PATH_2D;
 
     camera->target = target;
-    camera->eye = is_2d ? vec3(target.x, target.y, target.z + distance) :
+    camera->eye = is_2d ? world_pos(target.x, target.y, target.z + distance) :
         scene_view_orbit(target, scene.view_yaw, scene.has_view ? scene.view_pitch : 0.3f, distance);
     camera->orthographic = is_2d;
     camera->half_height = distance * 0.5f;
+    camera->view_distance = scene.partition.view_distance;
 }
 
 static void capture_mouse(void)
@@ -86,7 +99,7 @@ static int play_scene(const char* path)
     }
 
     SDL_strlcpy(scene_path, path, sizeof(scene_path));
-    return scene_runtime_start(&scene, scene_path, &game->settings);
+    return scene_runtime_start(&scene, scene_path, &game->settings, pak_scene_world());
 }
 
 // What the scripts asked for, during the last frame. 0 : to stop there.
@@ -175,9 +188,19 @@ static void frame(void)
     SceneView view;
     const float area[4] = { 0.0f, 0.0f, (float)width, (float)height };
     find_camera(&camera);
-    scene_view_compute(&view, &camera, area, width, height);
+    world_follow_origin(&view_origin, camera.eye);
+    scene_view_compute(&view, &camera, view_origin, area, width, height);
     scene_runtime_set_view(&view);
-    scene_render_prepare(&scene, &game->settings, &view, scene_runtime_changed() ? SCENE_RENDER_LIVE : 0);
+
+    const int* changed = NULL;
+    int changed_count = scene_runtime_changes(&changed);
+
+    if (changed_count > 0)
+    {
+        scene_render_touch(changed, changed_count);
+    }
+
+    scene_render_prepare(&scene, &game->settings, &view, changed_count < 0 ? SCENE_RENDER_LIVE : 0);
 
     if (begin_frame())
     {
@@ -186,17 +209,118 @@ static void frame(void)
     }
 }
 
+static void print_frames(int count, Uint64 duration, Uint64 worst)
+{
+    double to_ms = 1000.0 / (double)SDL_GetPerformanceFrequency();
+    printf("%d frames, %.3f ms each, %.3f ms at worst.\n", count, (double)duration * to_ms / (double)count, (double)worst * to_ms);
+
+    if (scene_streaming_active())
+    {
+        SceneStreamingStats stats;
+        scene_streaming_stats(&stats);
+        printf("World : %d cells in, %d on their way, %d objects, %d remembered ; streaming took %.3f ms at worst.\n", stats.cells_in,
+            stats.cells_loading, stats.objects, stats.remembered, stats.worst_ms);
+    }
+}
+
 static int fail(const char* message)
 {
     printf("%s\n", message);
 
     // No console to read it in.
-    if (!SDL_getenv("PIRENEUS_HEADLESS"))
+    if (!headless && !SDL_getenv("PIRENEUS_HEADLESS"))
     {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, game ? game->name : "Pireneus", message, NULL);
     }
 
     return 1;
+}
+
+static void interrupt(int number)
+{
+    (void)number;
+    interrupted = 1;
+}
+
+// A game isn't a console program on Windows : its server joins the one it's started from, for Ctrl+C, and writes into it
+// unless it's told where to.
+static void open_console(void)
+{
+#if defined(_WIN32) && !defined(PIRENEUS_UWP)
+    HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+
+    if (AttachConsole(ATTACH_PARENT_PROCESS) && (!output || output == INVALID_HANDLE_VALUE))
+    {
+        FILE* ignored;
+        freopen_s(&ignored, "CONOUT$", "w", stdout);
+        freopen_s(&ignored, "CONOUT$", "w", stderr);
+    }
+#endif
+}
+
+// Steps of the physics' length, when the clock says so. Returns the program's exit code.
+static int run_server(const char* start_scene, int step_limit)
+{
+    const float step = 1.0f / (float)SDL_max(1, game->settings.physics_rate);
+    const Uint64 frequency = SDL_GetPerformanceFrequency();
+    RuntimeInput input;
+    SDL_zero(input);
+    pak_set_headless(1);
+
+    if (!play_scene(start_scene))
+    {
+        return fail("The game's first scene can't be loaded.");
+    }
+
+    signal(SIGINT, interrupt);
+    signal(SIGTERM, interrupt);
+    printf("Server : '%s', %d steps per second.\n", start_scene, game->settings.physics_rate);
+    fflush(stdout);
+
+    Uint64 first = SDL_GetPerformanceCounter();
+    Uint64 busy = 0;
+    Uint64 worst = 0;
+    double due = 0.0; // seconds since `first`
+    int steps = 0;
+
+    while (!interrupted && (step_limit <= 0 || steps < step_limit))
+    {
+        const int* changed;
+        Uint64 begin = SDL_GetPerformanceCounter();
+        scene_runtime_update(&input, step);
+        scene_animation_update(&scene, step * scene_runtime_time_scale());
+        scene_runtime_changes(&changed); // nothing is drawn
+        steps++;
+
+        if (!follow_scripts())
+        {
+            break;
+        }
+
+        Uint64 end = SDL_GetPerformanceCounter();
+        busy += end - begin;
+        worst = SDL_max(worst, end - begin);
+        due += step;
+
+        double ahead = due - (double)(end - first) / (double)frequency;
+
+        if (step_limit <= 0 && ahead > 0.0)
+        {
+            SDL_DelayPrecise((Uint64)(ahead * 1e9));
+        }
+        else if (ahead < -MAX_SERVER_DELAY)
+        {
+            due -= ahead;
+        }
+    }
+
+    print_frames(SDL_max(1, steps), busy, worst);
+    scene_runtime_stop();
+    scene_animation_clear();
+    scripts_close();
+    pak_close();
+    jobs_shutdown();
+    return 0;
 }
 
 // On UWP, the platform layer owns the real entry point and calls this from its view's Run().
@@ -213,9 +337,17 @@ int main(int argc, char** argv)
     int frame_limit = 0;
     SDL_snprintf(pack, sizeof(pack), "%s%s", base_path ? base_path : "", PAK_FILE_NAME);
 
-    for (int i = 1; i + 1 < argc; i++)
+    for (int i = 1; i < argc; i++)
     {
-        if (SDL_strcmp(argv[i], "--scene") == 0)
+        if (SDL_strcmp(argv[i], "--headless") == 0)
+        {
+            headless = 1;
+        }
+        else if (i + 1 == argc)
+        {
+            break; // the others have a value
+        }
+        else if (SDL_strcmp(argv[i], "--scene") == 0)
         {
             start_scene = argv[++i];
         }
@@ -229,6 +361,15 @@ int main(int argc, char** argv)
         }
     }
 
+    if (headless)
+    {
+        ScriptHost host;
+        SDL_zero(host);
+        host.headless = 1;
+        scripts_set_host(&host);
+        open_console();
+    }
+
     game = pak_open(pack);
 
     if (!game)
@@ -239,6 +380,11 @@ int main(int argc, char** argv)
     if (!open_scripts())
     {
         return fail("The game's scripts can't be opened.");
+    }
+
+    if (headless)
+    {
+        return run_server(start_scene ? start_scene : game->startup_scene, frame_limit);
     }
 
     const ProjectSettings* settings = &game->settings;
@@ -290,6 +436,8 @@ int main(int argc, char** argv)
         last_time = SDL_GetPerformanceCounter();
 
         Uint64 first_frame = last_time;
+        Uint64 previous_frame = last_time;
+        Uint64 worst_frame = 0;
         int frames = 0;
 
         while (handle_events())
@@ -299,13 +447,19 @@ int main(int argc, char** argv)
             if (frames++ == 0)
             {
                 printf("First frame after %d ms.\n", (int)(SDL_GetTicks() - start));
-                first_frame = SDL_GetPerformanceCounter();
+                first_frame = previous_frame = SDL_GetPerformanceCounter();
             }
-            else if (frame_limit > 0 && frames >= frame_limit)
+            else if (frame_limit > 0)
             {
-                double seconds = (double)(SDL_GetPerformanceCounter() - first_frame) / (double)SDL_GetPerformanceFrequency();
-                printf("%d frames, %.3f ms each.\n", frames - 1, seconds * 1000.0 / (double)(frames - 1));
-                break;
+                Uint64 now = SDL_GetPerformanceCounter();
+                worst_frame = SDL_max(worst_frame, now - previous_frame);
+                previous_frame = now;
+
+                if (frames >= frame_limit)
+                {
+                    print_frames(frames - 1, now - first_frame, worst_frame);
+                    break;
+                }
             }
 
             if (!follow_scripts())

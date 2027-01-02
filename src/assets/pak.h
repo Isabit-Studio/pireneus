@@ -7,6 +7,7 @@
 #include "assets/assets.h"
 #include "project/project_settings.h"
 #include "scene/scene.h"
+#include "scene/scene_streaming.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -20,10 +21,14 @@ extern "C" {
 // Loading a scene reads what it needs that isn't there yet, in large sequential reads (its assets follow each other in
 // the file), decompresses it on every core, and hands it to the GPU ; what only the previous scene used is released.
 //
-//     pak_open(path, &game);         // before create_renderer() : it also provides the shaders
+// A partitioned scene (world/world_partition.h) is loaded that way for what's always there only. Its cells come and go
+// while it's played, with what they need : a thread of its own reads and decompresses it, and the GPU gets it a couple of
+// milliseconds at a time. What several cells use is only there once, for as long as one of them is.
+//
+//     game = pak_open(path);         // before create_renderer() : it also provides the shaders
 //     ...
 //     pak_load_scene(game->startup_scene, &scene);
-//     scene_render_prepare(&scene, &game->settings, ...);
+//     scene_runtime_start(&scene, game->startup_scene, &game->settings, pak_scene_world());
 
 #define PAK_FILE_NAME "game.pak"
 
@@ -46,8 +51,14 @@ typedef struct
 const PakGame* pak_open(const char* path); // NULL on failure : no such file, or another version of the engine's. Becomes the assets' source
 void pak_close(void);                      // the GPU must be idle, and the scene's rendering cleared
 
+// For a server, without a renderer : images, sounds and lighting aren't loaded, and models only for what they collide as.
+// Before any scene is.
+void pak_set_headless(int headless);
+
 int pak_has_scene(const char* path);
-int pak_load_scene(const char* path, Scene* out_scene); // 0 : the game has no such scene. Waits for the GPU
+// 0 : the game has no such scene. Waits for the GPU. No scene may be playing (scene_runtime_stop()).
+int pak_load_scene(const char* path, Scene* out_scene);
+const SceneWorld* pak_scene_world(void); // the rest of that scene. NULL : all of it is there
 
 // --- The file ---------------------------------------------------------------------------------------------
 // A header, the entries' data, then the table of contents : sorted by key, so that an asset is found by a binary search
@@ -76,7 +87,9 @@ typedef enum
     PAK_COLLISION_HULL,     // a b3HullData
     PAK_LIGHTING,           // a BakeCompiledHeader, by scene
     PAK_LIGHTMAP,           // a PakTexture, by "<scene>#<page>"
-    PAK_PROBES              // the probe volume's data, by scene
+    PAK_PROBES,             // the probe volume's data, by scene
+    PAK_WORLD,              // a PakWorld, by scene : the partitioned ones'
+    PAK_CELL                // the SceneObjects of one of its cells, by "<scene>@<index>"
 } PakKind;
 
 typedef enum
@@ -91,6 +104,8 @@ typedef struct
     uint32_t layout;        // pak_layout()
     uint32_t entry_count;
     uint64_t toc_offset;    // of the PakEntry array
+    uint64_t links_offset;  // of what entries need to be used : other entries, as uint32_t indices
+    uint64_t link_count;
 } PakHeader;
 
 typedef struct
@@ -101,6 +116,8 @@ typedef struct
     uint64_t size;
     uint32_t kind;          // PakKind
     uint32_t info[3];
+    uint32_t first_link;    // a model's textures, a scene's models...
+    uint32_t link_count;
 } PakEntry;
 
 typedef struct
@@ -135,16 +152,23 @@ typedef struct
     uint64_t indices;
 } PakLevelMesh;
 
-// Followed by what a Scene has after its objects (from Scene::count).
+// Followed by what a Scene has after its objects (from Scene::count). Its links : what all of its objects need.
 typedef struct
 {
     int32_t object_count;
-    int32_t dependency_count;
     int32_t level_mesh_count;
     int32_t has_lighting;
-    uint64_t objects;       // offsets
-    uint64_t dependencies;  // the keys of the entries it needs
+    int32_t reserved;
+    uint64_t objects;       // offset
 } PakScene;
+
+typedef struct
+{
+    ScenePartition settings;
+    int32_t cell_count;
+    uint32_t object_count;  // WorldGrid::object_count
+    uint64_t cells;         // offset of the WorldCells
+} PakWorld;
 
 uint64_t pak_key(PakKind kind, const char* name);
 uint32_t pak_layout(void);

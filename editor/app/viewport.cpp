@@ -44,15 +44,18 @@
 bool editor_show_grid = true;
 bool editor_view_2d;
 
+#define MAX_CAMERA_DISTANCE 5000.0f // from what it orbits
+#define MAX_FLY_SPEED 2000.0f       // meters per second
+
 typedef struct
 {
-    Vec3 target;
+    WorldPos target;
     float yaw;      // radians, around +Y
     float pitch;    // radians, above the horizon
     float distance;
 } OrbitCamera;
 
-static OrbitCamera camera = { { 0.0f, 0.5f, 0.0f }, 0.75f, 0.45f, 12.0f };
+static OrbitCamera camera = { { 0.0, 0.5, 0.0 }, 0.75f, 0.45f, 12.0f };
 
 typedef enum
 {
@@ -66,6 +69,7 @@ static CameraDrag camera_drag;
 static float fly_speed = 5.0f;
 
 static SceneView frame_view;
+static WorldPos view_origin; // it follows the camera
 static ImVec2 view_min;  // what the panels leave free of the window
 static ImVec2 view_size;
 
@@ -73,7 +77,7 @@ static ImVec2 view_size;
 
 void editor_reset_view(void)
 {
-    camera.target = vec3(0.0f, editor_view_2d ? 0.0f : 0.5f, 0.0f);
+    camera.target = world_pos(0.0, editor_view_2d ? 0.0 : 0.5, 0.0);
     camera.yaw = 0.75f;
     camera.pitch = 0.45f;
     camera.distance = 12.0f;
@@ -83,9 +87,7 @@ void editor_reset_view(void)
 void editor_store_view(Scene* scene)
 {
     scene->has_view = 1;
-    scene->view_target[0] = camera.target.x;
-    scene->view_target[1] = camera.target.y;
-    scene->view_target[2] = camera.target.z;
+    world_to_array(camera.target, scene->view_target);
     scene->view_yaw = camera.yaw;
     scene->view_pitch = camera.pitch;
     scene->view_distance = camera.distance;
@@ -95,25 +97,25 @@ void editor_apply_view(const Scene* scene)
 {
     if (scene->has_view)
     {
-        camera.target = vec3(scene->view_target[0], scene->view_target[1], scene->view_target[2]);
+        camera.target = world_from_array(scene->view_target);
         camera.yaw = scene->view_yaw;
         camera.pitch = scene->view_pitch;
         camera.distance = SDL_max(0.05f, scene->view_distance);
     }
 }
 
-void editor_drop_point(float out[3])
+void editor_drop_point(double out[3])
 {
     out[0] = camera.target.x;
-    out[1] = editor_view_2d ? camera.target.y : 0.0f;
-    out[2] = editor_view_2d ? 0.0f : camera.target.z;
+    out[1] = editor_view_2d ? camera.target.y : 0.0;
+    out[2] = editor_view_2d ? 0.0 : camera.target.z;
 }
 
-static Vec3 camera_eye(void)
+static WorldPos camera_eye(void)
 {
     if (editor_view_2d)
     {
-        return vec3(camera.target.x, camera.target.y, 50.0f);
+        return world_pos(camera.target.x, camera.target.y, 50.0);
     }
 
     return scene_view_orbit(camera.target, camera.yaw, camera.pitch, camera.distance);
@@ -121,10 +123,10 @@ static Vec3 camera_eye(void)
 
 void editor_focus_on(const float bounds[6])
 {
-    camera.target = vec3((bounds[0] + bounds[3]) * 0.5f, (bounds[1] + bounds[4]) * 0.5f, (bounds[2] + bounds[5]) * 0.5f);
+    camera.target = editor_to_world(vec3((bounds[0] + bounds[3]) * 0.5f, (bounds[1] + bounds[4]) * 0.5f, (bounds[2] + bounds[5]) * 0.5f));
 
     float radius = 0.5f * vec3_length(vec3(bounds[3] - bounds[0], bounds[4] - bounds[1], bounds[5] - bounds[2]));
-    camera.distance = SDL_clamp(radius * 2.8f, 2.0f, 200.0f);
+    camera.distance = SDL_clamp(radius * 2.8f, 2.0f, MAX_CAMERA_DISTANCE);
 }
 
 void editor_focus_selected(void)
@@ -145,7 +147,7 @@ void editor_focus_selected(void)
 
         float local[6];
         editor_object_bounds(object, local);
-        Mat4 matrix = scene_object_matrix(object);
+        Mat4 matrix = editor_object_matrix(object);
 
         for (int c = 0; c < 8; c++)
         {
@@ -183,6 +185,21 @@ const SceneView* editor_camera(void)
     return &frame_view;
 }
 
+WorldPos editor_view_origin(void)
+{
+    return view_origin;
+}
+
+WorldPos editor_to_world(Vec3 point)
+{
+    return world_add(view_origin, point);
+}
+
+Mat4 editor_object_matrix(const SceneObject* object)
+{
+    return scene_object_matrix(object, view_origin);
+}
+
 void editor_set_view_rect(ImVec2 min, ImVec2 size)
 {
     view_min = min;
@@ -203,13 +220,23 @@ void editor_update_view(void)
 
     if (!editor_is_playing() || !scene_runtime_camera(&scene_camera))
     {
+        SDL_zero(scene_camera);
         scene_camera.eye = camera_eye();
         scene_camera.target = camera.target;
         scene_camera.orthographic = editor_view_2d;
         scene_camera.half_height = camera.distance * 0.5f;
+        scene_camera.view_distance = SDL_max(editor_scene.partition.view_distance, camera.distance * 4.0f);
     }
 
-    scene_view_compute(&frame_view, &scene_camera, area, display.x, display.y);
+    // The gizmo keeps where it is for as long as it's held : not then.
+    WorldPos previous = view_origin;
+
+    if (!ImGuizmo::IsUsing() && world_follow_origin(&view_origin, scene_camera.eye))
+    {
+        level_editor_move_origin(world_sub(previous, view_origin));
+    }
+
+    scene_view_compute(&frame_view, &scene_camera, view_origin, area, display.x, display.y);
 }
 
 void editor_mouse_ray(const SceneView* matrices, ImVec2 point, Vec3* out_origin, Vec3* out_direction)
@@ -249,7 +276,7 @@ static void viewport_camera_input(bool hovered)
 
             if (io.MouseWheel != 0.0f)
             {
-                camera.distance = SDL_clamp(camera.distance * SDL_powf(0.88f, io.MouseWheel), 1.0f, 200.0f);
+                camera.distance = SDL_clamp(camera.distance * SDL_powf(0.88f, io.MouseWheel), 1.0f, MAX_CAMERA_DISTANCE);
             }
         }
 
@@ -285,7 +312,7 @@ static void viewport_camera_input(bool hovered)
 
         if (io.MouseWheel != 0.0f && camera_drag != CAMERA_DRAG_FLY)
         {
-            camera.distance = SDL_clamp(camera.distance * SDL_powf(0.88f, io.MouseWheel), 0.5f, 200.0f);
+            camera.distance = SDL_clamp(camera.distance * SDL_powf(0.88f, io.MouseWheel), 0.5f, MAX_CAMERA_DISTANCE);
         }
     }
 
@@ -295,7 +322,7 @@ static void viewport_camera_input(bool hovered)
         // The orbit camera's state is kept consistent throughout : looking around re-places the
         // orbit target in front of the eye, and moving translates eye and target together, so
         // orbiting/panning/zooming afterwards picks up exactly where flying left off.
-        Vec3 eye = camera_eye();
+        WorldPos eye = camera_eye();
 
         camera.yaw -= io.MouseDelta.x * FLY_LOOK_SENSITIVITY;
         camera.pitch = SDL_clamp(camera.pitch + io.MouseDelta.y * FLY_LOOK_SENSITIVITY, -1.5f, 1.5f);
@@ -313,17 +340,17 @@ static void viewport_camera_input(bool hovered)
 
         if (io.MouseWheel != 0.0f)
         {
-            fly_speed = SDL_clamp(fly_speed * SDL_powf(1.2f, io.MouseWheel), 0.25f, 200.0f);
+            fly_speed = SDL_clamp(fly_speed * SDL_powf(1.2f, io.MouseWheel), 0.25f, MAX_FLY_SPEED);
         }
 
         float speed = fly_speed * (input_is_key_down(KEY_FLY_FAST) ? FLY_FAST_MULTIPLIER : 1.0f);
 
         if (vec3_length(move) > 0.0f)
         {
-            eye = vec3_add(eye, vec3_scale(vec3_normalize(move), speed * io.DeltaTime));
+            eye = world_add(eye, vec3_scale(vec3_normalize(move), speed * io.DeltaTime));
         }
 
-        camera.target = vec3_add(eye, vec3_scale(forward, camera.distance));
+        camera.target = world_add(eye, vec3_scale(forward, camera.distance));
 
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Right))
         {
@@ -344,19 +371,49 @@ static void viewport_camera_input(bool hovered)
     {
         // Move the orbit target in the camera's screen plane, proportionally to the distance, so
         // the point under the cursor roughly follows it.
-        Vec3 forward = vec3_normalize(vec3_sub(camera.target, camera_eye()));
+        Vec3 forward = vec3_normalize(world_sub(camera.target, camera_eye()));
         Vec3 right = vec3_normalize(vec3_cross(forward, vec3(0.0f, 1.0f, 0.0f)));
         Vec3 up = vec3_cross(right, forward);
         float speed = camera.distance * 0.0015f;
 
-        camera.target = vec3_add(camera.target, vec3_scale(right, -io.MouseDelta.x * speed));
-        camera.target = vec3_add(camera.target, vec3_scale(up, io.MouseDelta.y * speed));
+        camera.target = world_add(camera.target, vec3_scale(right, -io.MouseDelta.x * speed));
+        camera.target = world_add(camera.target, vec3_scale(up, io.MouseDelta.y * speed));
 
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Middle))
         {
             camera_drag = CAMERA_DRAG_NONE;
         }
     }
+}
+
+// A scene dropped onto the view : asks what for.
+static char dropped_scene[ASSET_PATH_SIZE];
+static WorldPos dropped_at;
+
+static void draw_dropped_scene(void)
+{
+    if (!ImGui::BeginPopup("##dropped_scene"))
+    {
+        return;
+    }
+
+    if (ImGui::MenuItem(ICON_SHAPES "  Place it here"))
+    {
+        SceneObject* object = editor_add_placed_scene(dropped_scene);
+
+        if (object)
+        {
+            object->position[0] = dropped_at.x;
+            object->position[editor_view_2d ? 1 : 2] = editor_view_2d ? dropped_at.y : dropped_at.z;
+        }
+    }
+
+    if (ImGui::MenuItem(ICON_FOLDER_OPEN "  Open it"))
+    {
+        editor_load_scene(dropped_scene);
+    }
+
+    ImGui::EndPopup();
 }
 
 // An asset dropped onto the view.
@@ -391,17 +448,18 @@ static void handle_viewport_drop(const SceneView* matrices)
     Vec3 direction;
     editor_mouse_ray(matrices, ImGui::GetIO().MousePos, &a, &direction);
     Vec3 b = vec3_add(a, direction);
-    Vec3 hit = camera.target;
+    WorldPos hit = camera.target;
 
+    float plane = -(float)(editor_view_2d ? view_origin.z : view_origin.y); // the world's zero
     float denominator = editor_view_2d ? b.z - a.z : b.y - a.y;
 
     if (SDL_fabsf(denominator) > 1e-6f)
     {
-        float t = (editor_view_2d ? -a.z : -a.y) / denominator;
+        float t = (plane - (editor_view_2d ? a.z : a.y)) / denominator;
 
         if (t > 0.0f && t < 1.0f)
         {
-            hit = vec3_add(a, vec3_scale(vec3_sub(b, a), t));
+            hit = editor_to_world(vec3_add(a, vec3_scale(vec3_sub(b, a), t)));
         }
     }
 
@@ -427,7 +485,7 @@ static void handle_viewport_drop(const SceneView* matrices)
     {
         int target = editor_raycast(a, direction, RAYCAST_ALL, NULL, NULL);
 
-        if (target >= 0 && !editor_script_makes_body(&editor_scene.objects[target]))
+        if (target >= 0 && !editor_scene.objects[target].scene[0] && !editor_script_makes_body(&editor_scene.objects[target]))
         {
             editor_begin_edit();
             SceneObject* body = &editor_scene.objects[target];
@@ -474,6 +532,10 @@ static void handle_viewport_drop(const SceneView* matrices)
                 edit_mesh_touch(mesh);
                 SDL_snprintf(editor_active_material, sizeof(editor_active_material), "%s", path);
                 editor_set_status("Material : %s", file_name);
+            }
+            else if (target >= 0 && editor_scene.objects[target].scene[0])
+            {
+                editor_set_status("That's a part of '%s' : open it to change it.", editor_scene.objects[target].scene);
             }
             else if (target >= 0 && type == ASSET_MATERIAL && !editor_scene.objects[target].model[0])
             {
@@ -542,7 +604,9 @@ static void handle_viewport_drop(const SceneView* matrices)
         break;
 
     case ASSET_SCENE:
-        editor_load_scene(path);
+        SDL_snprintf(dropped_scene, sizeof(dropped_scene), "%s", path);
+        dropped_at = hit;
+        ImGui::OpenPopup(ImGui::GetID("##dropped_scene"));
         break;
 
     default:
@@ -600,7 +664,7 @@ static void draw_world_line(ImDrawList* draw_list, const SceneView* matrices, Ve
     }
 }
 
-static void draw_world_box(ImDrawList* draw_list, const SceneView* matrices, Mat4 matrix, const float box[6], ImU32 color)
+void editor_draw_box(ImDrawList* draw_list, const SceneView* matrices, Mat4 matrix, const float box[6], ImU32 color)
 {
     Vec3 corners[8];
 
@@ -637,7 +701,7 @@ static void draw_probe_volumes(ImDrawList* draw_list, const SceneView* matrices)
 
         const float* size = object->probe_volume_size;
         float box[6] = { size[0] * -0.5f, size[1] * -0.5f, size[2] * -0.5f, size[0] * 0.5f, size[1] * 0.5f, size[2] * 0.5f };
-        Mat4 matrix = scene_object_matrix(object);
+        Mat4 matrix = editor_object_matrix(object);
 
         if (object->probe_volume != SCENE_PROBE_VOLUME_LOCAL)
         {
@@ -646,10 +710,14 @@ static void draw_probe_volumes(ImDrawList* draw_list, const SceneView* matrices)
                 continue;
             }
 
+            // In the world : as what's baked is.
             matrix = mat4_identity();
+            matrix.m[3] = -(float)view_origin.x;
+            matrix.m[7] = -(float)view_origin.y;
+            matrix.m[11] = -(float)view_origin.z;
         }
 
-        draw_world_box(draw_list, matrices, matrix, box, IM_COL32(150, 255, 140, 200));
+        editor_draw_box(draw_list, matrices, matrix, box, IM_COL32(150, 255, 140, 200));
     }
 }
 
@@ -668,7 +736,7 @@ static void draw_light_icons(ImDrawList* draw_list, const SceneView* matrices)
             continue;
         }
 
-        Mat4 matrix = scene_object_matrix(object);
+        Mat4 matrix = editor_object_matrix(object);
         Vec3 position = vec3(matrix.m[3], matrix.m[7], matrix.m[11]);
         ImVec2 center;
 
@@ -792,6 +860,8 @@ void editor_draw_viewport(void)
         ImGui::EndDragDropTarget();
     }
 
+    draw_dropped_scene();
+
     if (editor_is_playing())
     {
         // Click to give the game the mouse and keyboard ; Escape takes them back, or a click elsewhere if it left the
@@ -815,6 +885,7 @@ void editor_draw_viewport(void)
             draw_list->AddText(position, IM_COL32(255, 255, 255, 230), hint);
         }
 
+        editor_draw_world_overlay(draw_list, matrices);
         render_debug_draw_legend(draw_list, view_min, view_size);
         ImGui::End();
         return;
@@ -822,6 +893,7 @@ void editor_draw_viewport(void)
 
     render_debug_draw_legend(draw_list, view_min, view_size);
     draw_light_icons(draw_list, matrices);
+    editor_draw_world_overlay(draw_list, matrices);
 
     ImGuizmo::SetDrawlist(draw_list);
     ImGuizmo::SetRect(0.0f, 0.0f, io.DisplaySize.x, io.DisplaySize.y);

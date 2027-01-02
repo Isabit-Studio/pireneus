@@ -25,7 +25,7 @@ static const ScriptProperty properties[] = {
 
 static Vec3 aim(ObjectId self)
 {
-    Vec3 origin;
+    WorldPos origin;
     Vec3 direction;
     float width;
     float height;
@@ -36,7 +36,7 @@ static Vec3 aim(ObjectId self)
         float y;
         engine->input.mouse_position(&x, &y);
         engine->camera.ray(x, y, &origin, &direction);
-        Vec3 toward = vec3_sub(origin, engine->object.position(self));
+        Vec3 toward = world_sub(origin, engine->object.position(self));
         toward.z = 0.0f;
         return vec3_normalize(toward);
     }
@@ -69,7 +69,7 @@ static void update(ObjectId self, void* data, float delta_time)
     }
 
     Vec3 direction = aim(self);
-    Vec3 position = vec3_add(engine->object.position(self), vec3_scale(direction, 1.2f));
+    WorldPos position = world_add(engine->object.position(self), vec3_scale(direction, 1.2f));
     ObjectId thrown = engine->object.spawn(ammunition, NULL, position);
     engine->physics.set_velocity(thrown, vec3_scale(direction, thrower->speed));
 

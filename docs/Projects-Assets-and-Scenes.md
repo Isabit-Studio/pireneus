@@ -101,9 +101,10 @@ textures, and tangents. The module doesn't depend on rendering.
 ## Scenes (`src/scene`, `editor/authoring/scene`)
 
 A scene (`Scene`) is plain data, saved as JSON (`Assets/Scenes/*.scene`). Its objects (`SceneObject`,
-1024 at most) carry:
+16384 at most) carry:
 
-- a transform: position, Euler angles in degrees (R = Rz·Ry·Rx), scale;
+- a transform: position (64-bit, see [World partition](World-Partition#large-coordinates-srcmathworld_positionh)), Euler angles in degrees (R = Rz·Ry·Rx), scale;
+- another scene, placed there (see [World partition](World-Partition));
 - what is drawn: a model, an **editable mesh**, a sprite or a [tilemap](Tilemaps);
 - the [animation](Animation) a model plays: clip, speed, start, loop;
 - a material that can override the model's: a material asset, or its own values;
@@ -148,6 +149,7 @@ probe captures and the standalone games all use it.
 - fixed-step physics, interpolated for display;
 - its [scripts](Scripting), the character controller among them, in turn;
 - the objects they create and destroy, the camera they set, the scene they ask for next;
+- what's around the players, if the world is [partitioned](World-Partition);
 - audio sources.
 
 Objects move inside the scene it is given. A caller that wants the original back plays a copy.

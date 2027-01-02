@@ -196,7 +196,7 @@ void editor_end_frame(void)
     }
 
     const SnapshotStack* stacks[2] = { &undo_stack, &redo_stack };
-    int capacity = editor_scene.count + frame_start_scene.count + kept_scene.count;
+    int capacity = editor_scene.count + frame_start_scene.count + kept_scene.count + editor_played_meshes(NULL) + editor_placed_meshes(NULL);
 
     for (int k = 0; k < 2; k++)
     {
@@ -211,6 +211,8 @@ void editor_end_frame(void)
     add_meshes(live, &count, editor_scene.objects, editor_scene.count);
     add_meshes(live, &count, frame_start_scene.objects, frame_start_scene.count);
     add_meshes(live, &count, kept_scene.objects, kept_scene.count);
+    count += editor_played_meshes(live + count);
+    count += editor_placed_meshes(live + count);
 
     for (int k = 0; k < 2; k++)
     {

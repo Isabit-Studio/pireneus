@@ -16,6 +16,7 @@ EditorPanel editor_panels[] = {
     { "Level", editor_draw_level_panel, true },
     { "Tools", editor_draw_tools_panel, true },
     { "Sky & Sun", editor_draw_environment_panel, true },
+    { "World", editor_draw_world_panel, false },
     { "Hierarchy", editor_draw_hierarchy, true },
     { "Inspector", editor_draw_inspector, true },
     { "Materials", editor_draw_materials_panel, true },
@@ -192,7 +193,7 @@ void editor_update(void)
 
     editor_update_view();       // again : the camera may have moved while handling this frame's input
     editor_update_animations(); // after the panels : they may have changed the scene
-    scene_render_prepare(&editor_scene, &editor_project.settings, editor_camera(), SCENE_RENDER_LIVE | (editor_is_playing() ? 0 : SCENE_RENDER_EDITING));
+    scene_render_prepare(editor_update_shown_scene(), &editor_project.settings, editor_camera(), SCENE_RENDER_LIVE | (editor_is_playing() ? 0 : SCENE_RENDER_EDITING));
     editor_end_frame();
     profiler_update_end();
 }
@@ -269,6 +270,7 @@ void editor_close(void)
     tilemap_editor_reset();
 
     editor_scene.count = 0;
+    editor_world_clear();
     edit_mesh_gpu_clear();
     edit_mesh_store_clear();
 

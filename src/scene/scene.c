@@ -1,6 +1,7 @@
 #include "scene/scene.h"
 
 #include <SDL3/SDL.h>
+#include <stddef.h>
 
 #include "bake/bake_data.h"
 
@@ -9,7 +10,7 @@
 
 void scene_init(Scene* scene)
 {
-    SDL_zerop(scene);
+    SDL_memset(&scene->count, 0, sizeof(Scene) - offsetof(Scene, count)); // objects are initialized as they're added
     scene->selected = -1;
     scene->sun_yaw = 0.8f;
     scene->sun_pitch = 0.75f;
@@ -21,6 +22,9 @@ void scene_init(Scene* scene)
     scene->clouds.wind[0] = 8.0f;
     scene->clouds.wind[1] = 3.0f;
     scene->clouds.shadows = 0.6f;
+    scene->partition.cell_size = 64.0f;
+    scene->partition.load_distance = 192.0f;
+    scene->partition.view_distance = 500.0f;
 }
 
 void scene_object_init(SceneObject* object, const char* name)
@@ -137,18 +141,18 @@ void scene_euler_from_rotation(const float r[9], float out_degrees[3])
     out_degrees[2] = RAD_TO_DEG * SDL_atan2f(r[3], r[0]);
 }
 
-Mat4 scene_object_matrix(const SceneObject* object)
+Mat4 scene_object_matrix(const SceneObject* object, WorldPos origin)
 {
     float r[9];
     scene_rotation_from_euler(object->rotation, r);
 
     const float* s = object->scale;
-    const float* t = object->position;
+    Vec3 t = world_sub(world_from_array(object->position), origin);
 
     Mat4 m = { {
-        r[0] * s[0], r[1] * s[1], r[2] * s[2], t[0],
-        r[3] * s[0], r[4] * s[1], r[5] * s[2], t[1],
-        r[6] * s[0], r[7] * s[1], r[8] * s[2], t[2],
+        r[0] * s[0], r[1] * s[1], r[2] * s[2], t.x,
+        r[3] * s[0], r[4] * s[1], r[5] * s[2], t.y,
+        r[6] * s[0], r[7] * s[1], r[8] * s[2], t.z,
         0.0f, 0.0f, 0.0f, 1.0f
     } };
 

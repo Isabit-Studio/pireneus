@@ -26,8 +26,8 @@ typedef struct
     PhysicsBodyDef def;
     b3BodyId body3;
     b2BodyId body2;
-    float previous_position[3];
-    float current_position[3];
+    double previous_position[3];
+    double current_position[3];
     float previous_rotation[4]; // quaternions (x, y, z, w) ; 2D : only z and w
     float current_rotation[4];
 } PhysicsBody;
@@ -162,6 +162,29 @@ typedef struct
     int has_geometry; // a model's or a level mesh's : triangles to collide with
 } ObjectExtent;
 
+void physics_extent_of_bounds(const SceneObject* object, const float* bounds, float out_half[3], float out_center[3])
+{
+    for (int axis = 0; axis < 3; axis++)
+    {
+        float scale = SDL_fabsf(object->scale[axis]);
+        out_center[axis] = 0.0f;
+
+        if (bounds)
+        {
+            out_half[axis] = (bounds[axis + 3] - bounds[axis]) * 0.5f * scale;
+            out_center[axis] = (bounds[axis + 3] + bounds[axis]) * 0.5f * object->scale[axis];
+        }
+        else if ((object->sprite[0] || object->is_2d) && axis < 2)
+        {
+            out_half[axis] = object->sprite_size[axis] * 0.5f * scale;
+        }
+        else
+        {
+            out_half[axis] = 0.5f * scale;
+        }
+    }
+}
+
 static ObjectExtent object_extent(const SceneObject* object)
 {
     ObjectExtent extent;
@@ -209,25 +232,7 @@ static ObjectExtent object_extent(const SceneObject* object)
         }
     }
 
-    for (int axis = 0; axis < 3; axis++)
-    {
-        float scale = SDL_fabsf(object->scale[axis]);
-
-        if (has_bounds)
-        {
-            extent.half[axis] = (bounds[axis + 3] - bounds[axis]) * 0.5f * scale;
-            extent.center[axis] = (bounds[axis + 3] + bounds[axis]) * 0.5f * object->scale[axis];
-        }
-        else if ((object->sprite[0] || object->is_2d) && axis < 2)
-        {
-            extent.half[axis] = object->sprite_size[axis] * 0.5f * scale;
-        }
-        else
-        {
-            extent.half[axis] = 0.5f * scale;
-        }
-    }
-
+    physics_extent_of_bounds(object, has_bounds ? bounds : NULL, extent.half, extent.center);
     return extent;
 }
 
@@ -454,7 +459,7 @@ static b3Vec3 to_b3(Vec3 v)
     return r;
 }
 
-static b3Pos to_b3_pos(const float v[3])
+static b3Pos to_b3_pos(const double v[3])
 {
     b3Pos r = { v[0], v[1], v[2] };
     return r;
@@ -466,7 +471,7 @@ static b2Vec2 to_b2(Vec3 v)
     return r;
 }
 
-static b2Pos to_b2_pos(const float v[3])
+static b2Pos to_b2_pos(const double v[3])
 {
     b2Pos r = { v[0], v[1] };
     return r;
@@ -773,7 +778,7 @@ void physics_enable_body(PhysicsWorld* world, int object, int enabled)
     }
 }
 
-void physics_teleport(PhysicsWorld* world, int object, const float position[3], const float rotation[3])
+void physics_teleport(PhysicsWorld* world, int object, const double position[3], const float rotation[3])
 {
     PhysicsBody* body = find_body(world, object);
 
@@ -807,7 +812,7 @@ void physics_teleport(PhysicsWorld* world, int object, const float position[3], 
     }
 }
 
-void physics_move_to(PhysicsWorld* world, int object, const float position[3], const float rotation[3], float time_step)
+void physics_move_to(PhysicsWorld* world, int object, const double position[3], const float rotation[3], float time_step)
 {
     PhysicsBody* body = find_body(world, object);
 
@@ -827,7 +832,7 @@ void physics_move_to(PhysicsWorld* world, int object, const float position[3], c
         SDL_memcpy(q, body->current_rotation, sizeof(q));
     }
 
-    const float* p = position ? position : body->current_position;
+    const double* p = position ? position : body->current_position;
 
     if (body->is_2d)
     {
@@ -860,7 +865,7 @@ Vec3 physics_velocity(const PhysicsWorld* world, int object)
     return vec3(v.x, v.y, v.z);
 }
 
-Vec3 physics_velocity_at(const PhysicsWorld* world, int object, Vec3 point)
+Vec3 physics_velocity_at(const PhysicsWorld* world, int object, WorldPos point)
 {
     const PhysicsBody* body = find_body(world, object);
 
@@ -937,7 +942,7 @@ float physics_mass(const PhysicsWorld* world, int object)
     return body->is_2d ? b2Body_GetMass(body->body2) : b3Body_GetMass(body->body3);
 }
 
-void physics_add_impulse(PhysicsWorld* world, int object, Vec3 impulse, const Vec3* point)
+void physics_add_impulse(PhysicsWorld* world, int object, Vec3 impulse, const WorldPos* point)
 {
     const PhysicsBody* body = find_body(world, object);
 
@@ -953,7 +958,7 @@ void physics_add_impulse(PhysicsWorld* world, int object, Vec3 impulse, const Ve
     }
 }
 
-void physics_add_force(PhysicsWorld* world, int object, Vec3 force, const Vec3* point)
+void physics_add_force(PhysicsWorld* world, int object, Vec3 force, const WorldPos* point)
 {
     const PhysicsBody* body = find_body(world, object);
 
@@ -1253,15 +1258,14 @@ static void read_contacts_3d(PhysicsWorld* world)
             if (manifold && manifold->pointCount > 0)
             {
                 b3Pos center = b3Body_GetWorldCenterOfMass(b3Shape_GetBody(event->shapeIdA));
+                contact.point = world_pos(center.x, center.y, center.z);
                 contact.normal = vec3(manifold->normal.x, manifold->normal.y, manifold->normal.z);
 
                 for (int p = 0; p < manifold->pointCount; p++)
                 {
                     const b3ManifoldPoint* point = &manifold->points[p];
                     float weight = 1.0f / (float)manifold->pointCount;
-                    contact.point.x += (center.x + point->anchorA.x) * weight;
-                    contact.point.y += (center.y + point->anchorA.y) * weight;
-                    contact.point.z += (center.z + point->anchorA.z) * weight;
+                    contact.point = world_add(contact.point, vec3(point->anchorA.x * weight, point->anchorA.y * weight, point->anchorA.z * weight));
                     contact.speed = SDL_max(contact.speed, -point->normalVelocity);
                 }
             }
@@ -1325,14 +1329,14 @@ static void read_contacts_2d(PhysicsWorld* world)
         {
             b2Manifold manifold = b2Contact_GetData(event->contactId).manifold;
             b2Pos center = b2Body_GetWorldCenter(b2Shape_GetBody(event->shapeIdA));
+            contact.point = world_pos(center.x, center.y, 0.0);
             contact.normal = vec3(manifold.normal.x, manifold.normal.y, 0.0f);
 
             for (int p = 0; p < manifold.pointCount; p++)
             {
                 const b2ManifoldPoint* point = &manifold.points[p];
                 float weight = 1.0f / (float)manifold.pointCount;
-                contact.point.x += (center.x + point->anchorA.x) * weight;
-                contact.point.y += (center.y + point->anchorA.y) * weight;
+                contact.point = world_add(contact.point, vec3(point->anchorA.x * weight, point->anchorA.y * weight, 0.0f));
                 contact.speed = SDL_max(contact.speed, -point->normalVelocity);
             }
         }
@@ -1361,7 +1365,7 @@ void physics_step(PhysicsWorld* world, float time_step)
     {
         PhysicsBody* body = &world->bodies[i];
 
-        if (body->exists)
+        if (body->exists && body->def.type != SCENE_BODY_STATIC)
         {
             SDL_memcpy(body->previous_position, body->current_position, sizeof(body->previous_position));
             SDL_memcpy(body->previous_rotation, body->current_rotation, sizeof(body->previous_rotation));
@@ -1382,7 +1386,7 @@ void physics_step(PhysicsWorld* world, float time_step)
 
     for (int i = 0; i < count; i++)
     {
-        if (world->bodies[i].exists)
+        if (world->bodies[i].exists && world->bodies[i].def.type != SCENE_BODY_STATIC)
         {
             read_body(&world->bodies[i]);
         }
@@ -1476,7 +1480,7 @@ static float cast_callback_3d(b3ShapeId shape, b3Pos point, b3Vec3 normal, float
         context->found = 1;
         context->fraction = fraction;
         context->hit->object = object;
-        context->hit->point = vec3((float)point.x, (float)point.y, (float)point.z);
+        context->hit->point = world_pos(point.x, point.y, point.z);
         context->hit->normal = vec3(normal.x, normal.y, normal.z);
     }
 
@@ -1498,7 +1502,7 @@ static float cast_callback_2d(b2ShapeId shape, b2Pos point, b2Vec2 normal, float
         context->found = 1;
         context->fraction = fraction;
         context->hit->object = object;
-        context->hit->point = vec3((float)point.x, (float)point.y, 0.0f);
+        context->hit->point = world_pos(point.x, point.y, 0.0);
         context->hit->normal = vec3(normal.x, normal.y, 0.0f);
     }
 
@@ -1510,13 +1514,13 @@ static uint64_t query_mask(const PhysicsQuery* query)
     return query->layers ? query->layers : ~0ull;
 }
 
-int physics_cast(const PhysicsWorld* world, const PhysicsQuery* query, Vec3 from, Vec3 to, float radius, PhysicsHit* out_hit)
+int physics_cast(const PhysicsWorld* world, const PhysicsQuery* query, WorldPos from, WorldPos to, float radius, PhysicsHit* out_hit)
 {
     SDL_zerop(out_hit);
     out_hit->object = -1;
 
     CastContext context = { query->ignore, 0, 0.0f, out_hit };
-    Vec3 translation = vec3_sub(to, from);
+    Vec3 translation = world_sub(to, from);
 
     if (world && query->is_2d && world->has_2d)
     {
@@ -1587,7 +1591,7 @@ static bool overlap_callback_2d(b2ShapeId shape, void* data)
     return add_overlap(data, object_of_2d(shape));
 }
 
-int physics_overlap(const PhysicsWorld* world, const PhysicsQuery* query, Vec3 center, Vec3 half, float radius, int* out_objects, int max)
+int physics_overlap(const PhysicsWorld* world, const PhysicsQuery* query, WorldPos center, Vec3 half, float radius, int* out_objects, int max)
 {
     OverlapContext context = { query->ignore, out_objects, 0, max };
     int is_point = half.x <= 0.0f && half.y <= 0.0f && (query->is_2d || half.z <= 0.0f);

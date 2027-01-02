@@ -10,7 +10,7 @@ typedef struct
     float speed;
 
     // Anything else it needs to remember. Zeros at first.
-    float height;
+    double height; // positions are in 64 bits : WorldPos
 } SCRIPT_IDENTIFIER;
 
 static const ScriptProperty properties[] = {
@@ -29,7 +29,7 @@ static void start(ObjectId self, void* data)
 static void update(ObjectId self, void* data, float delta_time)
 {
     SCRIPT_IDENTIFIER* script = (SCRIPT_IDENTIFIER*)data;
-    Vec3 position = engine->object.position(self);
+    WorldPos position = engine->object.position(self);
     position.y = script->height + 0.25f * sinf(engine->game.time() * script->speed * 6.2832f);
     engine->object.set_position(self, position);
     (void)delta_time;

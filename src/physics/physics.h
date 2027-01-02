@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "math/math3d.h"
+#include "math/world_position.h"
 #include "physics/physics_body.h"
 #include "project/project_settings.h"
 #include "scene/scene.h"
@@ -17,6 +18,8 @@ extern "C" {
 // Each object has at most one body : its own (SceneObject's "Physics" fields), made with the world, or one that a
 // script gives it. Bodies are known by their object's index in the scene. Rotations are in degrees, like the scene's,
 // and speeds in m/s and degrees per second. In 2D, only X and Y count, and turning around Z.
+//
+// Positions are in 64 bits, for bodies as for queries : the same simulation at any distance from the world's origin.
 
 typedef struct PhysicsWorld PhysicsWorld;
 
@@ -25,6 +28,8 @@ int physics_collider(const SceneObject* object); // SceneColliderShape
 
 // Half the size of an object's bounds and their center relative to it, scale applied, rotation not.
 void physics_object_extent(const SceneObject* object, float out_half[3], float out_center[3]);
+// The same, for who knows the bounds of its geometry (min xyz, max xyz) ; NULL : it has none.
+void physics_extent_of_bounds(const SceneObject* object, const float* bounds, float out_half[3], float out_center[3]);
 
 // Builds bodies from the scene's active objects. The world keeps pointers to `scene` and `settings`.
 PhysicsWorld* physics_create(Scene* scene, const ProjectSettings* settings);
@@ -50,20 +55,20 @@ const PhysicsBodyDef* physics_body(const PhysicsWorld* world, int object); // NU
 void physics_enable_body(PhysicsWorld* world, int object, int enabled);
 
 // At once, wherever that is. NULL : as it is.
-void physics_teleport(PhysicsWorld* world, int object, const float position[3], const float rotation[3]);
+void physics_teleport(PhysicsWorld* world, int object, const double position[3], const float rotation[3]);
 // By giving it the speed to be there after the next step : it pushes what's in its way. For kinematic bodies.
-void physics_move_to(PhysicsWorld* world, int object, const float position[3], const float rotation[3], float time_step);
+void physics_move_to(PhysicsWorld* world, int object, const double position[3], const float rotation[3], float time_step);
 
 Vec3 physics_velocity(const PhysicsWorld* world, int object);
-Vec3 physics_velocity_at(const PhysicsWorld* world, int object, Vec3 point); // its turning included
+Vec3 physics_velocity_at(const PhysicsWorld* world, int object, WorldPos point); // its turning included
 Vec3 physics_angular_velocity(const PhysicsWorld* world, int object);
 void physics_set_velocity(PhysicsWorld* world, int object, Vec3 velocity);
 void physics_set_angular_velocity(PhysicsWorld* world, int object, Vec3 velocity);
 float physics_mass(const PhysicsWorld* world, int object); // 0 : it isn't dynamic
 
 // An impulse (kg.m/s) changes the speed at once ; a force (N) over the next step. `point` : NULL for its center.
-void physics_add_impulse(PhysicsWorld* world, int object, Vec3 impulse, const Vec3* point);
-void physics_add_force(PhysicsWorld* world, int object, Vec3 force, const Vec3* point);
+void physics_add_impulse(PhysicsWorld* world, int object, Vec3 impulse, const WorldPos* point);
+void physics_add_force(PhysicsWorld* world, int object, Vec3 force, const WorldPos* point);
 void physics_add_torque(PhysicsWorld* world, int object, Vec3 torque);
 void physics_add_angular_impulse(PhysicsWorld* world, int object, Vec3 impulse);
 
@@ -82,17 +87,17 @@ typedef struct
 typedef struct
 {
     int object;
-    Vec3 point;
+    WorldPos point;
     Vec3 normal;         // out of what was hit
     float distance;      // travelled until there
 } PhysicsHit;
 
 // The first thing on the way of a sphere (3D) or a circle (2D), or of a ray without a radius. Triggers aren't.
-int physics_cast(const PhysicsWorld* world, const PhysicsQuery* query, Vec3 from, Vec3 to, float radius, PhysicsHit* out_hit);
+int physics_cast(const PhysicsWorld* world, const PhysicsQuery* query, WorldPos from, WorldPos to, float radius, PhysicsHit* out_hit);
 
 // The objects touching a box, with its corners rounded by `radius` (a sphere, if its size is 0). Triggers included.
 // Returns how many were found, up to `max`.
-int physics_overlap(const PhysicsWorld* world, const PhysicsQuery* query, Vec3 center, Vec3 half, float radius, int* out_objects, int max);
+int physics_overlap(const PhysicsWorld* world, const PhysicsQuery* query, WorldPos center, Vec3 half, float radius, int* out_objects, int max);
 
 // The layers that an object's collides with, a bit each.
 uint32_t physics_layers(const PhysicsWorld* world, int layer);
@@ -104,7 +109,7 @@ typedef struct
     int objects[2];
     int begin;           // 1 : they start touching ; 0 : they stopped
     int is_trigger;      // one of them is a trigger : objects[0]
-    Vec3 point;          // where, when they start ; not for triggers
+    WorldPos point;      // where, when they start ; not for triggers
     Vec3 normal;         // from objects[0] to objects[1]
     float speed;         // how fast they were getting closer
 } PhysicsContact;

@@ -82,6 +82,9 @@ file(GLOB box2d_sources CONFIGURE_DEPENDS ${box2d_SOURCE_DIR}/src/*.c)
 add_library(box2d STATIC ${box2d_sources})
 target_include_directories(box2d PUBLIC ${box2d_SOURCE_DIR}/include PRIVATE ${box2d_SOURCE_DIR}/src)
 set_target_properties(box2d PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES C_EXTENSIONS YES)
+# Positions in 64 bits, for worlds of any size (src/math/world_position.h) ; the solver itself stays in 32. It changes
+# the types in their headers : public, so that whoever includes them agrees. The same goes for Box3D, below.
+target_compile_definitions(box2d PUBLIC BOX2D_DOUBLE_PRECISION)
 # The 8-wide contact solver (chosen at runtime on CPUs that have AVX2) is the one file built for AVX2.
 # x86 only : on ARM (Apple silicon, aarch64 Linux), Box2D uses NEON and those flags don't exist. The
 # target's processor, not the host's : CMAKE_OSX_ARCHITECTURES picks it on macOS.
@@ -104,6 +107,7 @@ file(GLOB box3d_sources CONFIGURE_DEPENDS ${box3d_SOURCE_DIR}/src/*.c)
 add_library(box3d STATIC ${box3d_sources})
 target_include_directories(box3d PUBLIC ${box3d_SOURCE_DIR}/include PRIVATE ${box3d_SOURCE_DIR}/src)
 set_target_properties(box3d PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES C_EXTENSIONS YES)
+target_compile_definitions(box3d PUBLIC BOX3D_DOUBLE_PRECISION)
 
 set(PIRENEUS_THIRDPARTIES_INCLUDES ${sdl3_SOURCE_DIR}/include)
 

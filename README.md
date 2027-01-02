@@ -60,6 +60,8 @@ What it includes:
   | Sounds | WAV, AIFF, MP3, FLAC, Ogg |
 
 - **Physics**: Box3D for 3D, Box2D for 2D, with a dynamic character controller.
+- **[World partition](docs/World-Partition.md)**: worlds of any size, loaded around the players, with 64-bit positions; the
+  same game runs as a server, without a window.
 - **[Scripting](docs/Scripting.md)**: C or C++ in the project, for 2D and 3D alike: objects, physics, animation, camera,
   audio, input, and making the standalone game. Linked in a library or in the game's program, as the project chooses.
 - **Editor**: projects, asset browser, hierarchy, inspector, gizmos, play mode, tilemap painting.
@@ -122,6 +124,7 @@ CMake options:
 | --- | --- | --- |
 | `PIRENEUS_RENDERER` | `dx12` | Backend selected by default at startup (`vulkan` or `dx12`; on macOS, Metal unless `vulkan`) |
 | `PIRENEUS_BUILD_EDITOR` | `ON` | Off: only the engine and the standalone runtime |
+| `PIRENEUS_BUILD_TESTS` | `OFF` | The tests, to run with `ctest` |
 | `PIRENEUS_UWP` | `OFF` | Universal Windows Platform build (see below) |
 | `PIRENEUS_SCRIPTS` | | A project's `Scripts` folder, to link into the runtime (UWP) |
 

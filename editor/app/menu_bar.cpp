@@ -234,6 +234,12 @@ void editor_draw_main_menu(void)
 
             ImGui::Separator();
 
+            if (ImGui::BeginMenu(ICON_SHAPES "  Placed Scene"))
+            {
+                editor_draw_place_scene_menu();
+                ImGui::EndMenu();
+            }
+
             if (ImGui::BeginMenu(ICON_BRICK "  Mesh (level geometry)"))
             {
                 for (int shape = 0; shape < EDIT_SHAPE_COUNT; shape++)

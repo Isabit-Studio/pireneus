@@ -2,15 +2,19 @@
 
 #include <SDL3/SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "bake/bake_data.h"
 #include "json/json.h"
 #include "meshedit/edit_mesh.h"
+#include "scene/scene_view.h"
 #include "script/script_registry.h"
 #include "debug.h"
 
 // What a character controller was before being a script : a field of its own, in the object's "physics".
 #define CHARACTER_SCRIPT "Character Controller"
+
+static const char* const grid_names[] = { "none", "xz", "xy", "xyz" }; // SceneGrid
 
 // --- Saving -------------------------------------------------------------------------------------
 
@@ -81,6 +85,28 @@ static void write_string(Writer* w, const char* key, const char* value)
     write_text(w, "\"%s\": \"%s\"", key, clean);
 }
 
+// The shortest text that reads back as the same number : what a float can't hold, far from the world's origin.
+static void write_doubles(Writer* w, const double* values, int count)
+{
+    write_text(w, "[");
+
+    for (int i = 0; i < count; i++)
+    {
+        char text[40];
+        int digits = 6;
+
+        do
+        {
+            snprintf(text, sizeof(text), "%.*g", digits, values[i]);
+        }
+        while (strtod(text, NULL) != values[i] && ++digits <= 17);
+
+        write_text(w, i == 0 ? "%s" : ", %s", text);
+    }
+
+    write_text(w, "]");
+}
+
 // Only the values given to the object : the others stay their class's, whatever that becomes.
 static void write_scripts(Writer* w, const SceneObject* object)
 {
@@ -130,8 +156,15 @@ int scene_save(const Scene* scene, const char* path)
 
     if (scene->has_view)
     {
-        write_text(&w, "  \"view\": { \"target\": [%g, %g, %g], \"yaw\": %g, \"pitch\": %g, \"distance\": %g },\n", scene->view_target[0],
-            scene->view_target[1], scene->view_target[2], scene->view_yaw, scene->view_pitch, scene->view_distance);
+        write_text(&w, "  \"view\": { \"target\": ");
+        write_doubles(&w, scene->view_target, 3);
+        write_text(&w, ", \"yaw\": %g, \"pitch\": %g, \"distance\": %g },\n", scene->view_yaw, scene->view_pitch, scene->view_distance);
+    }
+
+    if (scene->partition.grid != SCENE_GRID_NONE || scene->partition.view_distance != SCENE_VIEW_DISTANCE)
+    {
+        write_text(&w, "  \"partition\": { \"grid\": \"%s\", \"cell_size\": %g, \"load_distance\": %g, \"view_distance\": %g },\n",
+            grid_names[scene->partition.grid], scene->partition.cell_size, scene->partition.load_distance, scene->partition.view_distance);
     }
 
     write_text(&w, "  \"objects\": [\n");
@@ -142,8 +175,21 @@ int scene_save(const Scene* scene, const char* path)
 
         write_text(&w, "    { ");
         write_string(&w, "name", o->name);
-        write_text(&w, ", \"position\": [%g, %g, %g], \"rotation\": [%g, %g, %g], \"scale\": [%g, %g, %g]",
-            o->position[0], o->position[1], o->position[2], o->rotation[0], o->rotation[1], o->rotation[2], o->scale[0], o->scale[1], o->scale[2]);
+        write_text(&w, ", \"position\": ");
+        write_doubles(&w, o->position, 3);
+        write_text(&w, ", \"rotation\": [%g, %g, %g], \"scale\": [%g, %g, %g]",
+            o->rotation[0], o->rotation[1], o->rotation[2], o->scale[0], o->scale[1], o->scale[2]);
+
+        if (o->scene[0])
+        {
+            write_text(&w, ", ");
+            write_string(&w, "scene", o->scene);
+        }
+
+        if (o->always_loaded)
+        {
+            write_text(&w, ", \"always_loaded\": 1");
+        }
 
         if (o->model[0])
         {
@@ -294,6 +340,31 @@ static void read_floats(const JsonValue* array, float* out, int count)
     }
 }
 
+static void read_doubles(const JsonValue* array, double* out, int count)
+{
+    for (int i = 0; i < count; i++)
+    {
+        out[i] = json_number(json_array_get(array, (size_t)i), out[i]);
+    }
+}
+
+static void read_partition(const JsonValue* value, ScenePartition* out)
+{
+    const char* name = json_string(json_object_get(value, "grid"), "none");
+
+    for (int i = 0; i < (int)SDL_arraysize(grid_names); i++)
+    {
+        if (SDL_strcmp(name, grid_names[i]) == 0)
+        {
+            out->grid = i;
+        }
+    }
+
+    out->cell_size = SDL_max(1.0f, (float)json_number(json_object_get(value, "cell_size"), out->cell_size));
+    out->load_distance = SDL_max(1.0f, (float)json_number(json_object_get(value, "load_distance"), out->load_distance));
+    out->view_distance = SDL_max(1.0f, (float)json_number(json_object_get(value, "view_distance"), out->view_distance));
+}
+
 static void read_string(const JsonValue* object, const char* key, char* out, size_t out_size)
 {
     const char* value = json_string(json_object_get(object, key), NULL);
@@ -368,11 +439,13 @@ int scene_load(Scene* scene, const char* path)
     if (view)
     {
         scene->has_view = 1;
-        read_floats(json_object_get(view, "target"), scene->view_target, 3);
+        read_doubles(json_object_get(view, "target"), scene->view_target, 3);
         scene->view_yaw = (float)json_number(json_object_get(view, "yaw"), 0.75);
         scene->view_pitch = (float)json_number(json_object_get(view, "pitch"), 0.45);
         scene->view_distance = (float)json_number(json_object_get(view, "distance"), 12.0);
     }
+
+    read_partition(json_object_get(root, "partition"), &scene->partition);
 
     const JsonValue* objects = json_object_get(root, "objects");
 
@@ -382,9 +455,11 @@ int scene_load(Scene* scene, const char* path)
         SceneObject* o = &scene->objects[scene->count++];
 
         scene_object_init(o, json_string(json_object_get(entry, "name"), "Object"));
-        read_floats(json_object_get(entry, "position"), o->position, 3);
+        read_doubles(json_object_get(entry, "position"), o->position, 3);
         read_floats(json_object_get(entry, "rotation"), o->rotation, 3);
         read_floats(json_object_get(entry, "scale"), o->scale, 3);
+        read_string(entry, "scene", o->scene, sizeof(o->scene));
+        o->always_loaded = json_int(json_object_get(entry, "always_loaded"), 0);
         read_string(entry, "model", o->model, sizeof(o->model));
         read_string(entry, "sprite", o->sprite, sizeof(o->sprite));
         read_floats(json_object_get(entry, "sprite_size"), o->sprite_size, 2);

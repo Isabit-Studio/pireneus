@@ -10,7 +10,7 @@
 #include "renderer/render3d/render3d.h"
 #include "renderer/render3d/render3d_debug_view.h"
 
-#define R3_MAX_DRAWS 4095 // Deferred+'s visibility buffer ID holds 12 bits of draw (all ones means "empty")
+#define R3_MAX_DRAWS RENDER3D_MAX_DRAWS // Deferred+'s visibility buffer ID holds 12 bits of draw (all ones means "empty")
 #define R3_MAX_CASCADES 4
 #define R3_NO_TEXTURE 0xFFFFFFFFu
 #define R3_MAX_LIGHTS 16384

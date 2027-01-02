@@ -157,6 +157,12 @@ void lighting_scene_loaded(void)
     }
 }
 
+// Lighting is baked in floats, around the world's origin : scenes that are baked aren't far from it.
+static Mat4 world_matrix(const SceneObject* object)
+{
+    return scene_object_matrix(object, world_pos(0.0, 0.0, 0.0));
+}
+
 static void add_box(float bounds[6], Mat4 matrix, const float box[6])
 {
     for (int c = 0; c < 8; c++)
@@ -199,7 +205,7 @@ int lighting_probe_volume_bounds(int type, float out_bounds[6])
 
         if (editor_object_bounds(object, box) || !automatic)
         {
-            add_box(out_bounds, scene_object_matrix(object), box);
+            add_box(out_bounds, world_matrix(object), box);
         }
     }
 
@@ -224,7 +230,7 @@ void lighting_fit_probe_volume(SceneObject* object, bool to_selection)
         if (other != object && other->selected)
         {
             editor_object_bounds(other, box);
-            add_box(bounds, scene_object_matrix(other), box);
+            add_box(bounds, world_matrix(other), box);
         }
     }
 
@@ -266,7 +272,7 @@ static int gather_volumes(BakeVolume* out)
 
         if (object->probe_volume == SCENE_PROBE_VOLUME_LOCAL)
         {
-            Mat4 matrix = scene_object_matrix(object);
+            Mat4 matrix = world_matrix(object);
             volume->type = BAKE_VOLUME_LOCAL;
 
             for (int axis = 0; axis < 3; axis++)
@@ -323,7 +329,7 @@ static void start_bake(void)
     for (int i = 0; i < editor_scene.count; i++)
     {
         const SceneObject* object = &editor_scene.objects[i];
-        Mat4 matrix = scene_object_matrix(object);
+        Mat4 matrix = world_matrix(object);
 
         if (object->light_type != SCENE_LIGHT_NONE && !object->hidden && object->light_mode != SCENE_LIGHT_REALTIME)
         {
@@ -524,7 +530,7 @@ static const float face_ups[6][3] = { { 0, 1, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 0
 
 static Vec3 probe_position(const SceneObject* object)
 {
-    Mat4 matrix = scene_object_matrix(object);
+    Mat4 matrix = world_matrix(object);
     return vec3(matrix.m[3], matrix.m[7], matrix.m[11]);
 }
 
@@ -571,6 +577,7 @@ int lighting_capture_render(void)
 
     const SceneObject* object = &editor_scene.objects[capture_objects[capture_index]];
     Render3DCamera camera;
+    SDL_zero(camera);
     camera.eye = probe_position(object);
     face_view_projection(camera.eye, capture_face, &camera.view, &camera.projection);
     camera.near_plane = 0.05f;

@@ -5,7 +5,7 @@
 // The image is always rendered over the whole window, but framed on the area : a perspective with the area's aspect
 // ratio, whose clip space is then scaled and offset into the area's sub-rectangle of the window's clip space. The
 // optical center stays in the middle of the area, wherever it is.
-void scene_view_compute(SceneView* out, const SceneCamera* camera, const float area[4], float window_width, float window_height)
+void scene_view_compute(SceneView* out, const SceneCamera* camera, WorldPos origin, const float area[4], float window_width, float window_height)
 {
     float x = area[0], y = area[1], width = area[2], height = area[3];
     window_width = SDL_max(window_width, 1.0f);
@@ -31,14 +31,16 @@ void scene_view_compute(SceneView* out, const SceneCamera* camera, const float a
     float aspect = width / height;
     float half_height = camera->half_height;
 
-    out->eye = camera->eye;
-    out->target = camera->target;
+    out->origin = origin;
+    out->eye = world_sub(camera->eye, origin);
+    out->target = world_sub(camera->target, origin);
     out->orthographic = camera->orthographic;
     out->half_height = half_height;
     out->field_of_view = camera->field_of_view > 0.0f ? camera->field_of_view : SCENE_FIELD_OF_VIEW;
-    out->near_plane = camera->orthographic ? 0.1f : 0.05f;
-    out->far_plane = camera->orthographic ? 200.0f : 500.0f;
-    out->view = mat4_look_at(camera->eye, camera->target, vec3(0.0f, 1.0f, 0.0f));
+    out->far_plane = camera->orthographic ? 200.0f : camera->view_distance > 0.0f ? camera->view_distance : SCENE_VIEW_DISTANCE;
+    // Further for the longer views : the depth buffer's precision is that of their ratio.
+    out->near_plane = camera->orthographic ? 0.1f : 0.05f * SDL_max(1.0f, out->far_plane / SCENE_VIEW_DISTANCE);
+    out->view = mat4_look_at(out->eye, out->target, vec3(0.0f, 1.0f, 0.0f));
 
     Mat4 projection = camera->orthographic
         ? mat4_orthographic(-half_height * aspect, half_height * aspect, -half_height, half_height, out->near_plane, out->far_plane)
@@ -55,8 +57,9 @@ void scene_view_compute(SceneView* out, const SceneCamera* camera, const float a
 }
 
 // The clip space is the whole window's : pixels of the area are offset from its corner.
-int scene_view_to_screen(const SceneView* view, Vec3 point, float out[2])
+int scene_view_to_screen(const SceneView* view, WorldPos position, float out[2])
 {
+    Vec3 point = world_sub(position, view->origin);
     float clip[4];
     out[0] = out[1] = 0.0f;
     mat4_transform(view->view_projection, point.x, point.y, point.z, 1.0f, clip);
@@ -71,11 +74,11 @@ int scene_view_to_screen(const SceneView* view, Vec3 point, float out[2])
     return 1;
 }
 
-void scene_view_ray(const SceneView* view, float x, float y, Vec3* out_origin, Vec3* out_direction)
+void scene_view_ray(const SceneView* view, float x, float y, WorldPos* out_origin, Vec3* out_direction)
 {
     if (view->window[0] <= 0.0f)
     {
-        *out_origin = view->eye;
+        *out_origin = world_add(view->origin, view->eye);
         *out_direction = vec3(0.0f, 0.0f, -1.0f);
         return;
     }
@@ -88,12 +91,13 @@ void scene_view_ray(const SceneView* view, float x, float y, Vec3* out_origin, V
     mat4_transform(inverse, clip_x, clip_y, 0.0f, 1.0f, from);
     mat4_transform(inverse, clip_x, clip_y, 1.0f, 1.0f, to);
 
-    *out_origin = vec3(from[0] / from[3], from[1] / from[3], from[2] / from[3]);
-    *out_direction = vec3_normalize(vec3_sub(vec3(to[0] / to[3], to[1] / to[3], to[2] / to[3]), *out_origin));
+    Vec3 start = vec3(from[0] / from[3], from[1] / from[3], from[2] / from[3]);
+    *out_origin = world_add(view->origin, start);
+    *out_direction = vec3_normalize(vec3_sub(vec3(to[0] / to[3], to[1] / to[3], to[2] / to[3]), start));
 }
 
-Vec3 scene_view_orbit(Vec3 target, float yaw, float pitch, float distance)
+WorldPos scene_view_orbit(WorldPos target, float yaw, float pitch, float distance)
 {
     Vec3 offset = vec3(SDL_cosf(pitch) * SDL_sinf(yaw), SDL_sinf(pitch), SDL_cosf(pitch) * SDL_cosf(yaw));
-    return vec3_add(target, vec3_scale(offset, distance));
+    return world_add(target, vec3_scale(offset, distance));
 }

@@ -38,6 +38,8 @@ set_property(CACHE PIRENEUS_RENDERER PROPERTY STRINGS vulkan dx12 metal)
 # no shader compiler. Games are made by the editor, or by pireneus-build.
 option(PIRENEUS_BUILD_EDITOR "Build the editor, the asset compiler and the examples" ON)
 
+option(PIRENEUS_BUILD_TESTS "Build the tests (tests/), for ctest : they need the editor's importers" OFF)
+
 # A project's scripts, linked into pireneus-runtime itself : for the platforms that games aren't made on (UWP). On the
 # others, pireneus-build compiles them, see docs/Scripting.md.
 set(PIRENEUS_SCRIPTS "" CACHE PATH "The Scripts folder of a project, to link into pireneus-runtime")
@@ -73,6 +75,7 @@ add_library(pireneus STATIC
     src/bake/bake_data.c
     src/assets/assets.c
     src/assets/pak.c
+    src/assets/pak_stream.c
     src/audio/audio.c
     src/physics/physics.c
     src/project/project_settings.c
@@ -82,11 +85,13 @@ add_library(pireneus STATIC
     src/scene/scene_lighting.c
     src/scene/scene_tilemap.c
     src/scene/scene_runtime.c
+    src/scene/scene_streaming.c
     src/scene/scene_animation.c
     src/script/script_registry.c
     src/script/script_runtime.c
     src/script/script_engine.c
     src/script/builtin/character_controller.c
+    src/world/world_partition.c
     src/tiled/tiled_map.c
     src/tiled/tiled_map_render.c
     src/animation/animation.c
@@ -155,4 +160,9 @@ if(PIRENEUS_BUILD_EDITOR)
     pireneus_compile_shaders()
     add_subdirectory(editor)
     add_subdirectory(examples)
+
+    if(PIRENEUS_BUILD_TESTS)
+        enable_testing()
+        add_subdirectory(tests)
+    endif()
 endif()

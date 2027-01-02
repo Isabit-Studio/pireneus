@@ -171,6 +171,52 @@ static VkFence in_flight_fences[MAX_FRAMES_IN_FLIGHT];
 static uint32_t current_frame;
 static uint32_t current_image_index;
 
+// Nothing waits for the GPU when a resource is created or destroyed : a world is streamed in while it's being played.
+//
+// What new resources are filled with is copied into staging memory, and the copies are recorded in an upload batch,
+// submitted ahead of the next frame (upload_commands(), submit_uploads()). What's destroyed is kept until the frames that
+// may still use it are done (retire()).
+#define UPLOAD_BATCH_COUNT 4                      // it waits for the oldest one only when they're all on their way
+#define UPLOAD_BATCH_SIZE (16u * 1024u * 1024u)   // staging memory of each
+
+typedef struct
+{
+    VkCommandBuffer commands;
+    VkFence fence;
+    MappedBuffer staging;       // UPLOAD_BATCH_SIZE, created the first time it's needed
+    VkDeviceSize staging_used;
+    MappedBuffer* large;        // what doesn't fit in there has its own, until the copy is done
+    int large_count;
+    int recording;
+    int submitted;
+} UploadBatch;
+
+static UploadBatch upload_batches[UPLOAD_BATCH_COUNT];
+static int current_upload_batch;
+static int unbuilt_copies; // buffers were copied in the current batch since the last acceleration structure was built
+
+typedef struct
+{
+    VkBuffer buffer;
+    VkImage image;
+    VmaAllocation allocation;   // the buffer's, or the image's
+    VkImageView view;
+    VkDescriptorSet descriptor_set;
+    VkAccelerationStructureKHR acceleration;
+    uint32_t bindless_index;
+    int storage_slot;           // -1 : none
+} Retired;
+
+typedef struct
+{
+    Retired* items;
+    int count;
+    int capacity;
+} RetiredList;
+
+static RetiredList retired_now;                   // since the last frame was submitted : the next one may use them
+static RetiredList retired[MAX_FRAMES_IN_FLIGHT]; // released once that frame is done
+
 static Texture built_in_white_texture;
 
 // The window's render pass is started lazily, by the first thing drawn into it, so the frame can
@@ -205,6 +251,9 @@ static int readback_arrived;
 // Hardware ray tracing : one top-level structure per frame in flight, of a fixed capacity.
 #define MAX_RAY_INSTANCES 4096
 
+// Built in a frame, at most : what comes with a new part of the world is spread over the next ones, where rays miss it.
+#define MAX_BUILT_TRIANGLES (1024 * 1024)
+
 static int rt_available;
 static VkAccelerationStructureKHR tlas[MAX_FRAMES_IN_FLIGHT];
 static VkBuffer tlas_buffers[MAX_FRAMES_IN_FLIGHT];
@@ -214,6 +263,7 @@ static VkBuffer tlas_scratch;
 static VmaAllocation tlas_scratch_allocation;
 static VkDeviceAddress tlas_scratch_address;
 static uint32_t rt_scratch_alignment;
+static uint32_t built_triangles; // this frame
 
 // The attachments of the current gpu_begin_pass(), transitioned back by gpu_end_pass().
 static Texture* gpu_pass_colors[GPU_MAX_COLOR_TARGETS];
@@ -1831,6 +1881,257 @@ static int create_vertex_buffers(void)
     return 1;
 }
 
+// --- Uploads, and what's released later ---
+
+static void free_large_staging(UploadBatch* batch)
+{
+    for (int i = 0; i < batch->large_count; i++)
+    {
+        destroy_mapped_buffer(&batch->large[i]);
+    }
+
+    batch->large_count = 0;
+}
+
+// Waits for it, if it's on its way.
+static void finish_upload_batch(UploadBatch* batch)
+{
+    if (batch->submitted)
+    {
+        vkWaitForFences(device, 1, &batch->fence, VK_TRUE, UINT64_MAX);
+        vkResetFences(device, 1, &batch->fence);
+        batch->submitted = 0;
+    }
+
+    free_large_staging(batch);
+}
+
+// Where to record a copy, or anything to be done before the next frame.
+static VkCommandBuffer upload_commands(void)
+{
+    UploadBatch* batch = &upload_batches[current_upload_batch];
+
+    if (batch->recording)
+    {
+        return batch->commands;
+    }
+
+    if (!batch->commands)
+    {
+        VkCommandBufferAllocateInfo allocate_info = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            .commandPool = command_pool,
+            .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            .commandBufferCount = 1
+        };
+
+        VkFenceCreateInfo fence_info = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+        vkAllocateCommandBuffers(device, &allocate_info, &batch->commands);
+        vkCreateFence(device, &fence_info, NULL, &batch->fence);
+    }
+
+    finish_upload_batch(batch);
+
+    VkCommandBufferBeginInfo begin_info = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+    };
+
+    vkResetCommandBuffer(batch->commands, 0);
+    vkBeginCommandBuffer(batch->commands, &begin_info);
+    batch->staging_used = 0;
+    batch->recording = 1;
+    unbuilt_copies = 0;
+
+    return batch->commands;
+}
+
+static void submit_uploads(void)
+{
+    UploadBatch* batch = &upload_batches[current_upload_batch];
+
+    if (!batch->recording)
+    {
+        return;
+    }
+
+    // All of it, before anything that's submitted later.
+    VkMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT
+    };
+
+    vkCmdPipelineBarrier(batch->commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
+    vkEndCommandBuffer(batch->commands);
+
+    VkSubmitInfo submit_info = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &batch->commands
+    };
+
+    batch->recording = 0;
+    batch->submitted = vkQueueSubmit(graphics_queue, 1, &submit_info, batch->fence) == VK_SUCCESS;
+    current_upload_batch = (current_upload_batch + 1) % UPLOAD_BATCH_COUNT;
+
+    if (!batch->submitted)
+    {
+        printf("Could not submit Vulkan uploads.\n");
+    }
+}
+
+// Memory to copy from, with what upload_commands() gives right after. NULL : there's none left.
+static void* allocate_staging(VkDeviceSize size, VkBuffer* out_buffer, VkDeviceSize* out_offset)
+{
+    upload_commands();
+
+    UploadBatch* batch = &upload_batches[current_upload_batch];
+    VkDeviceSize offset = (batch->staging_used + 255u) & ~(VkDeviceSize)255u;
+
+    if (offset > 0 && offset + size > UPLOAD_BATCH_SIZE)
+    {
+        submit_uploads();
+        upload_commands();
+        batch = &upload_batches[current_upload_batch];
+        offset = 0;
+    }
+
+    if (size > UPLOAD_BATCH_SIZE)
+    {
+        MappedBuffer* large = SDL_realloc(batch->large, sizeof(MappedBuffer) * (size_t)(batch->large_count + 1));
+
+        if (!large)
+        {
+            return NULL;
+        }
+
+        batch->large = large;
+
+        if (!create_mapped_buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &large[batch->large_count]))
+        {
+            return NULL;
+        }
+
+        batch->staging_used = UPLOAD_BATCH_SIZE; // the next one goes with the next batch : they don't add up
+        *out_buffer = large[batch->large_count].buffer;
+        *out_offset = 0;
+        return large[batch->large_count++].mapped;
+    }
+
+    if (!batch->staging.buffer && !create_mapped_buffer(UPLOAD_BATCH_SIZE, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &batch->staging))
+    {
+        return NULL;
+    }
+
+    batch->staging_used = offset + size;
+    *out_buffer = batch->staging.buffer;
+    *out_offset = offset;
+    return (uint8_t*)batch->staging.mapped + offset;
+}
+
+static Retired nothing_retired(void)
+{
+    Retired item = { .bindless_index = NO_BINDLESS_INDEX, .storage_slot = -1 };
+    return item;
+}
+
+static void release(const Retired* item)
+{
+    release_bindless_index(item->bindless_index);
+
+    if (item->storage_slot >= 0)
+    {
+        storage_used[item->storage_slot] = 0;
+    }
+
+    if (item->descriptor_set)
+    {
+        vkFreeDescriptorSets(device, descriptor_pool, 1, &item->descriptor_set);
+    }
+
+    if (item->acceleration)
+    {
+        vkDestroyAccelerationStructureKHR(device, item->acceleration, NULL);
+    }
+
+    if (item->view)
+    {
+        vkDestroyImageView(device, item->view, NULL);
+    }
+
+    if (item->image)
+    {
+        vmaDestroyImage(allocator, item->image, item->allocation);
+    }
+    else if (item->buffer)
+    {
+        vmaDestroyBuffer(allocator, item->buffer, item->allocation);
+    }
+}
+
+static void release_list(RetiredList* list)
+{
+    for (int i = 0; i < list->count; i++)
+    {
+        release(&list->items[i]);
+    }
+
+    list->count = 0;
+}
+
+// Released once the GPU can't be using it anymore.
+static void retire(const Retired* item)
+{
+    if (retired_now.count == retired_now.capacity)
+    {
+        int capacity = SDL_max(256, retired_now.capacity * 2);
+        Retired* items = SDL_realloc(retired_now.items, sizeof(Retired) * (size_t)capacity);
+
+        if (!items)
+        {
+            return; // lost, rather than released under the GPU's feet
+        }
+
+        retired_now.items = items;
+        retired_now.capacity = capacity;
+    }
+
+    retired_now.items[retired_now.count++] = *item;
+}
+
+static void destroy_uploads(void)
+{
+    for (int i = 0; i < UPLOAD_BATCH_COUNT; i++)
+    {
+        UploadBatch* batch = &upload_batches[i];
+
+        if (batch->staging.buffer)
+        {
+            destroy_mapped_buffer(&batch->staging);
+        }
+
+        if (batch->fence)
+        {
+            vkDestroyFence(device, batch->fence, NULL);
+        }
+
+        SDL_free(batch->large);
+        SDL_zerop(batch);
+    }
+
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
+    {
+        SDL_free(retired[i].items);
+        SDL_zero(retired[i]);
+    }
+
+    SDL_free(retired_now.items);
+    SDL_zero(retired_now);
+    current_upload_batch = 0;
+}
+
+// What's waited for : a render target's pass, and reading a texture back.
 static VkCommandBuffer begin_one_time_commands(void)
 {
     VkCommandBufferAllocateInfo allocate_info = {
@@ -1856,6 +2157,7 @@ static VkCommandBuffer begin_one_time_commands(void)
 static void end_one_time_commands(VkCommandBuffer command_buffer)
 {
     vkEndCommandBuffer(command_buffer);
+    submit_uploads(); // what it uses may be in there
 
     VkSubmitInfo submit_info = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -1866,9 +2168,7 @@ static void end_one_time_commands(VkCommandBuffer command_buffer)
     vkQueueSubmit(graphics_queue, 1, &submit_info, VK_NULL_HANDLE);
     vkDeviceWaitIdle(device);
 
-    // Freed rather than left in the pool : a render-target pass allocates one of these every
-    // frame (unlike the rare, one-off texture uploads this helper was first written for), so
-    // leaving them allocated would leak a command buffer per frame.
+    // Freed rather than left in the pool : a render-target pass allocates one of these every frame.
     vkFreeCommandBuffers(device, command_pool, 1, &command_buffer);
 }
 
@@ -1876,24 +2176,25 @@ static int upload_texture_pixels(Texture* texture, const void* pixels, uint32_t 
 {
     VkDeviceSize image_size = (VkDeviceSize)width * height * 4;
 
-    MappedBuffer staging_buffer;
+    VkBuffer staging;
+    VkDeviceSize staging_offset;
+    void* mapped = allocate_staging(image_size, &staging, &staging_offset);
 
-    if (!create_mapped_buffer(image_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging_buffer))
+    if (!mapped)
     {
         printf("Could not create a staging buffer for texture upload.\n");
         return 0;
     }
 
-    SDL_memcpy(staging_buffer.mapped, pixels, (size_t)image_size);
+    SDL_memcpy(mapped, pixels, (size_t)image_size);
 
     if (!create_device_image(width, height, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, texture))
     {
         printf("Could not create a Vulkan image for texture upload.\n");
-        destroy_mapped_buffer(&staging_buffer);
         return 0;
     }
 
-    VkCommandBuffer command_buffer = begin_one_time_commands();
+    VkCommandBuffer command_buffer = upload_commands();
 
     VkImageMemoryBarrier to_transfer_barrier = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -1911,7 +2212,7 @@ static int upload_texture_pixels(Texture* texture, const void* pixels, uint32_t 
         0, 0, NULL, 0, NULL, 1, &to_transfer_barrier);
 
     VkBufferImageCopy region = {
-        .bufferOffset = 0,
+        .bufferOffset = staging_offset,
         .bufferRowLength = 0,
         .bufferImageHeight = 0,
         .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
@@ -1919,7 +2220,7 @@ static int upload_texture_pixels(Texture* texture, const void* pixels, uint32_t 
         .imageExtent = { width, height, 1 }
     };
 
-    vkCmdCopyBufferToImage(command_buffer, staging_buffer.buffer, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    vkCmdCopyBufferToImage(command_buffer, staging, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
     VkImageMemoryBarrier to_shader_read_barrier = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -1935,10 +2236,6 @@ static int upload_texture_pixels(Texture* texture, const void* pixels, uint32_t 
 
     vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
         0, 0, NULL, 0, NULL, 1, &to_shader_read_barrier);
-
-    end_one_time_commands(command_buffer);
-
-    destroy_mapped_buffer(&staging_buffer);
 
     VkImageViewCreateInfo view_create_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
@@ -2305,10 +2602,13 @@ void vulkan_destroy_texture(Texture* texture)
         return;
     }
 
-    release_bindless_index(texture->bindless_index);
-    vkFreeDescriptorSets(device, descriptor_pool, 1, &texture->descriptor_set);
-    vkDestroyImageView(device, texture->view, NULL);
-    vmaDestroyImage(allocator, texture->image, texture->allocation);
+    Retired item = nothing_retired();
+    item.bindless_index = texture->bindless_index;
+    item.descriptor_set = texture->descriptor_set;
+    item.view = texture->view;
+    item.image = texture->image;
+    item.allocation = texture->allocation;
+    retire(&item);
     SDL_free(texture);
 
     DEBUG_LOG("[vulkan] texture destroyed\n");
@@ -2538,6 +2838,15 @@ int vulkan_begin_frame(void)
     }
 
     vkWaitForFences(device, 1, &in_flight_fences[current_frame], VK_TRUE, UINT64_MAX);
+    release_list(&retired[current_frame]);
+
+    for (int i = 0; i < UPLOAD_BATCH_COUNT; i++)
+    {
+        if (upload_batches[i].large_count > 0 && upload_batches[i].submitted && vkGetFenceStatus(device, upload_batches[i].fence) == VK_SUCCESS)
+        {
+            free_large_staging(&upload_batches[i]);
+        }
+    }
 
     VkResult result = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX,
         image_available_semaphores[current_frame], VK_NULL_HANDLE, &current_image_index);
@@ -2708,6 +3017,7 @@ void vulkan_end_frame(void)
 
     window_pass_active = 0;
     frame_recording = 0;
+    submit_uploads(); // ahead of the frame, which uses them
 
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 
@@ -2727,6 +3037,11 @@ void vulkan_end_frame(void)
         printf("Could not submit the Vulkan command buffer.\n");
         return;
     }
+
+    // What was destroyed until now waits for this frame (the slot's own list was released when it began).
+    RetiredList released = retired[current_frame];
+    retired[current_frame] = retired_now;
+    retired_now = released;
 
     VkPresentInfoKHR present_info = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
@@ -2753,14 +3068,36 @@ void vulkan_end_frame(void)
 
 void vulkan_wait_renderer_idle(void)
 {
-    if (device != VK_NULL_HANDLE)
+    if (device == VK_NULL_HANDLE)
     {
-        vkDeviceWaitIdle(device);
+        return;
+    }
+
+    submit_uploads();
+    vkDeviceWaitIdle(device);
+
+    for (int i = 0; i < UPLOAD_BATCH_COUNT; i++)
+    {
+        finish_upload_batch(&upload_batches[i]);
+    }
+
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
+    {
+        release_list(&retired[i]);
+    }
+
+    if (!frame_recording)
+    {
+        release_list(&retired_now);
     }
 }
 
 void vulkan_destroy_renderer(void)
 {
+    frame_recording = 0;
+    vulkan_wait_renderer_idle();
+    destroy_uploads();
+
     // destroy_texture() refuses to free the built-in white texture (see its guard), so it's
     // released directly here instead.
     vkFreeDescriptorSets(device, descriptor_pool, 1, &built_in_white_texture.descriptor_set);
@@ -2845,14 +3182,16 @@ void vulkan_destroy_renderer(void)
 
 static int create_device_buffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage, DeviceBuffer* out_buffer)
 {
-    MappedBuffer staging;
+    VkBuffer staging;
+    VkDeviceSize staging_offset;
+    void* mapped = allocate_staging(size, &staging, &staging_offset);
 
-    if (!create_mapped_buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging))
+    if (!mapped)
     {
         return 0;
     }
 
-    SDL_memcpy(staging.mapped, data, (size_t)size);
+    SDL_memcpy(mapped, data, (size_t)size);
 
     VkBufferCreateInfo buffer_create_info = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -2865,16 +3204,12 @@ static int create_device_buffer(const void* data, VkDeviceSize size, VkBufferUsa
 
     if (vmaCreateBuffer(allocator, &buffer_create_info, &allocation_create_info, &out_buffer->buffer, &out_buffer->allocation, NULL) != VK_SUCCESS)
     {
-        destroy_mapped_buffer(&staging);
         return 0;
     }
 
-    VkCommandBuffer command_buffer = begin_one_time_commands();
-    VkBufferCopy region = { 0, 0, size };
-    vkCmdCopyBuffer(command_buffer, staging.buffer, out_buffer->buffer, 1, &region);
-    end_one_time_commands(command_buffer);
-
-    destroy_mapped_buffer(&staging);
+    VkBufferCopy region = { staging_offset, 0, size };
+    vkCmdCopyBuffer(upload_commands(), staging, out_buffer->buffer, 1, &region);
+    unbuilt_copies = 1;
 
     out_buffer->bindless_index = (usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ? register_bindless_buffer(out_buffer->buffer) : NO_BINDLESS_INDEX;
 
@@ -2883,8 +3218,11 @@ static int create_device_buffer(const void* data, VkDeviceSize size, VkBufferUsa
 
 static void destroy_device_buffer(DeviceBuffer* buffer)
 {
-    release_bindless_index(buffer->bindless_index);
-    vmaDestroyBuffer(allocator, buffer->buffer, buffer->allocation);
+    Retired item = nothing_retired();
+    item.bindless_index = buffer->bindless_index;
+    item.buffer = buffer->buffer;
+    item.allocation = buffer->allocation;
+    retire(&item);
     SDL_zerop(buffer);
 }
 
@@ -2924,8 +3262,11 @@ void vulkan_destroy_mesh(Mesh* mesh)
 {
     for (int i = 0; i < mesh->blas_count; i++)
     {
-        vkDestroyAccelerationStructureKHR(device, mesh->blas[i].handle, NULL);
-        vmaDestroyBuffer(allocator, mesh->blas[i].buffer, mesh->blas[i].allocation);
+        Retired item = nothing_retired();
+        item.acceleration = mesh->blas[i].handle;
+        item.buffer = mesh->blas[i].buffer;
+        item.allocation = mesh->blas[i].allocation;
+        retire(&item);
     }
 
     SDL_free(mesh->blas);
@@ -3069,16 +3410,19 @@ Texture* vulkan_gpu_create_texture(const GpuTextureDesc* desc)
         }
     }
 
-    MappedBuffer staging = { 0 };
+    VkBuffer staging = VK_NULL_HANDLE;
+    VkDeviceSize staging_offset = 0;
+    uint8_t* mapped = total_size > 0 ? allocate_staging(total_size, &staging, &staging_offset) : NULL;
 
-    if (total_size > 0 && !create_mapped_buffer(total_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging))
+    if (total_size > 0 && !mapped)
     {
         printf("Could not create a staging buffer for a GPU texture.\n");
+        texture->bindless_index = NO_BINDLESS_INDEX;
         vulkan_destroy_texture(texture);
         return NULL;
     }
 
-    VkCommandBuffer command_buffer = begin_one_time_commands();
+    VkCommandBuffer command_buffer = upload_commands();
 
     if (total_size > 0)
     {
@@ -3093,15 +3437,15 @@ Texture* vulkan_gpu_create_texture(const GpuTextureDesc* desc)
             uint32_t h = SDL_max(1u, texture->height >> mip);
             VkDeviceSize size = (VkDeviceSize)gpu_format_level_size(desc->format, (int)w, (int)h);
 
-            SDL_memcpy((uint8_t*)staging.mapped + offset, desc->mips[mip], (size_t)size);
+            SDL_memcpy(mapped + offset, desc->mips[mip], (size_t)size);
 
             VkBufferImageCopy region = {
-                .bufferOffset = offset,
+                .bufferOffset = staging_offset + offset,
                 .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)mip, 0, 1 },
                 .imageExtent = { w, h, 1 }
             };
 
-            vkCmdCopyBufferToImage(command_buffer, staging.buffer, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+            vkCmdCopyBufferToImage(command_buffer, staging, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
             offset += size;
         }
 
@@ -3112,13 +3456,6 @@ Texture* vulkan_gpu_create_texture(const GpuTextureDesc* desc)
     {
         image_barrier(command_buffer, texture, (uint32_t)desc->mip_count, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-    }
-
-    end_one_time_commands(command_buffer);
-
-    if (total_size > 0)
-    {
-        destroy_mapped_buffer(&staging);
     }
 
     register_bindless_texture(texture);
@@ -3229,12 +3566,12 @@ GpuBuffer* vulkan_gpu_create_dynamic_buffer(size_t size, void** out_mapped)
 
 void vulkan_gpu_destroy_buffer(GpuBuffer* buffer)
 {
-    if (buffer->is_storage)
-    {
-        storage_used[buffer->storage_index] = 0;
-    }
-
-    destroy_device_buffer(&buffer->device);
+    Retired item = nothing_retired();
+    item.bindless_index = buffer->device.bindless_index;
+    item.buffer = buffer->device.buffer;
+    item.allocation = buffer->device.allocation;
+    item.storage_slot = buffer->is_storage ? (int)buffer->storage_index : -1;
+    retire(&item);
     SDL_free(buffer);
 }
 
@@ -3750,7 +4087,7 @@ int vulkan_gpu_raytracing_supported(void)
     return rt_available;
 }
 
-// The structure for this range of the mesh's triangles, built the first time it's needed.
+// The structure for this range of the mesh's triangles, built the first time it's needed. NULL : not yet.
 static const Blas* ensure_blas(Mesh* mesh, uint32_t first_index, uint32_t index_count)
 {
     // The same ranges come in the same order every frame : the one after the last found first.
@@ -3771,6 +4108,12 @@ static const Blas* ensure_blas(Mesh* mesh, uint32_t first_index, uint32_t index_
         }
     }
 
+    if (built_triangles > 0 && built_triangles + index_count / 3 > MAX_BUILT_TRIANGLES)
+    {
+        return NULL;
+    }
+
+    built_triangles += index_count / 3;
     mesh->blas_hint = mesh->blas_count + 1; // where the one built now will be
 
     VkAccelerationStructureGeometryKHR geometry = {
@@ -3832,11 +4175,28 @@ static const Blas* ensure_blas(Mesh* mesh, uint32_t first_index, uint32_t index_
     VkAccelerationStructureBuildRangeInfoKHR range = { .primitiveCount = triangles };
     const VkAccelerationStructureBuildRangeInfoKHR* ranges = &range;
 
-    VkCommandBuffer command_buffer = begin_one_time_commands();
-    vkCmdBuildAccelerationStructuresKHR(command_buffer, 1, &build_info, &ranges);
-    end_one_time_commands(command_buffer);
+    VkCommandBuffer command_buffer = upload_commands();
 
-    vmaDestroyBuffer(allocator, scratch, scratch_allocation);
+    if (unbuilt_copies)
+    {
+        // The mesh itself may be in the same batch.
+        VkMemoryBarrier copied = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR
+        };
+
+        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+            0, 1, &copied, 0, NULL, 0, NULL);
+        unbuilt_copies = 0;
+    }
+
+    vkCmdBuildAccelerationStructuresKHR(command_buffer, 1, &build_info, &ranges);
+
+    Retired item = nothing_retired();
+    item.buffer = scratch;
+    item.allocation = scratch_allocation;
+    retire(&item);
 
     VkAccelerationStructureDeviceAddressInfoKHR address_info = {
         .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
@@ -3857,6 +4217,7 @@ uint32_t vulkan_gpu_build_ray_scene(const GpuRayInstance* instances, int count)
     }
 
     count = SDL_min(count, MAX_RAY_INSTANCES);
+    built_triangles = 0;
 
     VkAccelerationStructureInstanceKHR* out = tlas_instances[current_frame].mapped;
 

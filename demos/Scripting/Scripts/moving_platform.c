@@ -8,7 +8,7 @@ typedef struct
     Vec3 travel;
     float period;
 
-    Vec3 start;
+    WorldPos start;
     float time;
 } MovingPlatform;
 
@@ -31,7 +31,7 @@ static void fixed_update(ObjectId self, void* data, float delta_time)
 
     // From 0 to 1 and back, slower at both ends.
     float there = 0.5f - 0.5f * cosf(platform->time / platform->period * 6.2831853f);
-    Vec3 position = vec3_add(platform->start, vec3_scale(platform->travel, there));
+    WorldPos position = world_add(platform->start, vec3_scale(platform->travel, there));
     engine->physics.move_to(self, position, engine->object.rotation(self));
 }
 

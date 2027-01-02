@@ -108,11 +108,14 @@ arrow next to a value brings its default back. Assets given to a property go in 
 nothing, and return 0. 2D and 3D share the same functions: in 2D, Z is only the depth of what's drawn, and rotations are
 around Z. Units are meters, seconds, kilograms and degrees.
 
+Positions are `WorldPos`, in 64 bits; directions, speeds and sizes are `Vec3`. `world_sub(a, b)` gives the vector from
+`b` to `a`, and `world_add(position, vector)` moves a position (`src/math/world_position.h`).
+
 ### Objects: `engine->object`
 
 ```c
 ObjectId door = engine->object.find("Door");
-engine->object.set_position(door, vec3(0.0f, 3.0f, 0.0f));   // at once, its body with it
+engine->object.set_position(door, world_pos(0.0, 3.0, 0.0));   // at once, its body with it
 engine->object.edit(door)->base_color[0] = 1.0f;             // any field of SceneObject (scene/scene.h)
 
 // A copy of an object of the scene. An inactive one works too: it's then only there to be copied, as a prefab.
@@ -182,7 +185,14 @@ go from the world to the image and back: what's under the mouse is a `ray()` awa
 - `engine->audio` plays sounds and musics, from an object's position if asked, and sets the volumes.
 - `engine->input` reads the keyboard by the keys' positions (`SCANCODE_W` is Z on a French keyboard) and the mouse.
   `capture_mouse(1)` hides it for a camera turning with it; Escape gives it back to the player.
-- `engine->game` changes scenes (`load_scene()`), quits, slows time down, and writes in the log.
+- `engine->game` changes scenes (`load_scene()`), quits, slows time down, and writes in the log. `headless()` tells whether
+  it's a server, without a window.
+
+### Large worlds: `engine->world`
+
+In a [partitioned world](World-Partition), objects come and go as the players move. `set_source()` has it loaded around a
+player, and `id()` gives an object's number, which stays the same when it comes back. See
+[World partition](World-Partition#from-scripts-engine-world).
 
 ## The character controller
 

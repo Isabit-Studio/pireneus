@@ -27,6 +27,7 @@
 #include "script_compiler.h"
 #include "texture_compiler.h"
 #include "tiled/tiled_map_internal.h"
+#include "world/world_build.h"
 
 #define RUNTIME_NAME "pireneus-runtime"
 #define PATH_SIZE (PROJECT_PATH_SIZE + ASSET_PATH_SIZE)
@@ -45,6 +46,7 @@ typedef struct
     char path[ASSET_PATH_SIZE];
     ModelData data;
     int loaded;
+    int is_linked;       // its entry to those of its textures
     int* textures;       // per ModelData::textures : its index in `textures`, -1 : unused
 } CompiledModel;
 
@@ -66,9 +68,13 @@ typedef struct
 {
     char path[ASSET_PATH_SIZE];
     Scene* scene;
-    uint64_t* dependencies;
-    int dependency_count;
-    int dependency_capacity;
+    WorldBuild* world;      // with the scenes placed in it, and its cells
+    SceneObject* objects;   // those that are always there, as they are in the game
+    int object_count;
+    uint64_t owner;         // the entry that what's found now is needed by
+    uint32_t* mesh_numbers; // per handle of the mesh store : its number in the game ; 0 : none yet
+    uint32_t mesh_capacity;
+    uint32_t mesh_count;
 } CompiledScene;
 
 // What a build script added.
@@ -127,23 +133,15 @@ static void warn(const char* format, ...)
 
 static void depend(CompiledScene* scene, PakKind kind, const char* name)
 {
-    uint64_t key = pak_key(kind, name);
+    pak_writer_link(writer, scene->owner, pak_key(kind, name));
+}
 
-    for (int i = 0; i < scene->dependency_count; i++)
-    {
-        if (scene->dependencies[i] == key)
-        {
-            return;
-        }
-    }
-
-    if (scene->dependency_count == scene->dependency_capacity)
-    {
-        scene->dependency_capacity = SDL_max(64, scene->dependency_capacity * 2);
-        scene->dependencies = SDL_realloc(scene->dependencies, sizeof(uint64_t) * (size_t)scene->dependency_capacity);
-    }
-
-    scene->dependencies[scene->dependency_count++] = key;
+// What's found from now on is needed by that entry, rather than by what needs it. Returns the previous one, to go back to.
+static uint64_t own(CompiledScene* scene, PakKind kind, const char* name)
+{
+    uint64_t previous = scene->owner;
+    scene->owner = pak_key(kind, name);
+    return previous;
 }
 
 static int find_model(const char* path)
@@ -229,23 +227,25 @@ static void need_surface(CompiledScene* scene, const char* path)
         return;
     }
 
-    const MaterialAsset* material = asset_get_material(path);
-
-    if (!material)
-    {
-        warn("the material '%s' can't be read.", path);
-        return;
-    }
-
-    need_texture(scene, material->albedo_texture, 1, 0);
-    need_texture(scene, material->emissive_texture, 1, 0);
-    need_texture(scene, material->normal_texture, 0, 1);
-    need_texture(scene, material->metallic_roughness_texture, 0, 0);
-    need_texture(scene, material->occlusion_texture, 0, 0);
     depend(scene, PAK_MATERIAL, path);
 
     if (!pak_writer_has(writer, pak_key(PAK_MATERIAL, path)))
     {
+        const MaterialAsset* material = asset_get_material(path);
+
+        if (!material)
+        {
+            warn("the material '%s' can't be read.", path);
+            return;
+        }
+
+        uint64_t previous = own(scene, PAK_MATERIAL, path);
+        need_texture(scene, material->albedo_texture, 1, 0);
+        need_texture(scene, material->emissive_texture, 1, 0);
+        need_texture(scene, material->normal_texture, 0, 1);
+        need_texture(scene, material->metallic_roughness_texture, 0, 0);
+        need_texture(scene, material->occlusion_texture, 0, 0);
+        scene->owner = previous;
         pak_writer_add(writer, PAK_MATERIAL, path, SDL_memcpy(SDL_malloc(sizeof(*material)), material, sizeof(*material)), sizeof(*material), NULL);
     }
 }
@@ -356,6 +356,13 @@ static void need_sprite(CompiledScene* scene, const char* path)
 
 static void need_tilemap(CompiledScene* scene, const char* path)
 {
+    depend(scene, PAK_TILEMAP, path);
+
+    if (pak_writer_has(writer, pak_key(PAK_TILEMAP, path)))
+    {
+        return;
+    }
+
     const TiledMap* map = asset_get_tilemap(path);
 
     if (!map)
@@ -366,26 +373,23 @@ static void need_tilemap(CompiledScene* scene, const char* path)
 
     char tileset[SCENE_PATH_SIZE * 2];
     scene_tilemap_tileset_path(path, map, tileset, sizeof(tileset));
+    uint64_t previous = own(scene, PAK_TILEMAP, path);
     need_sprite(scene, tileset);
+    scene->owner = previous;
 
-    if (!pak_writer_has(writer, pak_key(PAK_TILEMAP, path)))
+    Blob blob = { 0 };
+    struct TiledMap stored = *map;
+    blob_add(&blob, &stored, sizeof(stored));
+
+    for (int layer = 0; layer < TILED_MAX_LAYERS; layer++)
     {
-        Blob blob = { 0 };
-        struct TiledMap stored = *map;
-        blob_add(&blob, &stored, sizeof(stored));
-
-        for (int layer = 0; layer < TILED_MAX_LAYERS; layer++)
-        {
-            stored.layers[layer].tiles = layer < map->layer_count ? (uint32_t*)(uintptr_t)blob_add(&blob, map->layers[layer].tiles,
-                sizeof(uint32_t) * (size_t)map->width * (size_t)map->height) : NULL;
-        }
-
-        stored.storage = NULL;
-        SDL_memcpy(blob.data, &stored, sizeof(stored));
-        pak_writer_add(writer, PAK_TILEMAP, path, blob.data, blob.size, NULL);
+        stored.layers[layer].tiles = layer < map->layer_count ? (uint32_t*)(uintptr_t)blob_add(&blob, map->layers[layer].tiles,
+            sizeof(uint32_t) * (size_t)map->width * (size_t)map->height) : NULL;
     }
 
-    depend(scene, PAK_TILEMAP, path);
+    stored.storage = NULL;
+    SDL_memcpy(blob.data, &stored, sizeof(stored));
+    pak_writer_add(writer, PAK_TILEMAP, path, blob.data, blob.size, NULL);
 }
 
 // A short sound as its samples : nothing to decode when it's played. Anything longer as it is in its file.
@@ -520,11 +524,24 @@ static void need_environment(CompiledScene* compiled)
 static void add_level_mesh(CompiledScene* scene, const char* name, uint32_t handle)
 {
     const EditMesh* mesh = edit_mesh_store_get(handle);
+    depend(scene, PAK_LEVEL_MESH, name);
 
-    if (!mesh)
+    if (!mesh || pak_writer_has(writer, pak_key(PAK_LEVEL_MESH, name)))
     {
         return;
     }
+
+    uint64_t previous = own(scene, PAK_LEVEL_MESH, name);
+
+    for (int m = 0; m < mesh->material_count; m++)
+    {
+        if (!asset_is_tool_material(mesh->materials[m]))
+        {
+            need_surface(scene, mesh->materials[m]);
+        }
+    }
+
+    scene->owner = previous;
 
     EditMeshGeometry geometry;
     edit_mesh_geometry_create(mesh, &geometry);
@@ -571,19 +588,28 @@ static void add_level_mesh(CompiledScene* scene, const char* name, uint32_t hand
     SDL_memcpy(blob.data, &stored, sizeof(stored));
 
     pak_writer_add(writer, PAK_LEVEL_MESH, name, blob.data, blob.size, NULL);
-    depend(scene, PAK_LEVEL_MESH, name);
     SDL_free(indices);
     edit_mesh_geometry_free(&geometry);
 }
 
 static void need_model(CompiledScene* compiled, const char* path)
 {
-    const CompiledModel* model = &models[find_model(path)];
+    CompiledModel* model = &models[find_model(path)];
 
     if (!model->loaded)
     {
         return;
     }
+
+    depend(compiled, PAK_MODEL, path);
+
+    if (model->is_linked)
+    {
+        return;
+    }
+
+    uint64_t previous = own(compiled, PAK_MODEL, path);
+    model->is_linked = 1;
 
     for (int t = 0; t < model->data.texture_count; t++)
     {
@@ -593,7 +619,7 @@ static void need_model(CompiledScene* compiled, const char* path)
         }
     }
 
-    depend(compiled, PAK_MODEL, path);
+    compiled->owner = previous;
 }
 
 static void need_physics_material(CompiledScene* compiled, const char* path)
@@ -643,91 +669,184 @@ static void need_asset(CompiledScene* compiled, const char* path, AssetType type
     }
 }
 
-// Everything but the models and their textures, which are the longest to import : those are done together.
+// A level mesh's number in the game : those that several placed scenes share are only there once.
+static uint32_t mesh_number(CompiledScene* compiled, uint32_t handle)
+{
+    if (handle >= compiled->mesh_capacity)
+    {
+        uint32_t capacity = SDL_max(handle + 1, compiled->mesh_capacity * 2);
+        compiled->mesh_numbers = SDL_realloc(compiled->mesh_numbers, sizeof(uint32_t) * capacity);
+        SDL_memset(compiled->mesh_numbers + compiled->mesh_capacity, 0, sizeof(uint32_t) * (capacity - compiled->mesh_capacity));
+        compiled->mesh_capacity = capacity;
+    }
+
+    if (!compiled->mesh_numbers[handle])
+    {
+        compiled->mesh_numbers[handle] = ++compiled->mesh_count;
+    }
+
+    return compiled->mesh_numbers[handle];
+}
+
+// All that an object uses, but for the models and their textures : those are the longest to import, and done together.
+// It's then as it will be in the game.
+static void gather_object(CompiledScene* compiled, SceneObject* object)
+{
+    char mesh_name[SCENE_PATH_SIZE + 16] = "";
+
+    if (object->mesh)
+    {
+        SDL_snprintf(mesh_name, sizeof(mesh_name), "%s#%u", compiled->path, mesh_number(compiled, object->mesh));
+        add_level_mesh(compiled, mesh_name, object->mesh);
+    }
+    else if (object->model[0])
+    {
+        need_model(compiled, object->model);
+    }
+    else if (object->tilemap[0])
+    {
+        need_tilemap(compiled, object->tilemap);
+    }
+    else if (object->sprite[0])
+    {
+        need_sprite(compiled, object->sprite);
+    }
+
+    if (object->override_material && object->material[0])
+    {
+        need_surface(compiled, object->material);
+    }
+    else if (object->override_material)
+    {
+        need_texture(compiled, object->albedo_texture, 1, 0);
+        need_texture(compiled, object->normal_texture, 0, 1);
+        need_texture(compiled, object->metallic_roughness_texture, 0, 0);
+    }
+
+    if (object->audio[0])
+    {
+        need_audio(compiled, object->audio, object->audio_is_music);
+    }
+
+    if (object->physics_material[0])
+    {
+        need_physics_material(compiled, object->physics_material);
+    }
+
+    for (int s = 0; s < scene_object_script_count(object); s++)
+    {
+        char path[SCENE_PATH_SIZE];
+        int position = 0;
+
+        for (const ScriptProperty* property; (property = script_next_asset(&object->scripts[s], &position, path)) != NULL; )
+        {
+            need_asset(compiled, path, script_asset_type(property->asset));
+        }
+
+        if (!script_find_class(object->scripts[s].name))
+        {
+            warn("'%s', in '%s', has a script that the project doesn't : '%s'.", object->name, compiled->path, object->scripts[s].name);
+        }
+    }
+
+    need_collision(compiled, object, mesh_name);
+    object->mesh = object->mesh ? mesh_number(compiled, object->mesh) : 0;
+    object->hidden = object->selected = 0;
+}
+
+// The objects of a cell, or those that are always loaded. SDL_free() them.
+static SceneObject* gather_cell(CompiledScene* compiled, int cell, int* out_count)
+{
+    const int* indices;
+    *out_count = world_build_cell(compiled->world, cell, &indices);
+    SceneObject* objects = SDL_malloc(sizeof(SceneObject) * (size_t)SDL_max(1, *out_count));
+
+    for (int i = 0; i < *out_count; i++)
+    {
+        world_build_object(compiled->world, indices[i], &objects[i]);
+        gather_object(compiled, &objects[i]);
+    }
+
+    return objects;
+}
+
+static void add_world(CompiledScene* compiled)
+{
+    const WorldGrid* grid = world_build_grid(compiled->world);
+    PakWorld stored;
+    Blob blob = { 0 };
+    SDL_zero(stored);
+
+    for (int cell = 0; cell < grid->cell_count; cell++)
+    {
+        char name[SCENE_PATH_SIZE + 16];
+        int count = 0;
+        SDL_snprintf(name, sizeof(name), "%s@%d", compiled->path, cell);
+        own(compiled, PAK_CELL, name);
+        SceneObject* objects = gather_cell(compiled, cell, &count);
+        pak_writer_add(writer, PAK_CELL, name, objects, sizeof(SceneObject) * (size_t)count, NULL);
+    }
+
+    stored.settings = grid->settings;
+    stored.cell_count = grid->cell_count;
+    stored.object_count = grid->object_count;
+    blob_add(&blob, &stored, sizeof(stored));
+    stored.cells = blob_add(&blob, grid->cells, sizeof(WorldCell) * (size_t)grid->cell_count);
+    SDL_memcpy(blob.data, &stored, sizeof(stored));
+    pak_writer_add(writer, PAK_WORLD, compiled->path, blob.data, blob.size, NULL);
+}
+
+// What physics_object_extent() says, without the assets that the game loads.
+static void object_extent(void* context, const SceneObject* object, float out_half[3], float out_center[3])
+{
+    float bounds[6] = { 0 };
+    int has_bounds = 0;
+    (void)context;
+
+    if (object->mesh)
+    {
+        const EditMesh* mesh = edit_mesh_store_get(object->mesh);
+
+        if (mesh)
+        {
+            edit_mesh_bounds(mesh, bounds);
+            has_bounds = 1;
+        }
+    }
+    else if (object->model[0])
+    {
+        const CompiledModel* model = &models[find_model(object->model)];
+        has_bounds = model->loaded;
+
+        for (int axis = 0; axis < 3 && has_bounds; axis++)
+        {
+            bounds[axis] = model->data.bounds_min[axis];
+            bounds[axis + 3] = model->data.bounds_max[axis];
+        }
+    }
+    else if (object->tilemap[0])
+    {
+        const TiledMap* map = asset_get_tilemap(object->tilemap);
+        float size[2];
+
+        if (map)
+        {
+            scene_tilemap_size(object, map, size);
+            bounds[0] = -(bounds[3] = size[0] * 0.5f);
+            bounds[1] = -(bounds[4] = size[1] * 0.5f);
+            has_bounds = 1;
+        }
+    }
+
+    physics_extent_of_bounds(object, has_bounds ? bounds : NULL, out_half, out_center);
+}
+
 static void gather(CompiledScene* compiled)
 {
-    Scene* scene = compiled->scene;
-    int is_3d = project->settings.render_path != RENDER_PATH_2D;
-    uint32_t mesh_handles = 0;
-
-    for (int i = 0; i < scene->count; i++)
-    {
-        SceneObject* object = &scene->objects[i];
-        char mesh_name[SCENE_PATH_SIZE + 16];
-        SDL_snprintf(mesh_name, sizeof(mesh_name), "%s#%u", compiled->path, mesh_handles + 1);
-
-        if (object->mesh)
-        {
-            const EditMesh* mesh = edit_mesh_store_get(object->mesh);
-
-            for (int m = 0; mesh && m < mesh->material_count; m++)
-            {
-                if (!asset_is_tool_material(mesh->materials[m]))
-                {
-                    need_surface(compiled, mesh->materials[m]);
-                }
-            }
-        }
-        else if (object->model[0])
-        {
-            need_model(compiled, object->model);
-        }
-        else if (object->tilemap[0])
-        {
-            need_tilemap(compiled, object->tilemap);
-        }
-        else if (object->sprite[0])
-        {
-            need_sprite(compiled, object->sprite);
-        }
-
-        if (object->override_material && object->material[0])
-        {
-            need_surface(compiled, object->material);
-        }
-        else if (object->override_material)
-        {
-            need_texture(compiled, object->albedo_texture, 1, 0);
-            need_texture(compiled, object->normal_texture, 0, 1);
-            need_texture(compiled, object->metallic_roughness_texture, 0, 0);
-        }
-
-        if (object->audio[0])
-        {
-            need_audio(compiled, object->audio, object->audio_is_music);
-        }
-
-        if (object->physics_material[0])
-        {
-            need_physics_material(compiled, object->physics_material);
-        }
-
-        for (int s = 0; s < scene_object_script_count(object); s++)
-        {
-            char path[SCENE_PATH_SIZE];
-            int position = 0;
-
-            for (const ScriptProperty* property; (property = script_next_asset(&object->scripts[s], &position, path)) != NULL; )
-            {
-                need_asset(compiled, path, script_asset_type(property->asset));
-            }
-
-            if (!script_find_class(object->scripts[s].name))
-            {
-                warn("'%s', in '%s', has a script that the project doesn't : '%s'.", object->name, compiled->path, object->scripts[s].name);
-            }
-        }
-
-        need_collision(compiled, object, mesh_name);
-
-        if (object->mesh)
-        {
-            add_level_mesh(compiled, mesh_name, object->mesh);
-            object->mesh = ++mesh_handles;
-        }
-
-        object->hidden = object->selected = 0;
-    }
+    const WorldGrid* grid = world_build_grid(compiled->world);
+    world_build_partition(compiled->world);
+    own(compiled, PAK_SCENE, compiled->path);
+    compiled->objects = gather_cell(compiled, WORLD_ALWAYS_LOADED, &compiled->object_count);
 
     for (int i = 0; i < added_file_count; i++)
     {
@@ -737,9 +856,23 @@ static void gather(CompiledScene* compiled)
         }
     }
 
-    if (is_3d)
+    if (project->settings.render_path != RENDER_PATH_2D)
     {
         need_environment(compiled);
+    }
+
+    if (compiled->object_count > SCENE_MAX_OBJECTS)
+    {
+        warn("'%s' has %d objects that are always there, and a game can only have %d at once : the others are left out. See docs/World-Partition.md.",
+            compiled->path, compiled->object_count, SCENE_MAX_OBJECTS);
+        compiled->object_count = SCENE_MAX_OBJECTS;
+    }
+
+    if (grid->settings.grid != SCENE_GRID_NONE)
+    {
+        add_world(compiled);
+        progress(8, "World of %s : %d objects, %d always loaded, %d cells", compiled->path, world_build_count(compiled->world), compiled->object_count,
+            grid->cell_count);
     }
 }
 
@@ -1027,27 +1160,22 @@ static int add_lighting(const CompiledScene* scene)
 
 static void add_scene(const CompiledScene* compiled)
 {
-    const Scene* scene = compiled->scene;
     size_t tail = sizeof(Scene) - offsetof(Scene, count);
     PakScene stored;
     SDL_zero(stored);
-    stored.object_count = scene->count;
-    stored.dependency_count = compiled->dependency_count;
+    stored.object_count = compiled->object_count;
+    stored.level_mesh_count = (int32_t)compiled->mesh_count;
     stored.has_lighting = add_lighting(compiled);
-
-    for (int i = 0; i < scene->count; i++)
-    {
-        stored.level_mesh_count += scene->objects[i].mesh != 0;
-    }
 
     // The Scene's tail right after the header, whatever its alignment.
     Blob blob = { 0 };
+    Scene* scene = compiled->scene;
     uint8_t* head = SDL_malloc(sizeof(stored) + tail);
+    scene->count = compiled->object_count;
+    scene->selected = -1;
     SDL_memcpy(head + sizeof(stored), &scene->count, tail);
-    ((Scene*)(head + sizeof(stored) - offsetof(Scene, count)))->selected = -1;
     blob_add(&blob, head, sizeof(stored) + tail);
-    stored.objects = blob_add(&blob, scene->objects, sizeof(SceneObject) * (size_t)scene->count);
-    stored.dependencies = blob_add(&blob, compiled->dependencies, sizeof(uint64_t) * (size_t)compiled->dependency_count);
+    stored.objects = blob_add(&blob, compiled->objects, sizeof(SceneObject) * (size_t)compiled->object_count);
     SDL_memcpy(blob.data, &stored, sizeof(stored));
     SDL_free(head);
     pak_writer_add(writer, PAK_SCENE, compiled->path, blob.data, blob.size, NULL);
@@ -1078,6 +1206,21 @@ static SDL_EnumerationResult SDLCALL add_shader(void* user_data, const char* dir
     }
 
     return SDL_ENUM_CONTINUE;
+}
+
+// The build scripts' chance to change a scene, whether it's played or placed in another.
+static void change_scene(void* context, const char* path, Scene* scene)
+{
+    const ScriptLibrary* library = scripts_library();
+    (void)context;
+
+    for (int i = 0; library && library->build_scripts[i]; i++)
+    {
+        if (library->build_scripts[i]->scene)
+        {
+            library->build_scripts[i]->scene(&script_build, path, scene);
+        }
+    }
 }
 
 // 0 : it can't be read. One that's already there isn't added again.
@@ -1142,31 +1285,29 @@ static int load_scenes(void)
         }
     }
 
-    const ScriptLibrary* library = scripts_library();
+    const WorldBuildOptions options = { object_extent, change_scene, NULL };
+    SceneObject object;
 
     for (int s = 0; s < scene_count; s++) // more come as it goes
     {
-        Scene* scene = scenes[s].scene;
+        change_scene(NULL, scenes[s].path, scenes[s].scene);
+        scenes[s].world = world_build_create(scenes[s].scene, scenes[s].path, &options);
 
-        for (int i = 0; library && library->build_scripts[i]; i++)
+        for (int i = 0; i < world_build_count(scenes[s].world); i++)
         {
-            if (library->build_scripts[i]->scene)
-            {
-                library->build_scripts[i]->scene(&script_build, scenes[s].path, scene);
-            }
-        }
+            world_build_object(scenes[s].world, i, &object);
 
-        for (int i = 0; i < scene->count * SCENE_MAX_SCRIPTS; i++)
-        {
-            const SceneScript* script = &scene->objects[i / SCENE_MAX_SCRIPTS].scripts[i % SCENE_MAX_SCRIPTS];
-            char path[SCENE_PATH_SIZE];
-            int position = 0;
-
-            for (const ScriptProperty* property; (property = script_next_asset(script, &position, path)) != NULL; )
+            for (int k = 0; k < scene_object_script_count(&object); k++)
             {
-                if (property->asset == SCRIPT_ASSET_SCENE && !add_scene_file(path))
+                char path[SCENE_PATH_SIZE];
+                int position = 0;
+
+                for (const ScriptProperty* property; (property = script_next_asset(&object.scripts[k], &position, path)) != NULL; )
                 {
-                    warn("the scene '%s' can't be read : it's left out.", path);
+                    if (property->asset == SCRIPT_ASSET_SCENE && !add_scene_file(path))
+                    {
+                        warn("the scene '%s' can't be read : it's left out.", path);
+                    }
                 }
             }
         }
@@ -1177,23 +1318,25 @@ static int load_scenes(void)
 
 static void find_models(void)
 {
+    SceneObject object;
+
     for (int s = 0; s < scene_count; s++)
     {
-        for (int i = 0; i < scenes[s].scene->count; i++)
+        for (int i = 0; i < world_build_count(scenes[s].world); i++)
         {
-            const SceneObject* object = &scenes[s].scene->objects[i];
+            world_build_object(scenes[s].world, i, &object);
 
-            if (object->model[0] && !object->mesh)
+            if (object.model[0] && !object.mesh)
             {
-                add_model_path(object->model);
+                add_model_path(object.model);
             }
 
-            for (int k = 0; k < scene_object_script_count(object); k++)
+            for (int k = 0; k < scene_object_script_count(&object); k++)
             {
                 char path[SCENE_PATH_SIZE];
                 int position = 0;
 
-                for (const ScriptProperty* property; (property = script_next_asset(&object->scripts[k], &position, path)) != NULL; )
+                for (const ScriptProperty* property; (property = script_next_asset(&object.scripts[k], &position, path)) != NULL; )
                 {
                     if (property->asset == SCRIPT_ASSET_MODEL)
                     {
@@ -1510,8 +1653,10 @@ static void release(void)
 
     for (int i = 0; i < scene_count; i++)
     {
+        world_build_free(scenes[i].world);
         SDL_free(scenes[i].scene);
-        SDL_free(scenes[i].dependencies);
+        SDL_free(scenes[i].objects);
+        SDL_free(scenes[i].mesh_numbers);
     }
 
     SDL_free(models);

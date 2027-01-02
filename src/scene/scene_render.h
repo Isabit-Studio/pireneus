@@ -14,9 +14,13 @@ extern "C" {
 // (scene/scene_lighting.h). The same in a standalone game and in the editor.
 //
 // What each object is made of (its parts' materials, textures, lightmaps) is looked up once, into a flat list of what
-// to draw. A game keeps that list : each frame, it only computes the matrices of what moves. The editor, where
-// anything can change at any time, asks for a new one every frame (SCENE_RENDER_LIVE).
+// to draw. A game keeps that list : each frame, it only computes the matrices of what moves, and looks up again what
+// scene_render_touch() tells it about. The editor, where anything can change at any time, asks for a new one every frame
+// (SCENE_RENDER_LIVE).
 //
+// Only what the camera may see, or what may shade it, goes to the renderer : the rest of a large world doesn't.
+//
+//     scene_render_touch(...);   // what came, left, or changed, other than by what moves
 //     scene_render_prepare(...); // before begin_frame() : it may load assets, and draws the pixel-perfect image
 //     begin_frame();
 //     scene_render_draw(width, height);
@@ -29,6 +33,9 @@ typedef enum
 } SceneRenderFlags;
 
 void scene_render_prepare(const Scene* scene, const ProjectSettings* settings, const SceneView* view, unsigned flags);
+
+// These objects are looked up again by the next prepare(), whether they're still there or not : of the scene it's given.
+void scene_render_touch(const int* objects, int count);
 
 // The whole image, in the window.
 void scene_render_draw(int width, int height);

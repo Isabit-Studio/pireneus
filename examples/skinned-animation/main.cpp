@@ -257,7 +257,7 @@ static void render(void)
 
     Vec3 target = vec3(0.0f, 0.9f, 0.0f);
 
-    Render3DCamera camera;
+    Render3DCamera camera = {};
     camera.eye = vec3_add(target, vec3_scale(vec3(SDL_cosf(camera_pitch) * SDL_cosf(camera_yaw), SDL_sinf(camera_pitch),
         SDL_cosf(camera_pitch) * SDL_sinf(camera_yaw)), camera_distance));
     camera.near_plane = 0.1f;

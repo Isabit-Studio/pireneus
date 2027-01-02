@@ -114,19 +114,19 @@ static void set_camera(ObjectId self, const Character* character)
         return;
     }
 
-    Vec3 position = engine->object.position(self);
+    WorldPos position = engine->object.position(self);
     SceneCamera camera = { 0 };
 
     if (character->is_2d)
     {
         camera.orthographic = 1;
         camera.half_height = character->camera_view_2d;
-        camera.eye = vec3(position.x, position.y, 50.0f);
-        camera.target = vec3(position.x, position.y, 0.0f);
+        camera.eye = world_pos(position.x, position.y, 50.0);
+        camera.target = world_pos(position.x, position.y, 0.0);
     }
     else
     {
-        camera.target = vec3_add(position, vec3(0.0f, character->camera_height, 0.0f));
+        camera.target = world_add(position, vec3(0.0f, character->camera_height, 0.0f));
         camera.eye = engine->camera.orbit(camera.target, character->yaw, character->pitch, character->camera_distance);
     }
 
@@ -163,6 +163,12 @@ static void start(ObjectId self, void* data)
     if (character->camera && !character->is_2d)
     {
         engine->input.capture_mouse(1);
+    }
+
+    // The player's : a partitioned world is loaded around it.
+    if (character->camera)
+    {
+        engine->world.set_source(self, 0.0f);
     }
 
     set_camera(self, character);
@@ -277,11 +283,11 @@ static void fixed_update(ObjectId self, void* data, float delta_time)
     float mass = engine->physics.mass(self);
 
     // Is there walkable ground right under the capsule's lower sphere ?
-    Vec3 foot = vec3_sub(vec3_add(engine->object.position(self), character->center), vec3_scale(up, character->half_segment));
+    WorldPos foot = world_add(engine->object.position(self), vec3_sub(character->center, vec3_scale(up, character->half_segment)));
     float reach = character->radius * 0.1f + (character->is_2d ? 0.08f : 0.12f);
     ScriptQuery query = { character->is_2d, engine->physics.layers(self), self };
     ScriptHit ground;
-    int found = engine->physics.cast(&query, foot, vec3_sub(foot, vec3_scale(up, reach)), character->radius * 0.9f, &ground);
+    int found = engine->physics.cast(&query, foot, world_add(foot, vec3_scale(up, -reach)), character->radius * 0.9f, &ground);
 
     character->jump_cooldown -= delta_time;
     character->grounded = found && vec3_dot(ground.normal, up) >= cosf(radians(character->max_slope)) && character->jump_cooldown <= 0.0f;
@@ -361,6 +367,7 @@ PIRENEUS_SCRIPT(CharacterController) = {
     .data_size = sizeof(Character),
     .properties = properties,
     .flags = SCRIPT_MAKES_BODY,
+    .always_loaded = "camera",
     .start = start,
     .update = update,
     .fixed_update = fixed_update,

@@ -647,7 +647,7 @@ bool tilemap_viewport(const SceneView* view, bool hovered)
 
     MapSpace space;
     space.view = view;
-    space.to_clip = mat4_multiply(view->view_projection, scene_object_matrix(object));
+    space.to_clip = mat4_multiply(view->view_projection, scene_object_matrix(object, view->origin));
     space.tile[0] = size[0] / (float)width;
     space.tile[1] = size[1] / (float)height;
     space.left = size[0] * -0.5f;
@@ -658,7 +658,7 @@ bool tilemap_viewport(const SceneView* view, bool hovered)
     Vec3 origin, direction;
     float tile[2] = { -1.0f, -1.0f };
     editor_mouse_ray(view, io.MousePos, &origin, &direction);
-    bool on_plane = scene_tilemap_raycast(object, map, origin, direction, tile) != 0;
+    bool on_plane = scene_tilemap_raycast(object, map, world_add(view->origin, origin), direction, tile) != 0;
     int x = (int)SDL_floorf(SDL_clamp(tile[0], -1e6f, 1e6f));
     int y = (int)SDL_floorf(SDL_clamp(tile[1], -1e6f, 1e6f));
     bool on_map = on_plane && x >= 0 && y >= 0 && x < width && y < height;

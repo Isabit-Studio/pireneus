@@ -25,7 +25,7 @@ static uint8_t listens[SCENE_MAX_OBJECTS]; // to its contacts : one of its scrip
 
 // --- Instances ----------------------------------------------------------------------------------------
 
-static void set_property(const ScriptProperty* property, const ScriptValue* value, char* data)
+static void set_property(int index, const ScriptProperty* property, const ScriptValue* value, char* data)
 {
     void* field = data + property->offset;
 
@@ -45,7 +45,7 @@ static void set_property(const ScriptProperty* property, const ScriptValue* valu
         break;
 
     case SCRIPT_PROPERTY_OBJECT:
-        *(ObjectId*)field = value->text[0] ? engine->object.find(value->text) : 0;
+        *(ObjectId*)field = value->text[0] ? runtime_find_object(value->text, play.scene->objects[index].instance) : 0;
         break;
 
     default:
@@ -54,7 +54,7 @@ static void set_property(const ScriptProperty* property, const ScriptValue* valu
     }
 }
 
-static void set_from_script(const SceneScript* script, const ScriptProperty* property, char* data)
+static void set_from_script(int index, const SceneScript* script, const ScriptProperty* property, char* data)
 {
     ScriptValue value;
 
@@ -63,7 +63,7 @@ static void set_from_script(const SceneScript* script, const ScriptProperty* pro
         script_default_value(property, play.settings, &value);
     }
 
-    set_property(property, &value, data);
+    set_property(index, property, &value, data);
 }
 
 static void* add_instance(int index, const SceneScript* script)
@@ -99,7 +99,7 @@ static void* add_instance(int index, const SceneScript* script)
 
     for (const ScriptProperty* property = type->properties; property && property->type != SCRIPT_PROPERTY_END; property++)
     {
-        set_from_script(script, property, data);
+        set_from_script(index, script, property, data);
     }
 
     ScriptInstance* instance = &instances[instance_count++];
@@ -344,7 +344,7 @@ void script_runtime_apply(int index, const SceneScript* script, const ScriptProp
 
     if (found >= 0)
     {
-        set_from_script(script, property, instances[found].data);
+        set_from_script(index, script, property, instances[found].data);
     }
 }
 
@@ -378,7 +378,7 @@ void* script_runtime_add(int index, const char* name)
     }
 
     script->disabled = 0;
-    play.changed = 1; // it's no longer static
+    runtime_touch(index); // it's no longer static
     return add_instance(index, script);
 }
 

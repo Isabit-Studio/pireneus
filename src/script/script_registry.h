@@ -39,6 +39,7 @@ const ScriptClass* script_find_class(const char* name); // NULL : there's none
 typedef struct
 {
     int in_editor;
+    int headless;
     void (*log)(const char* line);                         // engine->game.log(), besides the standard output
     int (*start_build)(const char* output, int link);      // engine->build
     int (*add_asset)(const char* path);

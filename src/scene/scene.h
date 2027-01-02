@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "math/math3d.h"
+#include "math/world_position.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -14,9 +15,16 @@ extern "C" {
 // so that a whole scene can be copied with `=`, for undo and for the play mode's snapshot, and stored as it is in a
 // game's pack. Level meshes are the exception : they're referred to by handle (assets_level_mesh()).
 //
+// Positions are in 64 bits (math/world_position.h) : a scene can be of any size. One too large to be there whole is cut
+// into cells, loaded around who plays : see ScenePartition.
+//
 // The editor saves them as JSON (editor/authoring/scene/scene_file.h).
 
-#define SCENE_MAX_OBJECTS 1024
+// At once : a partitioned world may have any number of them, but a server holds what's around all of its players. Slots
+// that aren't used take no memory but address space. No more than 65535 : see ObjectId.
+#ifndef SCENE_MAX_OBJECTS
+#define SCENE_MAX_OBJECTS 16384
+#endif
 #define SCENE_PATH_SIZE 192
 
 // A model built into the engine rather than imported into the project : "builtin/sphere", flat shaded, or
@@ -86,10 +94,19 @@ typedef struct
 typedef struct
 {
     char name[64];
-    int state;              // SceneObjectState
-    float position[3];
+    double position[3];
     float rotation[3];      // Euler angles in degrees : R = Rz * Ry * Rx
     float scale[3];
+    int state;              // SceneObjectState
+
+    // Another scene, placed here : its objects are added to this one's as it's played, moved and turned with this object
+    // (not scaled). It may place others itself. "" : none.
+    char scene[SCENE_PATH_SIZE];
+
+    int always_loaded;      // in a partitioned scene : there wherever players are, rather than with its cell
+    uint32_t instance;      // while playing : which of the scenes placed in this one it comes from ; 0 : its own
+    uint32_t world_id;      // while playing : the same for a server and all its clients ; 0 : made by a script
+    uint32_t group;         // while playing : those whose scripts refer to each other come into the scene together ; 0 : none
 
     // What's drawn : a model, a level mesh (the level editor's geometry), a sprite (a textured quad in the XY
     // plane), or a tilemap (in the XY plane too, centered on the object).
@@ -180,6 +197,24 @@ typedef struct
     float shadows;          // 0 to 1 : how much they shade the ground
 } SceneClouds;
 
+typedef enum
+{
+    SCENE_GRID_NONE,        // not partitioned : all of it is there, at all times
+    SCENE_GRID_XZ,          // what a landscape needs
+    SCENE_GRID_XY,          // 2D scenes
+    SCENE_GRID_XYZ          // caves, towers, space
+} SceneGrid;
+
+// How a scene that's too large to be there whole is cut into cells, loaded around who plays (world/world_partition.h).
+// Objects go to cells that are larger than them, from `cell_size` up to 128 times that, seen from as much further.
+typedef struct
+{
+    int grid;               // SceneGrid
+    float cell_size;        // meters : the finest cells
+    float load_distance;    // meters : how close those have to be
+    float view_distance;    // meters : how far the camera sees, whether the scene is partitioned or not
+} ScenePartition;
+
 typedef struct
 {
     SceneObject objects[SCENE_MAX_OBJECTS];
@@ -192,11 +227,12 @@ typedef struct
     float sun_intensity;    // relative to the sky's own sun
     int use_environment_sun; // take the sun's direction and color from the skybox, if it has one
     SceneClouds clouds;
+    ScenePartition partition;
 
     // Where the editor's camera was when the scene was saved (an orbit around `view_target`), so it
     // reopens there. has_view = 0 : the editor's default view.
     int has_view;
-    float view_target[3];
+    double view_target[3];
     float view_yaw;         // radians, around +Y
     float view_pitch;       // radians, above the horizon
     float view_distance;
@@ -215,8 +251,8 @@ SceneScript* scene_object_find_script(SceneObject* object, const char* name); //
 SceneScript* scene_object_add_script(SceneObject* object, const char* name);  // NULL : it has SCENE_MAX_SCRIPTS
 void scene_object_remove_script(SceneObject* object, int index);
 
-// The object's world matrix, row-major.
-Mat4 scene_object_matrix(const SceneObject* object);
+// From the object's space to the world's, relative to `origin` : near what it's for, as it's in floats. Row-major.
+Mat4 scene_object_matrix(const SceneObject* object, WorldPos origin);
 
 // Back from a rotation matrix (row-major 3x3 in the upper-left, unit columns) to Euler angles.
 void scene_euler_from_rotation(const float rotation[9], float out_degrees[3]);

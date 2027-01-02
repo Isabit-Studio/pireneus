@@ -38,11 +38,15 @@
 // the order of the scene's objects.
 //
 // Units are meters, seconds, kilograms, and degrees. 3D is right-handed, +Y up ; 2D is its XY plane.
+//
+// Positions are in 64 bits (WorldPos), everything else in 32 (Vec3) : a direction, a speed, or what's between two
+// positions, which world_sub() gives. The world can then be of any size (math/world_position.h).
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include "math/math3d.h"
+#include "math/world_position.h"
 #include "physics/physics_body.h"
 #include "platforms/platforms_scancodes.h"
 #include "scene/scene.h"
@@ -53,7 +57,7 @@ extern "C" {
 #endif
 
 // Changes with anything below : a library made for another version is refused, rather than crashing.
-#define PIRENEUS_SCRIPT_VERSION 1
+#define PIRENEUS_SCRIPT_VERSION 2
 
 // --- Handles --------------------------------------------------------------------------------------------
 
@@ -146,7 +150,7 @@ typedef struct
     ObjectId other;         // it may already be destroyed, when they stop
     int begin;              // 1 : they start ; 0 : they stopped
     int is_trigger;         // one of both is a trigger : it went in or out, rather than hit
-    Vec3 point;             // when a collision starts : where
+    WorldPos point;         // when a collision starts : where
     Vec3 normal;            // toward this object
     float speed;            // how fast they were getting closer, m/s
 } ScriptContact;
@@ -166,6 +170,8 @@ typedef struct
     size_t data_size;
     const ScriptProperty* properties; // up to SCRIPT_END
     unsigned flags;         // ScriptFlags
+    const char* always_loaded; // in a partitioned world (engine->world) : the name of a SCRIPT_BOOL that makes its object
+                            // always loaded, if it's set : the player's. NULL : it goes by where it is, like the others
 
     void (*start)(ObjectId self, void* data);                          // once, before anything else
     void (*update)(ObjectId self, void* data, float delta_time);       // every frame : input, gameplay
@@ -240,6 +246,7 @@ typedef struct
     float (*time_scale)(void);
     void (*set_time_scale)(float scale);   // 1 : normal ; 0 : everything stops but update() and late_update()
     int (*in_editor)(void);                // played in the editor, rather than as a standalone game
+    int (*headless)(void);                 // without a window, a picture, or sounds : a server
     const char* (*scene)(void);            // the path of the one being played
     void (*load_scene)(const char* path);  // in place of this one, after this frame ; NULL : this one again
     void (*quit)(void);                    // after this frame ; in the editor, stops playing
@@ -248,6 +255,7 @@ typedef struct
 typedef struct
 {
     ObjectId (*find)(const char* name);    // the first one with that name, an active one if there is
+    ObjectId (*find_from)(ObjectId object, const char* name); // the same, but first among those of the same placed scene
     ObjectId (*next)(ObjectId previous);   // each object in turn, inactive ones included : 0 for the first ; 0 : no more
     int (*exists)(ObjectId object);
 
@@ -257,13 +265,14 @@ typedef struct
     SceneObject* (*edit)(ObjectId object);
     Scene* (*edit_scene)(void);            // its sky, its sun
 
-    Vec3 (*position)(ObjectId object);
+    WorldPos (*position)(ObjectId object);
     Vec3 (*rotation)(ObjectId object);     // Euler angles : R = Rz * Ry * Rx
     Vec3 (*scale)(ObjectId object);
-    void (*set_position)(ObjectId object, Vec3 position); // at once, its body with it : see physics.move_to()
+    void (*set_position)(ObjectId object, WorldPos position); // at once, its body with it : see physics.move_to()
     void (*set_rotation)(ObjectId object, Vec3 rotation);
     void (*set_scale)(ObjectId object, Vec3 scale);
-    Mat4 (*matrix)(ObjectId object);       // from its space to the world's
+    Mat4 (*matrix)(ObjectId object, WorldPos origin); // from its space to the world's, relative to `origin`
+    WorldPos (*point)(ObjectId object, Vec3 local); // one of its points, in the world
     Vec3 (*direction)(ObjectId object, Vec3 local); // one of its directions, in the world : (0, 0, -1) for its front
     void (*extent)(ObjectId object, Vec3* out_half, Vec3* out_center); // half its size, and its center from its position
 
@@ -273,7 +282,7 @@ typedef struct
     // A new object, made of the source's fields (another object's, through get(), or your own, from defaults()),
     // active whatever the source is. Its scripts start before the next callback. NULL as a name : numbered after the
     // source's. 0 : the scene is full.
-    ObjectId (*spawn)(const SceneObject* source, const char* name, Vec3 position);
+    ObjectId (*spawn)(const SceneObject* source, const char* name, WorldPos position);
     void (*defaults)(SceneObject* out_object, const char* name);
     void (*destroy)(ObjectId object);      // once every script had its turn
 } ScriptObjectApi;
@@ -299,7 +308,7 @@ typedef struct
 typedef struct
 {
     ObjectId object;
-    Vec3 point;
+    WorldPos point;
     Vec3 normal;            // out of the object
     float distance;         // from the start
 } ScriptHit;
@@ -314,10 +323,10 @@ typedef struct
     void (*remove_body)(ObjectId object);
 
     // Kinematic bodies : there after the next step, pushing what's in the way. From fixed_update().
-    void (*move_to)(ObjectId object, Vec3 position, Vec3 rotation);
+    void (*move_to)(ObjectId object, WorldPos position, Vec3 rotation);
 
     Vec3 (*velocity)(ObjectId object);
-    Vec3 (*velocity_at)(ObjectId object, Vec3 point); // of a point of it, in the world
+    Vec3 (*velocity_at)(ObjectId object, WorldPos point); // of a point of it, in the world
     Vec3 (*angular_velocity)(ObjectId object); // degrees per second around each axis ; 2D : Z
     void (*set_velocity)(ObjectId object, Vec3 velocity);
     void (*set_angular_velocity)(ObjectId object, Vec3 velocity);
@@ -325,8 +334,8 @@ typedef struct
 
     // An impulse (kg.m/s) changes the speed at once : a jump, a shot. A force (N) acts until the next step : from
     // fixed_update(), as long as it lasts. `point`, in the world : NULL for the body's center.
-    void (*add_impulse)(ObjectId object, Vec3 impulse, const Vec3* point);
-    void (*add_force)(ObjectId object, Vec3 force, const Vec3* point);
+    void (*add_impulse)(ObjectId object, Vec3 impulse, const WorldPos* point);
+    void (*add_force)(ObjectId object, Vec3 force, const WorldPos* point);
     void (*add_torque)(ObjectId object, Vec3 torque);
     void (*add_angular_impulse)(ObjectId object, Vec3 impulse);
 
@@ -334,9 +343,9 @@ typedef struct
     void (*set_gravity)(int is_2d, Vec3 gravity);
 
     // The first object on the way of a sphere (2D : a circle), or of a ray if its radius is 0. Triggers don't count.
-    int (*cast)(const ScriptQuery* query, Vec3 from, Vec3 to, float radius, ScriptHit* out_hit);
+    int (*cast)(const ScriptQuery* query, WorldPos from, WorldPos to, float radius, ScriptHit* out_hit);
     // The objects touching a box whose corners are rounded by `radius` : a sphere, if its size is 0. Returns how many.
-    int (*overlap)(const ScriptQuery* query, Vec3 center, Vec3 half, float radius, ObjectId* out_objects, int max);
+    int (*overlap)(const ScriptQuery* query, WorldPos center, Vec3 half, float radius, ObjectId* out_objects, int max);
 
     int (*find_layer)(const char* name);   // a collision layer of the project ; -1 : there's none
     uint32_t (*layers)(ObjectId object);   // the ones the object collides with, a bit each
@@ -356,8 +365,8 @@ typedef struct
     int (*clip_count)(ObjectId object);
     const char* (*clip_name)(ObjectId object, int index);
     float (*duration)(ObjectId object, const char* clip); // seconds ; 0 : it has no such clip
-    // Where a part of the model (a bone...) is in the world, as last drawn. 0 : it has no such part.
-    int (*node)(ObjectId object, const char* name, Mat4* out_matrix);
+    // Where a part of the model (a bone...) is in the world, relative to `origin`, as last drawn. 0 : it has no such part.
+    int (*node)(ObjectId object, const char* name, WorldPos origin, Mat4* out_matrix);
 } ScriptAnimationApi;
 
 typedef struct
@@ -365,12 +374,12 @@ typedef struct
     void (*set)(const SceneCamera* camera); // until another is set. From late_update(), when it follows something
     void (*get)(SceneCamera* out_camera);   // the one that's used, a script's or not
     void (*release)(void);                  // back to the scene's own
-    Vec3 (*orbit)(Vec3 target, float yaw, float pitch, float distance); // around a point ; degrees around +Y, above the horizon
+    WorldPos (*orbit)(WorldPos target, float yaw, float pitch, float distance); // around a point ; degrees around +Y, above the horizon
 
     // Between the world and the image, in pixels from its top left corner : the last one drawn.
     void (*size)(float* out_width, float* out_height);
-    int (*to_screen)(Vec3 point, float* out_x, float* out_y); // 0 : it's behind the camera
-    void (*ray)(float x, float y, Vec3* out_origin, Vec3* out_direction);
+    int (*to_screen)(WorldPos point, float* out_x, float* out_y); // 0 : it's behind the camera
+    void (*ray)(float x, float y, WorldPos* out_origin, Vec3* out_direction);
 } ScriptCameraApi;
 
 typedef enum
@@ -409,6 +418,27 @@ typedef struct
     void (*capture_mouse)(int capture);
 } ScriptInputApi;
 
+// A partitioned world (docs/World-Partition.md) : only what's near is in the scene. Objects come when one of its sources
+// gets near them, and leave when they're all far ; then, their handles are no longer valid.
+//
+// Without a source, it's loaded around the camera. A game with several players, or a server, has one for each.
+typedef struct
+{
+    int (*is_partitioned)(void);           // 0 : the whole scene is there, and the rest of this does nothing
+
+    // The world is loaded around that object : a player. `distance`, in meters, in place of the scene's ; 0 : that one.
+    void (*set_source)(ObjectId object, float distance);
+    void (*remove_source)(ObjectId object);
+
+    // Whether what's around there is in the scene : before moving a player far away, for instance.
+    int (*is_loaded)(WorldPos position);
+
+    // The world's own number for an object : the same each time it comes back, and on every computer that runs the game.
+    // 0 : a script made it. find() : 0 if it isn't there now.
+    uint32_t (*id)(ObjectId object);
+    ObjectId (*find)(uint32_t id);
+} ScriptWorldApi;
+
 typedef struct
 {
     // From the editor : makes the standalone game, like its Build Game panel, into `output` (NULL : the project's own
@@ -431,6 +461,7 @@ typedef struct
     ScriptCameraApi camera;
     ScriptAudioApi audio;
     ScriptInputApi input;
+    ScriptWorldApi world;
     ScriptBuildApi build;
 } ScriptEngine;
 

@@ -14,6 +14,7 @@
 //     level_editor.cpp            meshes : Hammer-style level editing
 //     tilemap_editor.cpp          tilemaps
 //     lighting.cpp                baking the lighting
+//     world.cpp                   the scenes placed in this one, and its partition
 //     build_game.cpp              making a standalone game
 //     scripts.cpp                 the project's scripts : compiled, loaded ; the menu and the panel of that name
 //     script_component.cpp        an object's scripts, in the inspector
@@ -118,6 +119,7 @@ void editor_toggle_pause(void);
 void editor_step_once(void);
 void editor_update_play_mode(void); // every frame, before the view is computed
 void editor_update_animations(void); // and after the panels
+int editor_played_meshes(uint32_t* out_meshes); // those of the world being played, in the scene or not. Returns how many ; NULL : only that
 
 // --- Editing the scene (scene_edit.cpp) ---
 void editor_begin_frame(void);     // first thing in a frame : what an undo step goes back to
@@ -171,13 +173,21 @@ void editor_save_project(void);
 void editor_reset_view(void);
 void editor_store_view(Scene* scene);          // where the camera is : a scene reopens where it was saved
 void editor_apply_view(const Scene* scene);
-void editor_drop_point(float out_position[3]); // what it's looking at, for new objects
+void editor_drop_point(double out_position[3]); // what it's looking at, for new objects
 void editor_update_view(void);                 // from the camera
 void editor_set_view_rect(ImVec2 min, ImVec2 size);
 void editor_draw_viewport(void);               // its input, and what's drawn over the scene
 const SceneView* editor_camera(void);          // this frame's
 void editor_view_rect(ImVec2* out_min, ImVec2* out_size); // the part of the window the 3D view shows in
-void editor_focus_on(const float bounds[6]); // world bounds
+void editor_focus_on(const float bounds[6]); // relative to the view's origin
+void editor_draw_box(ImDrawList* draw_list, const SceneView* view, Mat4 matrix, const float box[6], ImU32 color); // its edges
+
+// What the tools see, and draw over the view, is relative to its origin (SceneView::origin), as the view's matrices are :
+// it's near the camera, wherever that is in the world, and always where the grid has a line. It's the world's for the
+// scenes that stay around it.
+Mat4 editor_object_matrix(const SceneObject* object);
+WorldPos editor_view_origin(void);
+WorldPos editor_to_world(Vec3 point);
 
 // The ray under a point of the window (ImGui coordinates), from the near plane (t = 0) to the far one (t = 1).
 void editor_mouse_ray(const SceneView* camera, ImVec2 point, Vec3* out_origin, Vec3* out_direction);
@@ -193,6 +203,19 @@ bool editor_camera_flying(void);   // the positional keys move it
 
 // An object's local bounds (min xyz, max xyz), 0 if it has none to speak of.
 int editor_object_bounds(const SceneObject* object, float out_bounds[6]);
+
+// --- Placed scenes, and the world's partition (world.cpp) ---
+const Scene* editor_update_shown_scene(void); // every frame, last : the scene to draw, what's placed near the camera included
+void editor_world_clear(void);                // another project
+int editor_placed_meshes(uint32_t* out_meshes); // those of the placed scenes that were read. Returns how many ; NULL : only that
+int editor_placed_object_count(void);         // what's shown of them
+const SceneObject* editor_placed_object(int index, int* out_owner); // `out_owner` : the scene's object that places it
+int editor_placed_scene_bounds(const SceneObject* object, float out_bounds[6]); // local. 0 : it places nothing that can be seen
+int editor_placed_scene_size(const SceneObject* object); // objects
+const char* editor_placed_scene_problem(const SceneObject* object); // NULL : none
+SceneObject* editor_add_placed_scene(const char* scene_path);
+void editor_draw_place_scene_menu(void);      // one item per scene of the project
+void editor_draw_world_overlay(ImDrawList* draw_list, const SceneView* view);
 
 // --- Baked lighting (lighting.cpp) ---
 void lighting_scene_loaded(void);   // after the scene changed : its baked data, if there's some
@@ -225,6 +248,7 @@ extern int editor_clip_mode;
 
 void level_editor_init(void);
 void level_editor_reset(void);     // a scene was loaded : nothing in progress
+void level_editor_move_origin(Vec3 shift); // the view's origin moved : what's in progress, to add to where it is
 void level_editor_free_caches(void); // at shutdown : what the 2D views cached about models
 const char* level_selection_mode_name(int mode);
 void level_set_selection_mode(int mode);
@@ -310,6 +334,7 @@ void editor_draw_main_menu(void);
 void editor_draw_level_panel(bool* open);
 void editor_draw_tools_panel(bool* open);
 void editor_draw_environment_panel(bool* open);
+void editor_draw_world_panel(bool* open);
 void editor_draw_hierarchy(bool* open);
 void editor_draw_inspector(bool* open);
 void editor_draw_materials_panel(bool* open);

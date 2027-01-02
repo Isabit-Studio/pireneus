@@ -29,12 +29,12 @@ struct Sentry
 
     bool look(ObjectId self) const
     {
-        Vec3 eye = engine->object.position(self);
-        Vec3 goal = engine->object.position(target);
+        WorldPos eye = engine->object.position(self);
+        WorldPos goal = engine->object.position(target);
         ScriptQuery query = { 0, 0, self };
         ScriptHit hit;
 
-        return target && vec3_length(vec3_sub(goal, eye)) < range && engine->physics.cast(&query, eye, goal, 0.0f, &hit) && hit.object == target;
+        return target && world_distance(goal, eye) < range && engine->physics.cast(&query, eye, goal, 0.0f, &hit) && hit.object == target;
     }
 
     void update(ObjectId self, float delta_time)
@@ -44,7 +44,7 @@ struct Sentry
 
         if (sees)
         {
-            Vec3 toward = vec3_sub(engine->object.position(target), engine->object.position(self));
+            Vec3 toward = world_sub(engine->object.position(target), engine->object.position(self));
             Vec3 rotation = engine->object.rotation(self);
             float wanted = std::atan2(toward.x, toward.z) * 180.0f / 3.14159265f;
             float difference = std::remainder(wanted - rotation.y, 360.0f);

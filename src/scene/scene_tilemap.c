@@ -43,12 +43,12 @@ void scene_tilemap_size(const SceneObject* object, const TiledMap* map, float ou
     out_size[1] = tile[1] * (float)tiled_map_height(map);
 }
 
-int scene_tilemap_raycast(const SceneObject* object, const TiledMap* map, Vec3 origin, Vec3 direction, float out_tile[2])
+int scene_tilemap_raycast(const SceneObject* object, const TiledMap* map, WorldPos origin, Vec3 direction, float out_tile[2])
 {
-    Mat4 to_local = mat4_inverse(scene_object_matrix(object));
+    Mat4 to_local = mat4_inverse(scene_object_matrix(object, origin)); // from where the ray starts
     float a[4], b[4], size[2], tile[2];
-    mat4_transform(to_local, origin.x, origin.y, origin.z, 1.0f, a);
-    mat4_transform(to_local, origin.x + direction.x, origin.y + direction.y, origin.z + direction.z, 1.0f, b);
+    mat4_transform(to_local, 0.0f, 0.0f, 0.0f, 1.0f, a);
+    mat4_transform(to_local, direction.x, direction.y, direction.z, 1.0f, b);
 
     float dz = b[2] - a[2];
 
@@ -83,7 +83,7 @@ static void visible_tiles(const SceneObject* object, const TiledMap* map, const 
         Vec3 origin = vec3(near_point[0] / near_point[3], near_point[1] / near_point[3], near_point[2] / near_point[3]);
         Vec3 end = vec3(far_point[0] / far_point[3], far_point[1] / far_point[3], far_point[2] / far_point[3]);
 
-        if (!scene_tilemap_raycast(object, map, origin, vec3_sub(end, origin), tile))
+        if (!scene_tilemap_raycast(object, map, world_add(view->origin, origin), vec3_sub(end, origin), tile))
         {
             whole = 1; // the horizon is in view
             break;
@@ -148,7 +148,7 @@ void scene_tilemap_add(const SceneObject* object, const TiledMap* map, Texture* 
     int margin = tiled_map_tileset_margin(map);
     int step_x = tiled_map_tile_width(map) + tiled_map_tileset_spacing(map);
     int step_y = tiled_map_tile_height(map) + tiled_map_tileset_spacing(map);
-    Mat4 matrix = scene_object_matrix(object);
+    Mat4 matrix = scene_object_matrix(object, view->origin);
 
     for (int layer = 0; layer < tiled_map_layer_count(map); layer++)
     {

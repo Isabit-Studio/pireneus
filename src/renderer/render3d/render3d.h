@@ -22,6 +22,7 @@
 #include "renderer/gpu.h"
 #include "renderer/render3d/environment.h"
 #include "math/math3d.h"
+#include "math/world_position.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -139,13 +140,19 @@ typedef struct
 
 void render3d_default_material(PbrMaterial* out_material);
 
+// Everything the renderer is given has its position in floats, relative to an origin in the world that the caller moves
+// along with the camera (world_follow_origin()). What outlives a frame (temporal anti-aliasing, the realtime GI's
+// probes, the clouds) follows when it changes. All zeros : the world's own.
 typedef struct
 {
+    WorldPos origin;
     Mat4 view;
     Mat4 projection;
     Vec3 eye;
     float near_plane;
     float far_plane;
+    float gi_distance;       // realtime GI : its probes are around the camera, this far (meters) ; 0 : over all that's drawn,
+                             // for scenes that are there whole
 } Render3DCamera;
 
 typedef enum
@@ -172,6 +179,8 @@ typedef struct
 } Render3DLight;
 
 void render3d_default_light(Render3DLight* out_light);
+
+#define RENDER3D_MAX_DRAWS 4095 // render3d_add() ignores the ones after that
 
 int render3d_create(void); // after create_renderer() ; 0 if the GPU can't run it
 int render3d_realtime_gi_supported(void);
@@ -267,6 +276,9 @@ void render3d_add_light(const Render3DLight* light);
 
 void render3d_render(int width, int height);
 void render3d_present(void);
+
+// A view-projection's planes, normalized, toward the inside : left, right, bottom, top, near, far.
+void render3d_frustum_planes(Mat4 view_projection, float out_planes[6][4]);
 
 // What culling did. With the GPU-driven path, the GPU's counts come a frame or two late.
 typedef struct

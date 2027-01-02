@@ -44,6 +44,7 @@ The output folder is the project's (`Build/` by default). Only assets the chosen
 | Tile maps | Their layers of tiles. |
 | Sounds | Up to 8 seconds: PCM, mixed without decoding. Longer ones: the original file, decoded as it plays. |
 | Scenes, materials, settings | The engine's structures, as they are in memory. |
+| [Partitioned worlds](World-Partition) | Their grid, and an entry per cell: its objects, and which assets they need. |
 | Shaders | Those of the platform. The debug views' aren't included. |
 
 Every entry is compressed with LZ4 (high compression, which decompresses as fast as the normal one), except what
@@ -67,7 +68,8 @@ Tests and measurements can use the runtime's options:
 | --- | --- |
 | `--scene <path>` | Starts from another scene of the pack |
 | `--pack <file>` | Plays another pack |
-| `--frames <n>` | Quits after n frames, and prints how long they took |
+| `--frames <n>` | Quits after n frames, and prints how long they took. With `--headless`, as fast as it can |
+| `--headless` | A server: no window, no picture, no sound (see [World partition](World-Partition#servers-and-multiplayer)). Ctrl+C stops it |
 | `PIRENEUS_RENDERER=vulkan`, `dx12`, `metal` | Overrides the project's graphics API |
 
 ## The runtime (`runtime/main.c`)

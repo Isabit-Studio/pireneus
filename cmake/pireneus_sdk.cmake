@@ -103,6 +103,7 @@ set(PIRENEUS_SDK_LINK_OPTIONS ${options})
     set(headers
         script/pireneus_script.h
         math/math3d.h
+        math/world_position.h
         physics/physics_body.h
         platforms/platforms_scancodes.h
         scene/scene.h

@@ -178,7 +178,7 @@ static void render(void)
 
     float angle = orbit_time * ORBIT_SPEED + 0.9f;
 
-    Render3DCamera camera;
+    Render3DCamera camera = { 0 };
     camera.eye = vec3_add(scene_center, vec3(SDL_cosf(angle) * scene_radius * ORBIT_DISTANCE, scene_radius * ORBIT_HEIGHT, SDL_sinf(angle) * scene_radius * ORBIT_DISTANCE));
     camera.near_plane = scene_radius * 0.01f;
     camera.far_plane = scene_radius * 40.0f;

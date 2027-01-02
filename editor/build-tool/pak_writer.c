@@ -18,6 +18,12 @@ typedef struct
     void* packed;                    // NULL : stored as it is
 } Pending;
 
+typedef struct
+{
+    uint64_t from;
+    uint64_t to;
+} Link;
+
 struct PakWriter
 {
     SDL_IOStream* file;
@@ -27,6 +33,11 @@ struct PakWriter
     PakEntry* entries;               // written, or about to be
     int count;
     int capacity;
+    uint64_t* keys;                  // the entries', by hash : 0 : free
+    int key_capacity;                // a power of two
+    Link* links;
+    int link_count;
+    int link_capacity;
     Pending* pending;
     int pending_count;
     int pending_capacity;
@@ -64,17 +75,57 @@ PakWriter* pak_writer_open(const char* path)
     return writer;
 }
 
-int pak_writer_has(const PakWriter* writer, uint64_t key)
+// Where a key is, or would be.
+static int key_slot(const uint64_t* keys, int capacity, uint64_t key)
 {
-    for (int i = 0; i < writer->count; i++)
+    int slot = (int)((key ^ key >> 32) & (uint64_t)(capacity - 1));
+
+    while (keys[slot] && keys[slot] != key)
     {
-        if (writer->entries[i].key == key)
-        {
-            return 1;
-        }
+        slot = (slot + 1) & (capacity - 1);
     }
 
-    return 0;
+    return slot;
+}
+
+static void add_key(PakWriter* writer, uint64_t key)
+{
+    if (writer->count * 2 >= writer->key_capacity)
+    {
+        int capacity = SDL_max(1024, writer->key_capacity * 2);
+        uint64_t* keys = SDL_calloc((size_t)capacity, sizeof(uint64_t));
+
+        for (int i = 0; i < writer->key_capacity; i++)
+        {
+            if (writer->keys[i])
+            {
+                keys[key_slot(keys, capacity, writer->keys[i])] = writer->keys[i];
+            }
+        }
+
+        SDL_free(writer->keys);
+        writer->keys = keys;
+        writer->key_capacity = capacity;
+    }
+
+    writer->keys[key_slot(writer->keys, writer->key_capacity, key)] = key;
+}
+
+int pak_writer_has(const PakWriter* writer, uint64_t key)
+{
+    return writer->key_capacity > 0 && writer->keys[key_slot(writer->keys, writer->key_capacity, key)] == key;
+}
+
+void pak_writer_link(PakWriter* writer, uint64_t from, uint64_t to)
+{
+    if (writer->link_count == writer->link_capacity)
+    {
+        writer->link_capacity = SDL_max(1024, writer->link_capacity * 2);
+        writer->links = SDL_realloc(writer->links, sizeof(Link) * (size_t)writer->link_capacity);
+    }
+
+    Link link = { from, to };
+    writer->links[writer->link_count++] = link;
 }
 
 static void compress_entries(void* context, int begin, int end)
@@ -161,6 +212,7 @@ void pak_writer_add(PakWriter* writer, PakKind kind, const char* name, void* dat
         SDL_memcpy(pending->entry.info, info, sizeof(pending->entry.info));
     }
 
+    add_key(writer, key);
     writer->entries[writer->count++] = pending->entry;
     writer->pending_size += size;
 
@@ -177,6 +229,62 @@ static int SDLCALL compare_keys(const void* a, const void* b)
     return x < y ? -1 : x > y;
 }
 
+static int SDLCALL compare_links(const void* a, const void* b)
+{
+    const Link* x = a;
+    const Link* y = b;
+
+    if (x->from != y->from)
+    {
+        return x->from < y->from ? -1 : 1;
+    }
+
+    return x->to < y->to ? -1 : x->to > y->to;
+}
+
+static int find_entry(const PakWriter* writer, uint64_t key)
+{
+    PakEntry wanted = { .key = key };
+    const PakEntry* found = SDL_bsearch(&wanted, writer->entries, (size_t)writer->count, sizeof(PakEntry), compare_keys);
+    return found ? (int)(found - writer->entries) : -1;
+}
+
+// From keys to the sorted entries' indices. SDL_free() it.
+static uint32_t* resolve_links(PakWriter* writer, uint64_t* out_count)
+{
+    uint32_t* resolved = SDL_malloc(sizeof(uint32_t) * (size_t)SDL_max(1, writer->link_count));
+    uint32_t count = 0;
+    int from = -1;
+    SDL_qsort(writer->links, (size_t)writer->link_count, sizeof(Link), compare_links);
+
+    for (int i = 0; i < writer->link_count; i++)
+    {
+        const Link* link = &writer->links[i];
+        int is_new = i == 0 || link->from != link[-1].from;
+
+        if (is_new)
+        {
+            from = find_entry(writer, link->from);
+        }
+
+        int to = from >= 0 && (is_new || link->to != link[-1].to) ? find_entry(writer, link->to) : -1;
+
+        if (is_new && from >= 0)
+        {
+            writer->entries[from].first_link = count;
+        }
+
+        if (to >= 0)
+        {
+            resolved[count++] = (uint32_t)to;
+            writer->entries[from].link_count++;
+        }
+    }
+
+    *out_count = count;
+    return resolved;
+}
+
 int pak_writer_close(PakWriter* writer)
 {
     static const uint8_t zeros[PAK_ALIGNMENT];
@@ -188,9 +296,13 @@ int pak_writer_close(PakWriter* writer)
     SDL_memcpy(header.magic, PAK_MAGIC, sizeof(header.magic));
     header.layout = pak_layout();
     header.entry_count = (uint32_t)writer->count;
+    uint32_t* links = resolve_links(writer, &header.link_count);
     write_bytes(writer, zeros, (PAK_ALIGNMENT - writer->offset % PAK_ALIGNMENT) % PAK_ALIGNMENT);
     header.toc_offset = writer->offset;
     write_bytes(writer, writer->entries, sizeof(PakEntry) * (uint64_t)writer->count);
+    header.links_offset = writer->offset;
+    write_bytes(writer, links, sizeof(uint32_t) * header.link_count);
+    SDL_free(links);
 
     if (SDL_SeekIO(writer->file, 0, SDL_IO_SEEK_SET) != 0)
     {
@@ -213,6 +325,8 @@ int pak_writer_close(PakWriter* writer)
     }
 
     SDL_free(writer->entries);
+    SDL_free(writer->keys);
+    SDL_free(writer->links);
     SDL_free(writer->pending);
     SDL_free(writer);
 

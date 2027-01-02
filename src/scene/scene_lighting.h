@@ -12,6 +12,9 @@ extern "C" {
 
 // A scene's baked lighting, in use : lightmaps, the sun's static shadows, the probe volume, occlusion culling,
 // reflection probes. A game gets it ready from its pack, the editor from what it bakes.
+//
+// It's baked in floats, around the world's origin, for the scene's own objects : those of the scenes placed in it
+// (SceneObject::instance) are lit by the probes, or the environment.
 
 typedef struct
 {
@@ -30,8 +33,8 @@ const SceneLighting* scene_lighting(void); // NULL : none
 void scene_lighting_update(const ProjectSettings* settings, const float sun_direction[3]);
 int scene_lighting_active(void); // there's one, and the project uses it
 
-// The probe volume and the reflection probes, given to the renderer : after render3d_begin().
-void scene_lighting_begin(Vec3 eye, int with_reflections);
+// The probe volume and the reflection probes, given to the renderer : after render3d_begin(). `eye` : from `origin`.
+void scene_lighting_begin(WorldPos origin, Vec3 eye, int with_reflections);
 
 // Whether an object is of those baked : a mesh or a model that doesn't move.
 int scene_lighting_bakeable(const SceneObject* object);

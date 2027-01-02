@@ -26,6 +26,7 @@ them as they are to the project's wiki (see [Publishing this wiki](#publishing-t
 - [Linux and SteamOS](Linux): native builds, and the Steam Linux Runtime 4.0 for Steam and the Steam Deck.
 - [macOS](macOS): Apple silicon and Intel Macs, the Metal backend.
 - [Projects, assets and scenes](Projects-Assets-and-Scenes)
+- [World partition](World-Partition): worlds of any size, 64-bit positions, servers.
 - [Physics and play mode](Physics-and-Play-Mode)
 - [Scripting](Scripting): a game's own code, in 2D and 3D, linked statically or dynamically.
 - [Audio](Audio)

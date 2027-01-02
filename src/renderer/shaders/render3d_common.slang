@@ -115,7 +115,7 @@ struct Frame
     float4 reprojection[4];       // this frame's unjittered NDC and depth -> the previous frame's clip space
     float4 jitter;                // xy : this frame's sub-pixel offset, in NDC ; z : frame number
     float4 clouds;                // x : coverage (0 = none) ; y : density ; z : altitude ; w : 1 / scale
-    float4 clouds_motion;         // xy : the wind, in m/s ; z : how dark their shadows are ; w : seconds
+    float4 clouds_motion;         // xy : where their noise is drawn, the wind included, in its units ; z : how dark their shadows are
     float4 volumetrics;           // x : 1 if the volumetric pass replaces the analytic fog ; y : anisotropy ; z : intensity
     float4 probe_origin;          // xyz : the probe volume's corner ; w : its root cells' size (0 : no volume)
     uint4 probe_grid;             // xyz : root cells across X, Y, Z ; w : its buffer
@@ -486,7 +486,7 @@ float cloud_opacity(Frame frame, float2 xz)
         return 0.0;
     }
 
-    float2 p = (xz - frame.clouds_motion.xy * frame.clouds_motion.w) * frame.clouds.w;
+    float2 p = xz * frame.clouds.w + frame.clouds_motion.xy;
     float n = cloud_fbm(p + cloud_fbm(p * 0.5) * 0.6); // a little domain warping : billows rather than blobs
     float d = saturate((n - (1.0 - coverage)) / max(coverage, 0.05));
     return 1.0 - exp(-d * frame.clouds.y * 4.0);
@@ -937,7 +937,12 @@ float3 gi_irradiance_from(Frame frame, uint4 textures, float3 world, float3 n)
         weight_sum += w;
     }
 
-    return weight_sum > 1e-4 ? sum / weight_sum : float3(0.0, 0.0, 0.0);
+    float3 irradiance = weight_sum > 1e-4 ? sum / weight_sum : float3(0.0, 0.0, 0.0);
+
+    // Out of the probes' reach, in a world larger than their grid : the sky's light, over a few cells.
+    float3 beyond = max(-local, local - float3(grid - 1));
+    float outside = saturate(max(beyond.x, max(beyond.y, beyond.z)) * 0.25);
+    return outside > 0.0 ? lerp(irradiance, sh_irradiance(frame, n) * frame.environment.x, outside) : irradiance;
 }
 
 // --- Materials and lighting -----------------------------------------------------------------------

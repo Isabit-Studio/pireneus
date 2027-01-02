@@ -17,6 +17,7 @@
 - [Linux and SteamOS](Linux)
 - [macOS](macOS)
 - [Projects, assets, scenes](Projects-Assets-and-Scenes)
+- [World partition](World-Partition)
 - [Physics and play mode](Physics-and-Play-Mode)
 - [Scripting](Scripting)
 - [Audio](Audio)

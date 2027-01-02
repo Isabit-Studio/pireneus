@@ -1,12 +1,15 @@
 #include "scene/scene_render.h"
 
 #include <SDL3/SDL.h>
+#include <stdio.h>
 
 #include "assets/assets.h"
 #include "renderer/render2d/render2d.h"
 #include "scene/scene_animation.h"
 #include "scene/scene_lighting.h"
 #include "scene/scene_tilemap.h"
+
+#define GI_DISTANCE 40.0f // meters : realtime GI's reach in a partitioned scene, where the whole of it isn't known
 
 // A part of an object, ready for render3d_add().
 typedef struct
@@ -17,6 +20,7 @@ typedef struct
     int object;
     int animated;
     int visibility;          // scene_lighting_visible()'s ; -1 : always visible
+    int left_out;            // of this frame
     float bounds[6];
     PbrMaterial material;
     Render3DDrawOptions options;
@@ -45,7 +49,19 @@ static int draw_2d_count;
 static Render3DLight lights[SCENE_MAX_OBJECTS];
 static int light_objects[SCENE_MAX_OBJECTS];
 static int light_count;
-static Mat4 matrices[SCENE_MAX_OBJECTS];
+static Mat4 matrices[SCENE_MAX_OBJECTS]; // from `matrices_origin`
+static WorldPos matrices_origin;
+
+// What's looked up again by the next prepare().
+static uint8_t is_touched[SCENE_MAX_OBJECTS];
+static int touched[SCENE_MAX_OBJECTS];
+static int touched_count;
+
+// The objects to compute the matrix of, every frame : among those drawn, the ones that aren't static.
+static uint8_t is_drawn[SCENE_MAX_OBJECTS];
+static int moving[SCENE_MAX_OBJECTS];
+static int moving_count;
+static int drawn_end; // nothing is drawn of the objects from there
 
 static const Environment* environment;
 static float sun_direction[3];
@@ -268,44 +284,162 @@ static void add_sprite(int index)
     }
 }
 
+static void add_object(int index, unsigned flags)
+{
+    const SceneObject* object = &scene->objects[index];
+
+    // An inactive object isn't in the game, but it's there to be edited.
+    if ((flags & SCENE_RENDER_EDITING) ? object->hidden : object->state != SCENE_OBJECT_ACTIVE)
+    {
+        return;
+    }
+
+    matrices[index] = scene_object_matrix(object, view.origin);
+    is_drawn[index] = 1;
+
+    if (!scene_object_is_static(object))
+    {
+        moving[moving_count++] = index;
+    }
+
+    if (object->light_type != SCENE_LIGHT_NONE && !scene_lighting_light_baked_out(object))
+    {
+        add_light(index);
+    }
+
+    if (object->mesh)
+    {
+        add_level_mesh(index, flags & SCENE_RENDER_EDITING);
+    }
+    else if (object->model[0])
+    {
+        add_model(index);
+    }
+    else if (object->tilemap[0])
+    {
+        add_tilemap(index);
+    }
+    else if (object->sprite[0] || object->is_2d)
+    {
+        add_sprite(index);
+    }
+}
+
+static void forget_touched(void)
+{
+    for (int i = 0; i < touched_count; i++)
+    {
+        is_touched[touched[i]] = 0;
+    }
+
+    touched_count = 0;
+}
+
 static void build(unsigned flags)
 {
     draw_count = 0;
     draw_2d_count = 0;
     light_count = 0;
+    moving_count = 0;
+    SDL_memset(is_drawn, 0, (size_t)drawn_end);
+    drawn_end = scene->count;
+    forget_touched();
 
     for (int i = 0; i < scene->count; i++)
     {
-        const SceneObject* object = &scene->objects[i];
+        add_object(i, flags);
+    }
+}
 
-        // An inactive object isn't in the game, but it's there to be edited.
-        if ((flags & SCENE_RENDER_EDITING) ? object->hidden : object->state != SCENE_OBJECT_ACTIVE)
-        {
-            continue;
-        }
+static int compare_draws_2d(const void* a, const void* b)
+{
+    return ((const Draw2D*)a)->object - ((const Draw2D*)b)->object;
+}
 
-        matrices[i] = scene_object_matrix(object);
+// The same, for what was touched only : its draws leave, those of the others close up, and its new ones come last. An
+// object's draws stay next to each other, as render3d_add() wants those of animated ones.
+static void update(unsigned flags)
+{
+    int kept = 0;
 
-        if (object->light_type != SCENE_LIGHT_NONE && !scene_lighting_light_baked_out(object))
+    for (int i = 0; i < draw_count; i++)
+    {
+        if (!is_touched[draws[i].object])
         {
-            add_light(i);
-        }
+            if (kept != i)
+            {
+                draws[kept] = draws[i];
+            }
 
-        if (object->mesh)
-        {
-            add_level_mesh(i, flags & SCENE_RENDER_EDITING);
+            kept++;
         }
-        else if (object->model[0])
+    }
+
+    draw_count = kept;
+    kept = 0;
+
+    for (int i = 0; i < draw_2d_count; i++)
+    {
+        if (!is_touched[draws_2d[i].object])
         {
-            add_model(i);
+            draws_2d[kept++] = draws_2d[i];
         }
-        else if (object->tilemap[0])
+    }
+
+    int kept_2d = kept;
+    draw_2d_count = kept;
+    kept = 0;
+
+    for (int i = 0; i < light_count; i++)
+    {
+        if (!is_touched[light_objects[i]])
         {
-            add_tilemap(i);
+            lights[kept] = lights[i];
+            light_objects[kept++] = light_objects[i];
         }
-        else if (object->sprite[0] || object->is_2d)
+    }
+
+    light_count = kept;
+    kept = 0;
+
+    for (int i = 0; i < moving_count; i++)
+    {
+        if (!is_touched[moving[i]])
         {
-            add_sprite(i);
+            moving[kept++] = moving[i];
+        }
+    }
+
+    moving_count = kept;
+    drawn_end = SDL_max(drawn_end, scene->count);
+
+    for (int i = 0; i < touched_count; i++)
+    {
+        is_drawn[touched[i]] = 0;
+
+        if (touched[i] < scene->count)
+        {
+            add_object(touched[i], flags);
+        }
+    }
+
+    // Sprites at the same depth are drawn in the order of the scene's objects.
+    if (draw_2d_count > kept_2d)
+    {
+        SDL_qsort(draws_2d, (size_t)draw_2d_count, sizeof(Draw2D), compare_draws_2d);
+    }
+
+    forget_touched();
+}
+
+void scene_render_touch(const int* objects, int count)
+{
+    for (int i = 0; i < count; i++)
+    {
+        if (!is_touched[objects[i]])
+        {
+            is_touched[objects[i]] = 1;
+            touched[touched_count++] = objects[i];
         }
     }
 }
@@ -372,19 +506,121 @@ void scene_render_prepare(const Scene* new_scene, const ProjectSettings* new_set
     }
     else
     {
-        for (int i = 0; i < scene->count; i++)
+        if (touched_count > 0)
         {
-            if (!scene_object_is_static(&scene->objects[i]))
+            update(flags);
+        }
+
+        int origin_moved = world_distance(view.origin, matrices_origin) > 0.0;
+
+        for (int i = 0; origin_moved && i < drawn_end; i++)
+        {
+            if (is_drawn[i])
             {
-                matrices[i] = scene_object_matrix(&scene->objects[i]);
+                matrices[i] = scene_object_matrix(&scene->objects[i], view.origin);
             }
+        }
+
+        for (int i = 0; !origin_moved && i < moving_count; i++)
+        {
+            matrices[moving[i]] = scene_object_matrix(&scene->objects[moving[i]], view.origin);
         }
     }
 
+    matrices_origin = view.origin;
     prepare_2d();
 }
 
 // --- Drawing it -------------------------------------------------------------------------------------
+
+// What can't be in the image, nor shade what is : further than the camera sees, and out of the way of the sun's light to
+// where it shows shadows. `strict` : what's out of the view isn't there for the local lights' shadows either.
+static int is_out_of_reach(const Draw* draw, const Render3DCamera* camera, const float planes[6][4], float shadow_distance, int strict)
+{
+    const float* m = matrices[draw->object].m;
+    const float* b = draw->bounds;
+    const Render3DSkin* skin = draw->options.skin;
+    b = skin ? skin->bounds : b;
+
+    const float center[3] = { (b[0] + b[3]) * 0.5f, (b[1] + b[4]) * 0.5f, (b[2] + b[5]) * 0.5f };
+    const float half[3] = { (b[3] - b[0]) * 0.5f, (b[4] - b[1]) * 0.5f, (b[5] - b[2]) * 0.5f };
+    Vec3 from_eye, size;
+
+    for (int axis = 0; axis < 3; axis++)
+    {
+        const float* row = &m[axis * 4];
+        (&from_eye.x)[axis] = row[0] * center[0] + row[1] * center[1] + row[2] * center[2] + row[3] - (&camera->eye.x)[axis];
+        (&size.x)[axis] = SDL_fabsf(row[0]) * half[0] + SDL_fabsf(row[1]) * half[1] + SDL_fabsf(row[2]) * half[2];
+    }
+
+    float radius = vec3_length(size);
+    int out_of_view = vec3_length(from_eye) - radius > camera->far_plane * 3.0f; // the far plane's corners are further than its middle
+
+    for (int p = strict ? 0 : 5; !out_of_view && p < 6; p++)
+    {
+        out_of_view = planes[p][0] * from_eye.x + planes[p][1] * from_eye.y + planes[p][2] * from_eye.z + planes[p][3] < -radius;
+    }
+
+    if (!out_of_view)
+    {
+        return 0;
+    }
+
+    Vec3 sun = vec3_normalize(vec3(sun_direction[0], sun_direction[1], sun_direction[2]));
+    float along = vec3_dot(from_eye, sun);
+    float across = vec3_length(vec3_sub(from_eye, vec3_scale(sun, along)));
+    return across > shadow_distance * 1.5f + radius || along < -shadow_distance * 1.5f - radius;
+}
+
+// The frustum's planes, from the eye rather than the origin.
+static void view_planes(const Render3DCamera* camera, float planes[6][4])
+{
+    Mat4 from_eye = mat4_identity();
+    from_eye.m[3] = camera->eye.x;
+    from_eye.m[7] = camera->eye.y;
+    from_eye.m[11] = camera->eye.z;
+    render3d_frustum_planes(mat4_multiply(mat4_multiply(camera->projection, camera->view), from_eye), planes);
+}
+
+static void add_draws(const Render3DCamera* camera, float shadow_distance, int whole)
+{
+    float planes[6][4];
+    view_planes(camera, planes);
+
+    int wanted = 0;
+
+    for (int i = 0; i < draw_count; i++)
+    {
+        Draw* draw = &draws[i];
+        draw->options.hidden_from_view = draw->visibility >= 0 && !scene_lighting_visible(draw->visibility);
+        draw->options.skin = draw->animated ? scene_animation_skin(draw->object) : NULL;
+        draw->left_out = !whole && is_out_of_reach(draw, camera, planes, shadow_distance, 0);
+        wanted += !draw->left_out;
+    }
+
+    // Still too many : what's behind the camera makes room for what it sees.
+    int strict = wanted > RENDER3D_MAX_DRAWS;
+    int added = 0;
+
+    for (int i = 0; i < draw_count; i++)
+    {
+        const Draw* draw = &draws[i];
+
+        if (!draw->left_out && !(strict && is_out_of_reach(draw, camera, planes, shadow_distance, 1)))
+        {
+            render3d_add(draw->mesh, draw->first_index, draw->index_count, matrices[draw->object].m, draw->bounds, &draw->material, &draw->options);
+            added++;
+        }
+    }
+
+    static int told;
+
+    if (added > RENDER3D_MAX_DRAWS && !told)
+    {
+        printf("Too much to draw at once : %d parts of objects, %d at most. The last ones are missing.\n", added, RENDER3D_MAX_DRAWS);
+        told = 1;
+    }
+}
 
 static int draw_3d(const Render3DCamera* camera, int width, int height, int capture)
 {
@@ -419,15 +655,10 @@ static int draw_3d(const Render3DCamera* camera, int width, int height, int capt
 
     render3d_set_settings(&quality, &look);
     render3d_begin(camera);
-    scene_lighting_begin(camera->eye, !capture);
+    scene_lighting_begin(camera->origin, camera->eye, !capture);
 
-    for (int i = 0; i < draw_count; i++)
-    {
-        Draw* draw = &draws[i];
-        draw->options.hidden_from_view = draw->visibility >= 0 && !scene_lighting_visible(draw->visibility);
-        draw->options.skin = draw->animated ? scene_animation_skin(draw->object) : NULL;
-        render3d_add(draw->mesh, draw->first_index, draw->index_count, matrices[draw->object].m, draw->bounds, &draw->material, &draw->options);
-    }
+    // Realtime GI sees all around, if it's over the whole scene : its rays meet what's behind the camera.
+    add_draws(camera, quality.shadow_distance, view.orthographic || (quality.gi_enabled && camera->gi_distance <= 0.0f));
 
     for (int i = 0; i < light_count; i++)
     {
@@ -458,11 +689,13 @@ void scene_render_draw(int width, int height)
     if (settings->render_path != RENDER_PATH_2D)
     {
         Render3DCamera camera;
+        camera.origin = view.origin;
         camera.view = view.view;
         camera.projection = view.projection;
         camera.eye = view.eye;
         camera.near_plane = view.near_plane;
         camera.far_plane = view.far_plane;
+        camera.gi_distance = scene->partition.grid != SCENE_GRID_NONE ? GI_DISTANCE : 0.0f;
 
         if (draw_3d(&camera, width, height, 0))
         {
@@ -500,7 +733,10 @@ void scene_render_clear(void)
     built = 0;
     scene = NULL;
     environment = NULL;
-    draw_count = draw_2d_count = light_count = 0;
+    draw_count = draw_2d_count = light_count = moving_count = 0;
+    SDL_memset(is_drawn, 0, (size_t)drawn_end);
+    drawn_end = 0;
+    forget_touched();
     hidden_layers_object = -1;
 }
 

@@ -26,6 +26,11 @@ static Vec3 from_floats(const float v[3])
     return vec3(v[0], v[1], v[2]);
 }
 
+static WorldPos position_of(const SceneObject* object)
+{
+    return world_from_array(object->position);
+}
+
 static void to_floats(Vec3 v, float out[3])
 {
     out[0] = v.x;
@@ -71,6 +76,11 @@ static int game_in_editor(void)
     return scripts_host()->in_editor;
 }
 
+static int game_headless(void)
+{
+    return scripts_host()->headless;
+}
+
 static const char* game_scene(void)
 {
     return play.scene ? play.path : "";
@@ -94,26 +104,13 @@ static void game_quit(void)
 
 static ObjectId object_find(const char* name)
 {
-    ObjectId inactive = 0;
+    return runtime_find_object(name, 0);
+}
 
-    for (int i = 0; play.scene && i < play.scene->count; i++)
-    {
-        int state = play.scene->objects[i].state;
-
-        if (state == SCENE_OBJECT_DESTROYED || SDL_strcmp(play.scene->objects[i].name, name) != 0)
-        {
-            continue;
-        }
-
-        if (state == SCENE_OBJECT_ACTIVE)
-        {
-            return runtime_object_id(i);
-        }
-
-        inactive = inactive ? inactive : runtime_object_id(i);
-    }
-
-    return inactive;
+static ObjectId object_find_from(ObjectId object, const char* name)
+{
+    const SceneObject* found = find_object(object);
+    return runtime_find_object(name, found ? found->instance : 0);
 }
 
 // By its place, whether it still exists or not : a loop may destroy what it goes through.
@@ -143,20 +140,25 @@ static const SceneObject* object_get(ObjectId object)
 static SceneObject* object_edit(ObjectId object)
 {
     SceneObject* found = find_object(object);
-    play.changed |= found != NULL;
+
+    if (found)
+    {
+        runtime_touch(runtime_object_index(object));
+    }
+
     return found;
 }
 
 static Scene* object_edit_scene(void)
 {
-    play.changed = 1;
+    play.all_changed = 1;
     return play.scene;
 }
 
-static Vec3 object_position(ObjectId object)
+static WorldPos object_position(ObjectId object)
 {
     const SceneObject* found = find_object(object);
-    return found ? from_floats(found->position) : ZERO;
+    return found ? position_of(found) : world_pos(0.0, 0.0, 0.0);
 }
 
 static Vec3 object_rotation(ObjectId object)
@@ -172,20 +174,23 @@ static Vec3 object_scale(ObjectId object)
 }
 
 // What doesn't move by itself is only computed once by games : it has to be told.
-static void moved(const SceneObject* object)
+static void moved(int index)
 {
-    play.changed |= scene_object_is_static(object);
+    if (scene_object_is_static(&play.scene->objects[index]))
+    {
+        runtime_touch(index);
+    }
 }
 
-static void object_set_position(ObjectId object, Vec3 position)
+static void object_set_position(ObjectId object, WorldPos position)
 {
     SceneObject* found = find_object(object);
 
     if (found)
     {
-        to_floats(position, found->position);
+        world_to_array(position, found->position);
         physics_teleport(play.physics, runtime_object_index(object), found->position, NULL);
-        moved(found);
+        moved(runtime_object_index(object));
     }
 }
 
@@ -197,7 +202,7 @@ static void object_set_rotation(ObjectId object, Vec3 rotation)
     {
         to_floats(rotation, found->rotation);
         physics_teleport(play.physics, runtime_object_index(object), NULL, found->rotation);
-        moved(found);
+        moved(runtime_object_index(object));
     }
 }
 
@@ -212,7 +217,7 @@ static void object_set_scale(ObjectId object, Vec3 scale)
     }
 
     to_floats(scale, found->scale);
-    moved(found);
+    moved(index);
 
     // Its collider is made for its scale.
     const PhysicsBodyDef* body = physics_body(play.physics, index);
@@ -225,10 +230,24 @@ static void object_set_scale(ObjectId object, Vec3 scale)
     }
 }
 
-static Mat4 object_matrix(ObjectId object)
+static Mat4 object_matrix(ObjectId object, WorldPos origin)
 {
     const SceneObject* found = find_object(object);
-    return found ? scene_object_matrix(found) : mat4_identity();
+    return found ? scene_object_matrix(found, origin) : mat4_identity();
+}
+
+static WorldPos object_point(ObjectId object, Vec3 local)
+{
+    const SceneObject* found = find_object(object);
+
+    if (!found)
+    {
+        return world_from_vec3(local);
+    }
+
+    float point[4];
+    mat4_transform(scene_object_matrix(found, position_of(found)), local.x, local.y, local.z, 1.0f, point);
+    return world_add(position_of(found), vec3(point[0], point[1], point[2]));
 }
 
 static Vec3 object_direction(ObjectId object, Vec3 local)
@@ -277,7 +296,7 @@ static void object_set_active(ObjectId object, int active)
     }
 }
 
-static ObjectId object_spawn(const SceneObject* source, const char* name, Vec3 position)
+static ObjectId object_spawn(const SceneObject* source, const char* name, WorldPos position)
 {
     return play.scene && source ? runtime_spawn(source, name, position) : 0;
 }
@@ -368,7 +387,7 @@ static void body_remove(ObjectId object)
     physics_remove_body(play.physics, runtime_object_index(object));
 }
 
-static void body_move_to(ObjectId object, Vec3 position, Vec3 rotation)
+static void body_move_to(ObjectId object, WorldPos position, Vec3 rotation)
 {
     physics_move_to(play.physics, runtime_object_index(object), &position.x, &rotation.x, play.step);
 }
@@ -378,7 +397,7 @@ static Vec3 body_velocity(ObjectId object)
     return physics_velocity(play.physics, runtime_object_index(object));
 }
 
-static Vec3 body_velocity_at(ObjectId object, Vec3 point)
+static Vec3 body_velocity_at(ObjectId object, WorldPos point)
 {
     return physics_velocity_at(play.physics, runtime_object_index(object), point);
 }
@@ -403,12 +422,12 @@ static float body_mass(ObjectId object)
     return physics_mass(play.physics, runtime_object_index(object));
 }
 
-static void body_add_impulse(ObjectId object, Vec3 impulse, const Vec3* point)
+static void body_add_impulse(ObjectId object, Vec3 impulse, const WorldPos* point)
 {
     physics_add_impulse(play.physics, runtime_object_index(object), impulse, point);
 }
 
-static void body_add_force(ObjectId object, Vec3 force, const Vec3* point)
+static void body_add_force(ObjectId object, Vec3 force, const WorldPos* point)
 {
     physics_add_force(play.physics, runtime_object_index(object), force, point);
 }
@@ -439,7 +458,7 @@ static PhysicsQuery to_physics_query(const ScriptQuery* query)
     return out;
 }
 
-static int world_cast(const ScriptQuery* query, Vec3 from, Vec3 to, float radius, ScriptHit* out)
+static int world_cast(const ScriptQuery* query, WorldPos from, WorldPos to, float radius, ScriptHit* out)
 {
     PhysicsQuery physics_query = to_physics_query(query);
     PhysicsHit hit;
@@ -458,7 +477,7 @@ static int world_cast(const ScriptQuery* query, Vec3 from, Vec3 to, float radius
     return found;
 }
 
-static int world_overlap(const ScriptQuery* query, Vec3 center, Vec3 half, float radius, ObjectId* out_objects, int max)
+static int world_overlap(const ScriptQuery* query, WorldPos center, Vec3 half, float radius, ObjectId* out_objects, int max)
 {
     int indices[SCENE_MAX_OBJECTS];
     PhysicsQuery physics_query = to_physics_query(query);
@@ -507,7 +526,11 @@ static void animation_play(ObjectId object, const char* clip, int loop, float fa
 
     if (found)
     {
-        play.changed |= !found->animation[0]; // it wasn't drawn as something animated
+        if (!found->animation[0])
+        {
+            runtime_touch(runtime_object_index(object)); // it wasn't drawn as something animated
+        }
+
         scene_animation_play(found, runtime_object_index(object), clip, loop, fade);
     }
 }
@@ -574,7 +597,7 @@ static float animation_duration(ObjectId object, const char* clip)
     return index >= 0 ? rig->clips[index].duration : 0.0f;
 }
 
-static int animation_node(ObjectId object, const char* name, Mat4* out_matrix)
+static int animation_node(ObjectId object, const char* name, WorldPos origin, Mat4* out_matrix)
 {
     const SceneObject* found = find_object(object);
     Mat4 node;
@@ -585,7 +608,7 @@ static int animation_node(ObjectId object, const char* name, Mat4* out_matrix)
         return 0;
     }
 
-    *out_matrix = mat4_multiply(scene_object_matrix(found), node);
+    *out_matrix = mat4_multiply(scene_object_matrix(found, origin), node);
     return 1;
 }
 
@@ -610,11 +633,12 @@ static void camera_get(SceneCamera* out)
     }
     else if (play.scene && play.has_view)
     {
-        out->eye = play.view.eye;
-        out->target = play.view.target;
+        out->eye = world_add(play.view.origin, play.view.eye);
+        out->target = world_add(play.view.origin, play.view.target);
         out->orthographic = play.view.orthographic;
         out->half_height = play.view.half_height;
         out->field_of_view = play.view.field_of_view;
+        out->view_distance = play.view.far_plane;
     }
 }
 
@@ -623,7 +647,7 @@ static void camera_release(void)
     play.has_camera = 0;
 }
 
-static Vec3 camera_orbit(Vec3 target, float yaw, float pitch, float distance)
+static WorldPos camera_orbit(WorldPos target, float yaw, float pitch, float distance)
 {
     return scene_view_orbit(target, yaw * SDL_PI_F / 180.0f, pitch * SDL_PI_F / 180.0f, distance);
 }
@@ -634,7 +658,7 @@ static void camera_size(float* out_width, float* out_height)
     *out_height = play.has_view ? play.view.area[3] : 0.0f;
 }
 
-static int camera_to_screen(Vec3 point, float* out_x, float* out_y)
+static int camera_to_screen(WorldPos point, float* out_x, float* out_y)
 {
     float position[2] = { 0.0f, 0.0f };
     int visible = play.has_view && scene_view_to_screen(&play.view, point, position);
@@ -643,7 +667,7 @@ static int camera_to_screen(Vec3 point, float* out_x, float* out_y)
     return visible;
 }
 
-static void camera_ray(float x, float y, Vec3* out_origin, Vec3* out_direction)
+static void camera_ray(float x, float y, WorldPos* out_origin, Vec3* out_direction)
 {
     scene_view_ray(&play.view, x, y, out_origin, out_direction);
 }
@@ -759,6 +783,35 @@ static void input_api_capture_mouse(int capture)
     play.wants_mouse = capture != 0;
 }
 
+// --- world --------------------------------------------------------------------------------------------
+
+static void world_api_set_source(ObjectId object, float distance)
+{
+    if (find_object(object))
+    {
+        streaming_set_source(object, distance);
+    }
+}
+
+static uint32_t world_api_id(ObjectId object)
+{
+    const SceneObject* found = find_object(object);
+    return found ? found->world_id : 0;
+}
+
+static ObjectId world_api_find(uint32_t id)
+{
+    for (int i = 0; id && play.scene && i < play.scene->count; i++)
+    {
+        if (play.scene->objects[i].world_id == id && play.scene->objects[i].state != SCENE_OBJECT_DESTROYED)
+        {
+            return runtime_object_id(i);
+        }
+    }
+
+    return 0;
+}
+
 // --- build --------------------------------------------------------------------------------------------
 
 static int build_start(const char* output, ScriptLink link)
@@ -806,12 +859,14 @@ static const ScriptEngine table = {
         .time_scale = game_time_scale,
         .set_time_scale = game_set_time_scale,
         .in_editor = game_in_editor,
+        .headless = game_headless,
         .scene = game_scene,
         .load_scene = game_load_scene,
         .quit = game_quit
     },
     .object = {
         .find = object_find,
+        .find_from = object_find_from,
         .next = object_next,
         .exists = object_exists,
         .get = object_get,
@@ -824,6 +879,7 @@ static const ScriptEngine table = {
         .set_rotation = object_set_rotation,
         .set_scale = object_set_scale,
         .matrix = object_matrix,
+        .point = object_point,
         .direction = object_direction,
         .extent = object_extent,
         .is_active = object_is_active,
@@ -902,6 +958,14 @@ static const ScriptEngine table = {
         .mouse_position = input_api_mouse_position,
         .mouse_wheel = input_api_mouse_wheel,
         .capture_mouse = input_api_capture_mouse
+    },
+    .world = {
+        .is_partitioned = scene_streaming_active,
+        .set_source = world_api_set_source,
+        .remove_source = streaming_remove_source,
+        .is_loaded = scene_streaming_is_loaded,
+        .id = world_api_id,
+        .find = world_api_find
     },
     .build = {
         .start = build_start,

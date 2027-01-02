@@ -1,0 +1,5 @@
+# What can be tested without a window nor a GPU : `ctest`, once built with PIRENEUS_BUILD_TESTS.
+add_executable(pireneus-world-test world_test.c)
+target_link_libraries(pireneus-world-test PRIVATE pireneus_authoring)
+pireneus_program(pireneus-world-test)
+add_test(NAME world COMMAND pireneus-world-test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})

@@ -7,6 +7,7 @@
 #include "audio/audio.h"
 #include "physics/physics.h"
 #include "scene/scene_runtime.h"
+#include "scene/scene_streaming.h"
 #include "script/pireneus_script.h"
 
 #define RUNTIME_MAX_SOUNDS 64 // as many as the audio can play at once
@@ -32,6 +33,8 @@ typedef struct
     uint16_t generations[SCENE_MAX_OBJECTS];
     uint8_t dying[SCENE_MAX_OBJECTS]; // destroyed once every script had its turn
     int any_dying;
+    int used;                // objects there are, destroyed ones left out
+    int first_free;          // no place before that one is
 
     double time;
     float time_scale;
@@ -50,7 +53,12 @@ typedef struct
 
     RuntimeSound sounds[RUNTIME_MAX_SOUNDS];
 
-    int changed;
+    // What to draw again (scene_runtime_changes()).
+    uint8_t is_changed[SCENE_MAX_OBJECTS];
+    int changed[SCENE_MAX_OBJECTS];
+    int changed_count;
+    int all_changed;
+
     int quits;
     int loads;
     char next_scene[SCENE_PATH_SIZE];
@@ -60,10 +68,30 @@ extern SceneRuntime play;
 
 ObjectId runtime_object_id(int index);
 int runtime_object_index(ObjectId object); // -1 : it no longer exists
+// By name, active ones first. `instance` : of a placed scene, whose own objects go first (SceneObject::instance).
+ObjectId runtime_find_object(const char* name, uint32_t instance);
 
-ObjectId runtime_spawn(const SceneObject* source, const char* name, Vec3 position);
+// Something about it changed, other than where it is if it isn't static : it's drawn again, and remembered.
+void runtime_touch(int index);
+
+ObjectId runtime_spawn(const SceneObject* source, const char* name, WorldPos position);
 void runtime_destroy(int index);
 void runtime_set_active(int index, int active);
+
+// The streaming's : an object as it is, then its body, sounds and scripts ; and all of it out, at once.
+int runtime_place(const SceneObject* object); // its index ; -1 : the scene is full
+void runtime_begin(int index);
+void runtime_take_out(int index);
+
+// scene/scene_streaming.c. None of them does anything if the world isn't partitioned.
+int streaming_start(const SceneWorld* world); // NULL : it isn't ; 0 : out of memory
+void streaming_stop(void);
+void streaming_update(int complete);          // complete : all that's wanted is there when it returns
+void streaming_add(int index);                // a script made it
+void streaming_touch(int index);
+void streaming_forget(int index);             // it's being destroyed
+void streaming_set_source(ObjectId object, float distance);
+void streaming_remove_source(ObjectId object);
 
 SoundId runtime_play_sound(ObjectId object, const char* path, float volume, unsigned flags, int is_component);
 RuntimeSound* runtime_find_sound(SoundId sound); // NULL : it's no longer there

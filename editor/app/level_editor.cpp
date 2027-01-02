@@ -463,7 +463,7 @@ static bool selection_bounds(float out[6])
         const EditMesh* mesh = mesh_of(object);
         unsigned char* flags = (unsigned char*)SDL_malloc((size_t)SDL_max(1, mesh->vertex_count));
         edit_mesh_selection_vertices(mesh, mode_element(), flags);
-        Mat4 matrix = scene_object_matrix(object);
+        Mat4 matrix = editor_object_matrix(object);
 
         for (int v = 0; v < mesh->vertex_count; v++)
         {
@@ -500,6 +500,7 @@ typedef struct
 {
     int object;
     Mat4 matrix;
+    WorldPos position;
 } MovedObject;
 
 static MovedVertex* moved_vertices;
@@ -540,7 +541,7 @@ static void begin_move(bool shift)
 
             unsigned char* flags = (unsigned char*)SDL_malloc((size_t)SDL_max(1, mesh->vertex_count));
             edit_mesh_selection_vertices(mesh, mode_element(), flags);
-            Mat4 matrix = scene_object_matrix(object);
+            Mat4 matrix = editor_object_matrix(object);
 
             for (int v = 0; v < mesh->vertex_count; v++)
             {
@@ -587,7 +588,8 @@ static void begin_move(bool shift)
         }
 
         moved_objects[moved_object_count].object = i;
-        moved_objects[moved_object_count].matrix = scene_object_matrix(&editor_scene.objects[i]);
+        moved_objects[moved_object_count].matrix = editor_object_matrix(&editor_scene.objects[i]);
+        moved_objects[moved_object_count].position = world_from_array(editor_scene.objects[i].position);
         moved_object_count++;
     }
 }
@@ -613,7 +615,7 @@ static void apply_move(Mat4 delta)
                 }
 
                 last_object = moved->object;
-                inverse = mat4_inverse(scene_object_matrix(&editor_scene.objects[last_object]));
+                inverse = mat4_inverse(editor_object_matrix(&editor_scene.objects[last_object]));
                 mesh = mesh_of(&editor_scene.objects[last_object]); // already a writable copy : begin_move() made it
             }
 
@@ -641,7 +643,17 @@ static void apply_move(Mat4 delta)
     {
         SceneObject* object = &editor_scene.objects[moved_objects[i].object];
         Mat4 moved = mat4_transpose(mat4_multiply(delta, moved_objects[i].matrix));
-        ImGuizmo::DecomposeMatrixToComponents(moved.m, object->position, object->rotation, object->scale);
+        float position[3];
+        ImGuizmo::DecomposeMatrixToComponents(moved.m, position, object->rotation, object->scale);
+
+        // By how far it moves, rather than where it is then : what's only translated moves by exactly as much, however
+        // far from the view it is.
+        const Mat4* start = &moved_objects[i].matrix;
+        Mat4 change = delta;
+        change.m[0] -= 1.0f;
+        change.m[5] -= 1.0f;
+        change.m[10] -= 1.0f;
+        world_to_array(world_add(moved_objects[i].position, transform_point(change, vec3(start->m[3], start->m[7], start->m[11]))), object->position);
     }
 }
 
@@ -702,7 +714,7 @@ static bool gizmo_frame(Mat4* out)
 
     if (!component_mode())
     {
-        *out = scene_object_matrix(primary);
+        *out = editor_object_matrix(primary);
         return true;
     }
 
@@ -844,7 +856,7 @@ static Pick pick_3d(const SceneView* camera, ImVec2 mouse)
             continue;
         }
 
-        Mat4 matrix = scene_object_matrix(object);
+        Mat4 matrix = editor_object_matrix(object);
 
         if (editor_selection_mode == SELECT_VERTICES)
         {
@@ -898,8 +910,16 @@ static Pick pick_3d(const SceneView* camera, ImVec2 mouse)
 
 // --- Drawing in the 3D view -------------------------------------------------------------------------
 
+// The ground, relative to the view's origin.
+static float ground_height(void)
+{
+    return -(float)editor_view_origin().y;
+}
+
 static void draw_grid(ImDrawList* draw_list, const SceneView* camera, int axis, float height)
 {
+    Vec3 zero = world_sub(world_pos(0.0, 0.0, 0.0), camera->origin); // where the world's axes are
+
     if (editor_view_2d)
     {
         return;
@@ -947,7 +967,7 @@ static void draw_grid(ImDrawList* draw_list, const SceneView* camera, int axis, 
         for (int i = -lines; i <= lines; i++)
         {
             float coordinate = c_across + (float)i * spacing;
-            bool is_axis = SDL_fabsf(coordinate) < spacing * 0.25f;
+            bool is_axis = SDL_fabsf(coordinate - axis_of(zero, across)) < spacing * 0.25f;
             bool is_major = SDL_fabsf(SDL_fmodf(SDL_fabsf(coordinate) + spacing * 0.25f, major)) < spacing * 0.5f;
             float fade = 1.0f - SDL_fabsf(coordinate - c_across) / radius;
 
@@ -992,7 +1012,7 @@ static void draw_grid(ImDrawList* draw_list, const SceneView* camera, int axis, 
 static void draw_mesh_wire(ImDrawList* draw_list, const SceneView* camera, const SceneObject* object, ImU32 color, float thickness)
 {
     const EditMesh* mesh = mesh_of(object);
-    Mat4 matrix = scene_object_matrix(object);
+    Mat4 matrix = editor_object_matrix(object);
 
     for (int e = 0; e < mesh->edge_count; e++)
     {
@@ -1052,7 +1072,7 @@ static void draw_components(ImDrawList* draw_list, const SceneView* camera, int 
 {
     const SceneObject* object = &editor_scene.objects[object_index];
     const EditMesh* mesh = mesh_of(object);
-    Mat4 matrix = scene_object_matrix(object);
+    Mat4 matrix = editor_object_matrix(object);
     Mat4 inverse = mat4_inverse(matrix);
     bool occlusion = mesh->edge_count <= MAX_OCCLUSION_EDGES;
     int mode = editor_selection_mode;
@@ -1123,7 +1143,7 @@ static void draw_components(ImDrawList* draw_list, const SceneView* camera, int 
 static void draw_hover_element(ImDrawList* draw_list, const SceneView* camera, int object_index, Pick hover)
 {
     const EditMesh* mesh = mesh_of(&editor_scene.objects[object_index]);
-    Mat4 matrix = scene_object_matrix(&editor_scene.objects[object_index]);
+    Mat4 matrix = editor_object_matrix(&editor_scene.objects[object_index]);
     int mode = editor_selection_mode;
 
     if (mesh && hover.object == object_index && hover.index >= 0)
@@ -1189,7 +1209,7 @@ static void draw_selection(ImDrawList* draw_list, const SceneView* camera, Pick 
             {
                 float bounds[6];
                 editor_object_bounds(object, bounds);
-                draw_box(draw_list, camera, scene_object_matrix(object), bounds, color, 1.5f);
+                draw_box(draw_list, camera, editor_object_matrix(object), bounds, color, 1.5f);
             }
         }
     }
@@ -1254,9 +1274,7 @@ static void create_block(void)
 
     if (object)
     {
-        object->position[0] = (block.min.x + block.max.x) * 0.5f;
-        object->position[1] = (block.min.y + block.max.y) * 0.5f;
-        object->position[2] = (block.min.z + block.max.z) * 0.5f;
+        world_to_array(editor_to_world(vec3_scale(vec3_add(block.min, block.max), 0.5f)), object->position);
         editor_set_status("%s created (%.2f x %.2f x %.2f m).", object->name, size[0], size[1], size[2]);
     }
 
@@ -1405,7 +1423,7 @@ static bool block_tool_3d(const SceneView* camera, bool hovered, ImDrawList* dra
 
     // Where a new block would start : a small cross on the grid or the face under the cursor.
     int axis = 1;
-    float base = 0.0f;
+    float base = ground_height();
     float sign = 1.0f;
     float t = 0.0f;
     int face = -1;
@@ -1420,7 +1438,7 @@ static bool block_tool_3d(const SceneView* camera, bool hovered, ImDrawList* dra
         float normal[3];
         edit_mesh_face_normal(mesh, face, normal);
 
-        Mat4 matrix = scene_object_matrix(object);
+        Mat4 matrix = editor_object_matrix(object);
         float world_normal[4];
         Mat4 normal_matrix = mat4_transpose(mat4_inverse(matrix));
         mat4_transform(normal_matrix, normal[0], normal[1], normal[2], 0.0f, world_normal);
@@ -1557,7 +1575,7 @@ static void draw_clip_preview(ImDrawList* draw_list, const SceneView* camera)
             continue;
         }
 
-        Mat4 matrix = scene_object_matrix(object);
+        Mat4 matrix = editor_object_matrix(object);
 
         for (int e = 0; e < mesh->edge_count; e++)
         {
@@ -1613,7 +1631,7 @@ static void apply_clip(void)
     {
         SceneObject* object = &editor_scene.objects[meshes[k]];
         const EditMesh* mesh = mesh_of(object);
-        Mat4 matrix = scene_object_matrix(object);
+        Mat4 matrix = editor_object_matrix(object);
 
         // The plane in the mesh's space : n . (A x + t) = d  ->  (A^T n) . x = d - n . t.
         float local[4];
@@ -1784,7 +1802,7 @@ static void apply_marquee_3d(const SceneView* camera, ImVec2 a, ImVec2 b, bool c
 
             float bounds[6];
             editor_object_bounds(object, bounds);
-            Vec3 center = transform_point(scene_object_matrix(object), vec3((bounds[0] + bounds[3]) * 0.5f, (bounds[1] + bounds[4]) * 0.5f, (bounds[2] + bounds[5]) * 0.5f));
+            Vec3 center = transform_point(editor_object_matrix(object), vec3((bounds[0] + bounds[3]) * 0.5f, (bounds[1] + bounds[4]) * 0.5f, (bounds[2] + bounds[5]) * 0.5f));
             ImVec2 screen;
 
             if (project_point(camera, center, &screen) && screen.x >= lo.x && screen.x <= hi.x && screen.y >= lo.y && screen.y <= hi.y)
@@ -1823,7 +1841,7 @@ static void apply_marquee_3d(const SceneView* camera, ImVec2 a, ImVec2 b, bool c
     {
         SceneObject* object = &editor_scene.objects[meshes[k]];
         EditMesh* mesh = mesh_of(object);
-        Mat4 matrix = scene_object_matrix(object);
+        Mat4 matrix = editor_object_matrix(object);
         Mat4 inverse = mat4_inverse(matrix);
         int found = 0;
 
@@ -1964,6 +1982,7 @@ static void draw_hud(ImDrawList* draw_list)
     draw_list->AddText(position, IM_COL32(255, 255, 255, 220), text);
 }
 
+static Vec3 drag_world_start;  // of a drag in a 2D view
 static bool viewport_hovered; // this frame : the 3D view is under the mouse
 
 bool level_viewport(const SceneView* camera, bool hovered)
@@ -1974,7 +1993,7 @@ bool level_viewport(const SceneView* camera, bool hovered)
     if (editor_show_grid)
     {
         bool drawing = editor_tool == TOOL_BLOCK && block.stage == BLOCK_DRAWING;
-        draw_grid(draw_list, camera, drawing ? block.axis : 1, drawing ? block.base : 0.0f);
+        draw_grid(draw_list, camera, drawing ? block.axis : 1, drawing ? block.base : ground_height());
     }
 
     bool busy = false;
@@ -2005,6 +2024,31 @@ void level_editor_init(void)
 {
     edit_mesh_default_shape(&editor_block_shape, EDIT_SHAPE_BOX);
     level_editor_reset();
+}
+
+void level_editor_move_origin(Vec3 shift)
+{
+    Vec3* points[] = { &block.start, &block.min, &block.max, &last_block_min, &last_block_max, &clip.a, &clip.b, &drag_world_start };
+
+    for (int i = 0; i < SDL_arraysize(points); i++)
+    {
+        *points[i] = vec3_add(*points[i], shift);
+    }
+
+    block.base += axis_of(shift, block.axis);
+    clip.plane[3] += clip.plane[0] * shift.x + clip.plane[1] * shift.y + clip.plane[2] * shift.z;
+
+    for (int i = 0; i < moved_vertex_count; i++)
+    {
+        moved_vertices[i].world = vec3_add(moved_vertices[i].world, shift);
+    }
+
+    for (int i = 0; i < moved_object_count; i++)
+    {
+        moved_objects[i].matrix.m[3] += shift.x;
+        moved_objects[i].matrix.m[7] += shift.y;
+        moved_objects[i].matrix.m[11] += shift.z;
+    }
 }
 
 void level_editor_reset(void)
@@ -2124,7 +2168,7 @@ static void merge_meshes(int* meshes, int count)
     int target_index = editor_scene.selected >= 0 && editor_scene.objects[editor_scene.selected].mesh ? editor_scene.selected : meshes[0];
     SceneObject* target = &editor_scene.objects[target_index];
     EditMesh* merged = editor_writable_mesh(target);
-    Mat4 to_target = mat4_inverse(scene_object_matrix(target));
+    Mat4 to_target = mat4_inverse(editor_object_matrix(target));
     static unsigned char merged_away[SCENE_MAX_OBJECTS];
     SDL_memset(merged_away, 0, sizeof(merged_away));
 
@@ -2136,7 +2180,7 @@ static void merge_meshes(int* meshes, int count)
         }
 
         SceneObject* other = &editor_scene.objects[meshes[k]];
-        Mat4 matrix = mat4_multiply(to_target, scene_object_matrix(other));
+        Mat4 matrix = mat4_multiply(to_target, editor_object_matrix(other));
         edit_mesh_append(merged, mesh_of(other), matrix.m);
         merged_away[meshes[k]] = 1;
     }
@@ -2348,7 +2392,7 @@ void level_mesh_operation(int operation, float amount)
         case MESH_OP_SNAP:
         {
             name = "Snap to grid";
-            Mat4 matrix = scene_object_matrix(object);
+            Mat4 matrix = editor_object_matrix(object);
             changed += edit_mesh_snap_to_grid(mesh, matrix.m, editor_grid_size, filter) > 0;
             break;
         }
@@ -2360,12 +2404,10 @@ void level_mesh_operation(int operation, float amount)
             float bounds[6];
             edit_mesh_bounds(mesh, bounds);
             float center[3] = { (bounds[0] + bounds[3]) * 0.5f, (bounds[1] + bounds[4]) * 0.5f, (bounds[2] + bounds[5]) * 0.5f };
-            Mat4 matrix = scene_object_matrix(object);
+            Mat4 matrix = editor_object_matrix(object);
             Vec3 world = transform_point(matrix, to_vec3(center));
             edit_mesh_translate(mesh, center);
-            object->position[0] = world.x;
-            object->position[1] = world.y;
-            object->position[2] = world.z;
+            world_to_array(editor_to_world(world), object->position);
             changed++;
             break;
         }
@@ -2477,8 +2519,8 @@ SceneObject* level_add_block(int shape)
     if (object)
     {
         editor_drop_point(object->position);
-        object->position[0] = SDL_roundf(object->position[0] / editor_grid_size) * editor_grid_size;
-        object->position[2] = SDL_roundf(object->position[2] / editor_grid_size) * editor_grid_size;
+        object->position[0] = SDL_round(object->position[0] / editor_grid_size) * editor_grid_size;
+        object->position[2] = SDL_round(object->position[2] / editor_grid_size) * editor_grid_size;
         object->position[1] = size[1] * 0.5f; // resting on the ground
     }
 
@@ -2729,15 +2771,17 @@ typedef struct
     const char* name;
     int u, v;          // the world axes along the view's right and up
     float su, sv;      // their signs
-    float center_u;    // what's at the view's center, in view coordinates
-    float center_v;
+    double center_u;   // what's at the view's center : in the world, along the view's right and up
+    double center_v;
     float zoom;        // pixels per meter
 } OrthoView;
 
+#define MIN_VIEW_ZOOM 0.02f // a screen is some tens of kilometers wide then
+
 static OrthoView views[3] = {
-    { "Top (X/Z)", 0, 2, 1.0f, -1.0f, 0.0f, 0.0f, 30.0f },
-    { "Front (X/Y)", 0, 1, 1.0f, 1.0f, 0.0f, 0.0f, 30.0f },
-    { "Side (Z/Y)", 2, 1, -1.0f, 1.0f, 0.0f, 0.0f, 30.0f }
+    { "Top (X/Z)", 0, 2, 1.0f, -1.0f, 0.0, 0.0, 30.0f },
+    { "Front (X/Y)", 0, 1, 1.0f, 1.0f, 0.0, 0.0, 30.0f },
+    { "Side (Z/Y)", 2, 1, -1.0f, 1.0f, 0.0, 0.0, 30.0f }
 };
 
 static int views_shown = 3; // 0 .. 2 : that view alone ; 3 : all three
@@ -2747,18 +2791,28 @@ static int depth_axis(const OrthoView* view)
     return 3 - view->u - view->v;
 }
 
+// What's at its center, relative to the 3D view's origin : as everything the tools draw.
+static ImVec2 view_center(const OrthoView* view)
+{
+    WorldPos origin = editor_view_origin();
+    const double o[3] = { origin.x, origin.y, origin.z };
+    return ImVec2((float)(view->center_u - o[view->u] * view->su), (float)(view->center_v - o[view->v] * view->sv));
+}
+
 static ImVec2 to_screen(const OrthoView* view, ImVec2 center, Vec3 p)
 {
+    ImVec2 at = view_center(view);
     float u = axis_of(p, view->u) * view->su;
     float v = axis_of(p, view->v) * view->sv;
-    return ImVec2(center.x + (u - view->center_u) * view->zoom, center.y - (v - view->center_v) * view->zoom);
+    return ImVec2(center.x + (u - at.x) * view->zoom, center.y - (v - at.y) * view->zoom);
 }
 
 // The world point under a screen position, `depth` along the view's depth axis.
 static Vec3 to_world(const OrthoView* view, ImVec2 center, ImVec2 s, float depth)
 {
-    float u = view->center_u + (s.x - center.x) / view->zoom;
-    float v = view->center_v - (s.y - center.y) / view->zoom;
+    ImVec2 at = view_center(view);
+    float u = at.x + (s.x - center.x) / view->zoom;
+    float v = at.y - (s.y - center.y) / view->zoom;
     Vec3 p = vec3(0.0f, 0.0f, 0.0f);
     set_axis(&p, view->u, u * view->su);
     set_axis(&p, view->v, v * view->sv);
@@ -2768,49 +2822,50 @@ static Vec3 to_world(const OrthoView* view, ImVec2 center, ImVec2 s, float depth
 
 static void focus_2d_views(const float bounds[6])
 {
-    Vec3 center = vec3((bounds[0] + bounds[3]) * 0.5f, (bounds[1] + bounds[4]) * 0.5f, (bounds[2] + bounds[5]) * 0.5f);
+    WorldPos world = editor_to_world(vec3((bounds[0] + bounds[3]) * 0.5f, (bounds[1] + bounds[4]) * 0.5f, (bounds[2] + bounds[5]) * 0.5f));
+    const double center[3] = { world.x, world.y, world.z };
     float size = SDL_max(0.5f, SDL_max(bounds[3] - bounds[0], SDL_max(bounds[4] - bounds[1], bounds[5] - bounds[2])));
 
     for (int i = 0; i < 3; i++)
     {
-        views[i].center_u = axis_of(center, views[i].u) * views[i].su;
-        views[i].center_v = axis_of(center, views[i].v) * views[i].sv;
-        views[i].zoom = SDL_clamp(200.0f / size, 2.0f, 2000.0f);
+        views[i].center_u = center[views[i].u] * views[i].su;
+        views[i].center_v = center[views[i].v] * views[i].sv;
+        views[i].zoom = SDL_clamp(200.0f / size, MIN_VIEW_ZOOM, 2000.0f);
     }
+}
+
+static ImU32 grid_line_color(double at, double spacing, double major)
+{
+    bool is_axis = SDL_fabs(at) < spacing * 0.25;
+    bool is_major = SDL_fabs(SDL_fmod(SDL_fabs(at) + spacing * 0.25, major)) < spacing * 0.5;
+    return is_axis ? IM_COL32(110, 110, 150, 255) : is_major ? IM_COL32(72, 72, 72, 255) : IM_COL32(48, 48, 48, 255);
 }
 
 static void draw_view_grid(ImDrawList* draw_list, const OrthoView* view, ImVec2 lo, ImVec2 hi, ImVec2 center)
 {
-    float spacing = editor_grid_size;
+    double spacing = editor_grid_size;
 
-    while (spacing * view->zoom < 8.0f)
+    while (spacing * view->zoom < 8.0)
     {
-        spacing *= 2.0f;
+        spacing *= 2.0;
     }
 
-    float major = SDL_max(1.0f, spacing * 8.0f);
+    double major = SDL_max(1.0, spacing * 8.0);
+    double u0 = view->center_u + (lo.x - center.x) / view->zoom;
+    double u1 = view->center_u + (hi.x - center.x) / view->zoom;
+    double v0 = view->center_v - (hi.y - center.y) / view->zoom;
+    double v1 = view->center_v - (lo.y - center.y) / view->zoom;
 
-    float u0 = view->center_u + (lo.x - center.x) / view->zoom;
-    float u1 = view->center_u + (hi.x - center.x) / view->zoom;
-    float v0 = view->center_v - (hi.y - center.y) / view->zoom;
-    float v1 = view->center_v - (lo.y - center.y) / view->zoom;
-
-    for (float u = SDL_floorf(u0 / spacing) * spacing; u <= u1; u += spacing)
+    for (double u = SDL_floor(u0 / spacing) * spacing; u <= u1; u += spacing)
     {
-        float x = center.x + (u - view->center_u) * view->zoom;
-        bool is_axis = SDL_fabsf(u) < spacing * 0.25f;
-        bool is_major = SDL_fabsf(SDL_fmodf(SDL_fabsf(u) + spacing * 0.25f, major)) < spacing * 0.5f;
-        ImU32 color = is_axis ? IM_COL32(110, 110, 150, 255) : is_major ? IM_COL32(72, 72, 72, 255) : IM_COL32(48, 48, 48, 255);
-        draw_list->AddLine(ImVec2(x, lo.y), ImVec2(x, hi.y), color);
+        float x = center.x + (float)(u - view->center_u) * view->zoom;
+        draw_list->AddLine(ImVec2(x, lo.y), ImVec2(x, hi.y), grid_line_color(u, spacing, major));
     }
 
-    for (float v = SDL_floorf(v0 / spacing) * spacing; v <= v1; v += spacing)
+    for (double v = SDL_floor(v0 / spacing) * spacing; v <= v1; v += spacing)
     {
-        float y = center.y - (v - view->center_v) * view->zoom;
-        bool is_axis = SDL_fabsf(v) < spacing * 0.25f;
-        bool is_major = SDL_fabsf(SDL_fmodf(SDL_fabsf(v) + spacing * 0.25f, major)) < spacing * 0.5f;
-        ImU32 color = is_axis ? IM_COL32(110, 110, 150, 255) : is_major ? IM_COL32(72, 72, 72, 255) : IM_COL32(48, 48, 48, 255);
-        draw_list->AddLine(ImVec2(lo.x, y), ImVec2(hi.x, y), color);
+        float y = center.y - (float)(v - view->center_v) * view->zoom;
+        draw_list->AddLine(ImVec2(lo.x, y), ImVec2(hi.x, y), grid_line_color(v, spacing, major));
     }
 }
 
@@ -3007,7 +3062,7 @@ static void add_line_2d(ImDrawList* draw_list, ImVec2 a, ImVec2 b, ImU32 color)
 
 static void draw_object_2d(ImDrawList* draw_list, const OrthoView* view, ImVec2 center, const SceneObject* object, ImU32 color)
 {
-    Mat4 matrix = scene_object_matrix(object);
+    Mat4 matrix = editor_object_matrix(object);
     const EditMesh* mesh = mesh_of(object);
 
     if (mesh)
@@ -3076,7 +3131,7 @@ static void draw_object_2d(ImDrawList* draw_list, const OrthoView* view, ImVec2 
         return;
     }
 
-    ImVec2 p = to_screen(view, center, vec3(object->position[0], object->position[1], object->position[2]));
+    ImVec2 p = to_screen(view, center, world_sub(world_from_array(object->position), editor_view_origin()));
     draw_list->AddLine(ImVec2(p.x - 5, p.y - 5), ImVec2(p.x + 5, p.y + 5), color);
     draw_list->AddLine(ImVec2(p.x - 5, p.y + 5), ImVec2(p.x + 5, p.y - 5), color);
 }
@@ -3086,7 +3141,7 @@ static void object_rect_2d(const OrthoView* view, ImVec2 center, const SceneObje
 {
     float bounds[6];
     editor_object_bounds(object, bounds);
-    Mat4 matrix = scene_object_matrix(object);
+    Mat4 matrix = editor_object_matrix(object);
     ImVec2 lo(1e30f, 1e30f);
     ImVec2 hi(-1e30f, -1e30f);
 
@@ -3159,7 +3214,7 @@ static Pick pick_element_2d(const OrthoView* view, ImVec2 center, ImVec2 mouse)
     {
         const SceneObject* object = &editor_scene.objects[meshes[k]];
         const EditMesh* mesh = mesh_of(object);
-        Mat4 matrix = scene_object_matrix(object);
+        Mat4 matrix = editor_object_matrix(object);
 
         for (int index = 0; index < element_count(mesh, element); index++)
         {
@@ -3191,7 +3246,7 @@ static Pick pick_element_2d(const OrthoView* view, ImVec2 center, ImVec2 mouse)
 static void draw_elements_2d(ImDrawList* draw_list, const OrthoView* view, ImVec2 center, const SceneObject* object)
 {
     const EditMesh* mesh = mesh_of(object);
-    Mat4 matrix = scene_object_matrix(object);
+    Mat4 matrix = editor_object_matrix(object);
     int mode = editor_selection_mode;
 
     for (int e = 0; e < mesh->edge_count; e++)
@@ -3239,7 +3294,6 @@ static void draw_elements_2d(ImDrawList* draw_list, const OrthoView* view, ImVec
 
 static int drag_view = -1;
 static ImVec2 drag_start;
-static Vec3 drag_world_start;
 static bool drag_moving;           // DRAG_MOVE : past the threshold, the move has begun
 static bool drag_shift;
 static bool drag_ctrl;
@@ -3299,7 +3353,7 @@ static void handle_view_input(int index, ImVec2 lo, ImVec2 hi, bool hovered)
         if (io.MouseWheel != 0.0f)
         {
             Vec3 before = to_world(view, center, mouse, 0.0f);
-            view->zoom = SDL_clamp(view->zoom * SDL_powf(1.18f, io.MouseWheel), 2.0f, 4000.0f);
+            view->zoom = SDL_clamp(view->zoom * SDL_powf(1.18f, io.MouseWheel), MIN_VIEW_ZOOM, 4000.0f);
             Vec3 after = to_world(view, center, mouse, 0.0f);
             view->center_u -= (axis_of(after, view->u) - axis_of(before, view->u)) * view->su;
             view->center_v -= (axis_of(after, view->v) - axis_of(before, view->v)) * view->sv;
@@ -3372,7 +3426,7 @@ static void handle_view_input(int index, ImVec2 lo, ImVec2 hi, bool hovered)
                         // edges at the front and at the back) goes with it.
                         if (element != EDIT_ELEMENT_FACE && element_selected(mesh, element, pick.index))
                         {
-                            Mat4 matrix = scene_object_matrix(&editor_scene.objects[pick.object]);
+                            Mat4 matrix = editor_object_matrix(&editor_scene.objects[pick.object]);
 
                             for (int index = 0; index < element_count(mesh, element); index++)
                             {
@@ -3508,7 +3562,7 @@ static void handle_view_input(int index, ImVec2 lo, ImVec2 hi, bool hovered)
                 {
                     SceneObject* object = &editor_scene.objects[meshes[k]];
                     EditMesh* mesh = mesh_of(object);
-                    Mat4 matrix = scene_object_matrix(object);
+                    Mat4 matrix = editor_object_matrix(object);
 
                     for (int e = 0; e < element_count(mesh, element); e++)
                     {
@@ -3739,7 +3793,7 @@ static void draw_view(int index, ImVec2 lo, ImVec2 hi)
                     continue;
                 }
 
-                Mat4 matrix = scene_object_matrix(object);
+                Mat4 matrix = editor_object_matrix(object);
 
                 for (int e = 0; e < mesh->edge_count; e++)
                 {

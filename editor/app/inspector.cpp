@@ -71,7 +71,7 @@ static bool draw_transform(SceneObject* object)
 {
     bool edit_started = false;
 
-    ImGui::DragFloat3("Position", object->position, 0.05f, 0.0f, 0.0f, "%.2f");
+    ImGui::DragScalarN("Position", ImGuiDataType_Double, object->position, 3, 0.05f, NULL, NULL, "%.2f");
     edit_started |= ImGui::IsItemActivated();
     ImGui::DragFloat3("Rotation", object->rotation, 0.5f, 0.0f, 0.0f, "%.1f");
     edit_started |= ImGui::IsItemActivated();
@@ -117,7 +117,7 @@ static bool draw_mesh(SceneObject* object)
 static bool has_model(const SceneObject* object)
 {
     return !object->mesh && (object->model[0] || (!object->sprite[0] && !object->tilemap[0] && !object->is_2d &&
-        object->light_type == SCENE_LIGHT_NONE && !object->reflection_probe && !object->probe_volume));
+        object->light_type == SCENE_LIGHT_NONE && !object->reflection_probe && !object->probe_volume && !object->scene[0]));
 }
 
 static bool draw_model(SceneObject* object)
@@ -612,6 +612,65 @@ static bool draw_probe_volume(SceneObject* object)
     return edit_started;
 }
 
+// --- Another scene, placed here ---------------------------------------------------------------
+
+// As with sounds : one added from the menu has no scene yet.
+static const SceneObject* placement_without_scene;
+
+static bool has_placed_scene(const SceneObject* object)
+{
+    return object->scene[0] || object == placement_without_scene;
+}
+
+static void add_placed_scene(SceneObject* object)
+{
+    placement_without_scene = object;
+}
+
+static void remove_placed_scene(SceneObject* object)
+{
+    object->scene[0] = '\0';
+    placement_without_scene = NULL;
+}
+
+static bool draw_placed_scene(SceneObject* object)
+{
+    asset_slot("Scene", object->scene, sizeof(object->scene), ASSET_SCENE);
+
+    if (!object->scene[0])
+    {
+        return false;
+    }
+
+    const char* problem = editor_placed_scene_problem(object);
+
+    if (problem)
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.6f, 0.3f, 1.0f));
+        ImGui::TextWrapped("%s", problem);
+        ImGui::PopStyleColor();
+        return false;
+    }
+
+    ImGui::TextDisabled("%d objects", editor_placed_scene_size(object));
+    ImGui::SetItemTooltip("Moved and turned with this one, not scaled");
+    ImGui::BeginDisabled(editor_dirty || editor_is_playing());
+
+    if (ImGui::Button(ICON_FOLDER_OPEN " Open it"))
+    {
+        editor_load_scene(object->scene);
+    }
+
+    ImGui::EndDisabled();
+
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    {
+        ImGui::SetTooltip(editor_dirty ? "Save this scene first" : "To edit it, wherever it's placed");
+    }
+
+    return false;
+}
+
 // --- Sound ------------------------------------------------------------------------------------
 
 // One added from the menu has no clip yet : it stays visible to receive one.
@@ -673,7 +732,8 @@ static const Component components[] = {
     { "Light", has_light, draw_light, add_light, remove_light },
     { "Reflection Probe", has_reflection_probe, draw_reflection_probe, add_reflection_probe, remove_reflection_probe },
     { "Adaptive Probe Volume", has_probe_volume, draw_probe_volume, add_probe_volume, remove_probe_volume },
-    { "Audio Source", has_audio, draw_audio, add_audio, remove_audio }
+    { "Audio Source", has_audio, draw_audio, add_audio, remove_audio },
+    { "Placed Scene", has_placed_scene, draw_placed_scene, add_placed_scene, remove_placed_scene }
 };
 
 #define COMPONENT_COUNT ((int)(sizeof(components) / sizeof(components[0])))
@@ -756,6 +816,19 @@ void editor_draw_inspector(bool* open)
     ImGui::InputText("Name", object->name, sizeof(object->name));
     edit_started |= ImGui::IsItemActivated();
     ImGui::PopItemWidth();
+
+    if (editor_scene.partition.grid != SCENE_GRID_NONE)
+    {
+        bool always_loaded = object->always_loaded != 0;
+
+        if (ImGui::Checkbox("Always loaded", &always_loaded))
+        {
+            editor_begin_edit();
+            object->always_loaded = always_loaded;
+        }
+
+        ImGui::SetItemTooltip("There wherever players are, rather than only near it. With what its scripts refer to");
+    }
 
     for (int i = 0; i < COMPONENT_COUNT; i++)
     {

@@ -43,9 +43,9 @@ Use scancodes for anything positional and ImGui keys for mnemonic shortcuts. See
 
 ## Checking a change
 
-There are no automated tests yet. Before committing:
+Only [partitioned worlds](World-Partition#how-its-built) have automated tests. Before committing:
 
-1. Build in Debug with no warning.
+1. Build in Debug with no warning, and run `ctest` (with `PIRENEUS_BUILD_TESTS`).
 2. Run every example and the editor, on both Vulkan **and** DirectX 12
    (`PIRENEUS_RENDERER=vulkan|dx12`).
 3. Close cleanly, and check in Debug that no DX12 debug layer error is printed.

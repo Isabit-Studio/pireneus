@@ -144,6 +144,11 @@ int editor_object_bounds(const SceneObject* object, float out[6])
         return 1;
     }
 
+    if (editor_placed_scene_bounds(object, out))
+    {
+        return 1;
+    }
+
     for (int axis = 0; axis < 3; axis++)
     {
         out[axis] = -0.25f;
@@ -153,20 +158,24 @@ int editor_object_bounds(const SceneObject* object, float out[6])
     return 0;
 }
 
-// The ray is moved into each object's local space (origin and direction both transformed, direction left
+// The ray is relative to the view's origin. It's moved into each object's local space (origin and direction both transformed, direction left
 // unnormalized), where its parameter t stays the same as in world space : hits on different objects
-// compare directly.
+// compare directly. What's in a placed scene counts as the object that places it.
 int editor_raycast(Vec3 origin, Vec3 direction, int filter, float* out_t, int* out_face)
 {
     int best = -1;
     int best_face = -1;
     float best_t = 1e30f;
 
-    for (int i = 0; i < editor_scene.count; i++)
-    {
-        const SceneObject* object = &editor_scene.objects[i];
+    int own_count = editor_scene.count;
+    int placed_count = filter == RAYCAST_ALL ? editor_placed_object_count() : 0;
 
-        if (editor_object_hidden(object))
+    for (int k = 0; k < own_count + placed_count; k++)
+    {
+        int i = k; // what's hit
+        const SceneObject* object = k < own_count ? &editor_scene.objects[k] : editor_placed_object(k - own_count, &i);
+
+        if (i >= own_count || (k < own_count && editor_object_hidden(object)))
         {
             continue;
         }
@@ -178,7 +187,7 @@ int editor_raycast(Vec3 origin, Vec3 direction, int filter, float* out_t, int* o
             continue;
         }
 
-        Mat4 inverse_model = mat4_inverse(scene_object_matrix(object));
+        Mat4 inverse_model = mat4_inverse(editor_object_matrix(object));
 
         float local_origin[4];
         float local_direction[4];
@@ -205,7 +214,7 @@ int editor_raycast(Vec3 origin, Vec3 direction, int filter, float* out_t, int* o
             {
                 best_t = t;
                 best = i;
-                best_face = face;
+                best_face = k < own_count ? face : -1;
             }
 
             continue;
@@ -215,9 +224,9 @@ int editor_raycast(Vec3 origin, Vec3 direction, int filter, float* out_t, int* o
 
         if (!model && (object->light_type != SCENE_LIGHT_NONE || object->reflection_probe || object->probe_volume))
         {
-            if (filter == RAYCAST_ALL)
+            if (filter == RAYCAST_ALL && k < own_count)
             {
-                Vec3 p = vec3(object->position[0], object->position[1], object->position[2]);
+                Vec3 p = world_sub(world_from_array(object->position), editor_view_origin());
                 Vec3 to_light = vec3_sub(p, origin);
                 float t = vec3_dot(to_light, direction) / SDL_max(vec3_dot(direction, direction), 1e-12f);
                 Vec3 closest = vec3_add(origin, vec3_scale(direction, t));

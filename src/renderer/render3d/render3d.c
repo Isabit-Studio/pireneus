@@ -55,6 +55,7 @@ static Texture* taa_targets[2];    // this frame's result and the previous one, 
 static int taa_current;
 static int history_valid;
 static Mat4 previous_view_projection; // unjittered
+static WorldPos previous_origin;      // what it's relative to
 static uint32_t frame_number;
 static Texture* final_target;
 static int final_width;    // window resolution
@@ -877,6 +878,20 @@ void r3_frustum_planes(const Mat4* view_projection, float planes[5][4])
     }
 }
 
+void render3d_frustum_planes(Mat4 view_projection, float planes[6][4])
+{
+    const float* m = view_projection.m;
+    r3_frustum_planes(&view_projection, planes);
+
+    const float far_plane[4] = { m[12] - m[8], m[13] - m[9], m[14] - m[10], m[15] - m[11] };
+    float length = SDL_sqrtf(far_plane[0] * far_plane[0] + far_plane[1] * far_plane[1] + far_plane[2] * far_plane[2]);
+
+    for (int c = 0; c < 4; c++)
+    {
+        planes[5][c] = length > 0.0f ? far_plane[c] / length : 0.0f;
+    }
+}
+
 int r3_sphere_in_planes(const float planes[5][4], const float center[3], float radius)
 {
     for (int i = 0; i < 5; i++)
@@ -915,6 +930,14 @@ void r3_fullscreen_pass(Texture* target, GpuPipeline* p, const R3PassConstants* 
     gpu_push_constants(constants, sizeof(*constants));
     gpu_draw(3);
     gpu_end_pass();
+}
+
+// The clouds' noise is drawn where the world's origin is, not the frame's : the offset between both, the wind's included,
+// in the noise's units. Its own precision is why it starts over, thousands of kilometers away.
+static float cloud_offset(double origin, float wind, float scale)
+{
+    double seconds = (double)(SDL_GetTicks() - start_ticks) / 1000.0;
+    return (float)SDL_fmod((origin - (double)wind * seconds) / (double)scale, 4096.0);
 }
 
 // The volumetric pass runs if there's a medium to light : it then replaces the analytic fog.
@@ -978,7 +1001,7 @@ static void fill_frame(R3Frame* frame, const Mat4* view_projection, const Mat4* 
 
     frame->fog_inscatter[3] = look->fog_density;
     frame->fog_sun[3] = look->fog_height_falloff;
-    frame->fog_params[0] = look->fog_base_height;
+    frame->fog_params[0] = (float)(look->fog_base_height - r3.camera.origin.y);
     frame->fog_params[1] = look->fog_sun_power;
 
     for (int c = 0; c < quality->shadow_cascades; c++)
@@ -1003,12 +1026,11 @@ static void fill_frame(R3Frame* frame, const Mat4* view_projection, const Mat4* 
 
     frame->clouds[0] = SDL_clamp(look->cloud_coverage, 0.0f, 1.0f);
     frame->clouds[1] = SDL_max(0.0f, look->cloud_density);
-    frame->clouds[2] = look->cloud_altitude;
+    frame->clouds[2] = (float)(look->cloud_altitude - r3.camera.origin.y);
     frame->clouds[3] = 1.0f / SDL_max(look->cloud_scale, 1.0f);
-    frame->clouds_motion[0] = look->cloud_wind[0];
-    frame->clouds_motion[1] = look->cloud_wind[1];
+    frame->clouds_motion[0] = cloud_offset(r3.camera.origin.x, look->cloud_wind[0], SDL_max(look->cloud_scale, 1.0f));
+    frame->clouds_motion[1] = cloud_offset(r3.camera.origin.z, look->cloud_wind[1], SDL_max(look->cloud_scale, 1.0f));
     frame->clouds_motion[2] = SDL_clamp(look->cloud_shadows, 0.0f, 1.0f);
-    frame->clouds_motion[3] = (float)((SDL_GetTicks() - start_ticks) % 3600000u) / 1000.0f; // an hour, then over again
 
     if (has_probe_volume)
     {
@@ -1338,6 +1360,20 @@ static void render_frame(int width, int height)
 
     R3Frame* frame = frame_memory.mapped;
     fill_frame(frame, &jittered_view_projection, &inverse_jittered, &projection, cascades);
+
+    // The previous frame may have been drawn from another origin : what it had here was that much further.
+    Vec3 moved = world_sub(r3.camera.origin, previous_origin);
+
+    if (moved.x != 0.0f || moved.y != 0.0f || moved.z != 0.0f)
+    {
+        Mat4 translation = mat4_identity();
+        translation.m[3] = moved.x;
+        translation.m[7] = moved.y;
+        translation.m[11] = moved.z;
+        previous_view_projection = mat4_multiply(previous_view_projection, translation);
+    }
+
+    previous_origin = r3.camera.origin;
 
     Mat4 reprojection = mat4_multiply(previous_view_projection, inverse_view_projection);
     SDL_memcpy(frame->reprojection, reprojection.m, sizeof(frame->reprojection));

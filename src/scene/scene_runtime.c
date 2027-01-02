@@ -37,6 +37,33 @@ int runtime_object_index(ObjectId object)
     return index;
 }
 
+ObjectId runtime_find_object(const char* name, uint32_t instance)
+{
+    int best = -1;
+    int best_score = -1;
+
+    for (int i = 0; play.scene && i < play.scene->count; i++)
+    {
+        const SceneObject* object = &play.scene->objects[i];
+
+        if (object->state == SCENE_OBJECT_DESTROYED || SDL_strcmp(object->name, name) != 0)
+        {
+            continue;
+        }
+
+        // Then those of the scene itself, rather than another placed one's.
+        int score = (object->instance == instance ? 4 : object->instance == 0 ? 2 : 0) + (object->state == SCENE_OBJECT_ACTIVE);
+
+        if (score > best_score)
+        {
+            best = i;
+            best_score = score;
+        }
+    }
+
+    return best >= 0 ? runtime_object_id(best) : 0;
+}
+
 static int is_name_taken(const char* name)
 {
     for (int i = 0; i < play.scene->count; i++)
@@ -82,29 +109,66 @@ static void create_parts(int index)
     }
 }
 
-ObjectId runtime_spawn(const SceneObject* source, const char* name, Vec3 position)
+// It has to be looked up again to be drawn.
+static void mark_changed(int index)
 {
-    int index = 0;
+    if (!play.is_changed[index])
+    {
+        play.is_changed[index] = 1;
+        play.changed[play.changed_count++] = index;
+    }
+}
+
+void runtime_touch(int index)
+{
+    mark_changed(index);
+    streaming_touch(index);
+}
+
+int runtime_place(const SceneObject* object)
+{
+    int index = play.first_free;
 
     while (index < play.scene->count && play.scene->objects[index].state != SCENE_OBJECT_DESTROYED)
     {
         index++;
     }
 
+    play.first_free = index;
+
     if (index == SCENE_MAX_OBJECTS)
     {
-        printf("The scene is full : no more than %d objects.\n", SCENE_MAX_OBJECTS);
-        return 0;
+        return -1;
     }
 
+    play.scene->objects[index] = *object;
+    play.scene->count = SDL_max(play.scene->count, index + 1);
+    play.first_free = index + 1;
+    play.used++;
+    mark_changed(index);
+    scene_animation_forget(index);
+    return index;
+}
+
+void runtime_begin(int index)
+{
+    if (play.scene->objects[index].state == SCENE_OBJECT_ACTIVE)
+    {
+        create_parts(index);
+    }
+
+    script_runtime_add_object(index);
+}
+
+ObjectId runtime_spawn(const SceneObject* source, const char* name, WorldPos position)
+{
     // Copied first : the source may well be in the scene.
     static SceneObject object;
     object = *source;
     object.state = SCENE_OBJECT_ACTIVE;
     object.hidden = object.selected = 0;
-    object.position[0] = position.x;
-    object.position[1] = position.y;
-    object.position[2] = position.z;
+    object.world_id = object.group = 0;
+    world_to_array(position, object.position);
 
     if (name)
     {
@@ -115,12 +179,16 @@ ObjectId runtime_spawn(const SceneObject* source, const char* name, Vec3 positio
         name_copy(source->name, object.name, sizeof(object.name));
     }
 
-    play.scene->objects[index] = object;
-    play.scene->count = SDL_max(play.scene->count, index + 1);
-    play.changed = 1;
-    scene_animation_forget(index);
-    create_parts(index);
-    script_runtime_add_object(index);
+    int index = runtime_place(&object);
+
+    if (index < 0)
+    {
+        printf("The scene is full : no more than %d objects.\n", SCENE_MAX_OBJECTS);
+        return 0;
+    }
+
+    streaming_add(index);
+    runtime_begin(index);
     return runtime_object_id(index);
 }
 
@@ -140,7 +208,7 @@ void runtime_set_active(int index, int active)
     }
 
     object->state = active ? SCENE_OBJECT_ACTIVE : SCENE_OBJECT_INACTIVE;
-    play.changed = 1;
+    runtime_touch(index);
 
     if (!active)
     {
@@ -172,6 +240,24 @@ static void stop_sounds_of(ObjectId object)
     }
 }
 
+void runtime_take_out(int index)
+{
+    script_runtime_remove_object(index);
+    physics_remove_body(play.physics, index);
+    script_runtime_contacts(); // the end of its own : while it still has its handle
+    stop_sounds_of(runtime_object_id(index));
+    scene_animation_forget(index);
+    streaming_forget(index);
+
+    SDL_zero(play.scene->objects[index]);
+    play.scene->objects[index].state = SCENE_OBJECT_DESTROYED;
+    play.generations[index]++;
+    play.dying[index] = 0;
+    play.used--;
+    play.first_free = SDL_min(play.first_free, index);
+    mark_changed(index);
+}
+
 // Removes what was destroyed, once nothing goes through the objects anymore. Scripts told about it may destroy others.
 static void bury(void)
 {
@@ -193,16 +279,7 @@ static void bury(void)
                 continue;
             }
 
-            script_runtime_remove_object(i);
-            physics_remove_body(play.physics, i);
-            script_runtime_contacts(); // the end of its own : while it still has its handle
-            stop_sounds_of(runtime_object_id(i));
-            scene_animation_forget(i);
-
-            SDL_zero(play.scene->objects[i]);
-            play.scene->objects[i].state = SCENE_OBJECT_DESTROYED;
-            play.generations[i]++;
-            play.changed = 1;
+            runtime_take_out(i);
         }
     }
 }
@@ -268,13 +345,13 @@ static void place_sounds(void)
         return;
     }
 
-    Vec3 eye = play.has_camera ? play.camera.eye : play.view.eye;
-    Vec3 target = play.has_camera ? play.camera.target : play.view.target;
+    WorldPos eye = play.has_camera ? play.camera.eye : world_add(play.view.origin, play.view.eye);
+    WorldPos target = play.has_camera ? play.camera.target : world_add(play.view.origin, play.view.target);
     int orthographic = play.has_camera ? play.camera.orthographic : play.view.orthographic;
-    Vec3 forward = vec3_normalize(vec3_sub(target, eye));
+    Vec3 forward = vec3_normalize(world_sub(target, eye));
     Vec3 right = vec3_normalize(vec3_cross(forward, vec3(0.0f, 1.0f, 0.0f)));
     Vec3 up = vec3_cross(right, forward);
-    Vec3 listener = orthographic ? target : eye;
+    WorldPos listener = orthographic ? target : eye;
 
     for (int i = 0; i < RUNTIME_MAX_SOUNDS; i++)
     {
@@ -283,8 +360,7 @@ static void place_sounds(void)
 
         if (index >= 0)
         {
-            const float* p = play.scene->objects[index].position;
-            Vec3 relative = vec3_sub(vec3(p[0], p[1], p[2]), listener);
+            Vec3 relative = world_sub(world_from_array(play.scene->objects[index].position), listener);
             audio_set_voice_position(sound->voice, vec3_dot(relative, right), vec3_dot(relative, up), -vec3_dot(relative, forward));
         }
     }
@@ -292,7 +368,7 @@ static void place_sounds(void)
 
 // --- The scene ----------------------------------------------------------------------------------------
 
-int scene_runtime_start(Scene* scene, const char* path, const ProjectSettings* settings)
+int scene_runtime_start(Scene* scene, const char* path, const ProjectSettings* settings, const SceneWorld* world)
 {
     play.scene = scene;
     play.settings = settings;
@@ -303,7 +379,11 @@ int scene_runtime_start(Scene* scene, const char* path, const ProjectSettings* s
     play.wants_mouse = 0;
     play.has_camera = 0;
     play.has_view = 0;
-    play.changed = 1;
+    play.all_changed = 1;
+    play.changed_count = 0;
+    SDL_zero(play.is_changed);
+    play.used = 0;
+    play.first_free = 0;
     play.quits = 0;
     play.loads = 0;
     play.any_dying = 0;
@@ -313,10 +393,17 @@ int scene_runtime_start(Scene* scene, const char* path, const ProjectSettings* s
     play.has_input = 0;
     SDL_snprintf(play.path, sizeof(play.path), "%s", path);
 
+    for (int i = 0; i < scene->count; i++)
+    {
+        play.used += scene->objects[i].state != SCENE_OBJECT_DESTROYED;
+    }
+
     play.physics = physics_create(scene, settings);
 
-    if (!play.physics)
+    if (!play.physics || !streaming_start(world))
     {
+        physics_destroy(play.physics);
+        play.physics = NULL;
         play.scene = NULL;
         return 0;
     }
@@ -342,6 +429,11 @@ int scene_runtime_start(Scene* scene, const char* path, const ProjectSettings* s
     script_runtime_start_new();
     bury();
 
+    // Around what they said, or where the scene is seen from.
+    streaming_update(1);
+    script_runtime_start_new();
+    bury();
+
     DEBUG_LOG("[runtime] started : '%s'\n", play.path);
 
     return 1;
@@ -355,6 +447,7 @@ void scene_runtime_stop(void)
     }
 
     script_runtime_clear();
+    streaming_stop();
     audio_stop_all();
     SDL_memset(play.dying, 0, sizeof(play.dying));
 
@@ -411,6 +504,7 @@ void scene_runtime_update(const RuntimeInput* input, float delta_time)
     delta_time *= play.time_scale;
     play.time += delta_time;
 
+    streaming_update(0);
     script_runtime_start_new();
     script_runtime_update(delta_time);
     bury();
@@ -454,6 +548,7 @@ int scene_runtime_camera(SceneCamera* out_camera)
     }
 
     *out_camera = play.camera;
+    out_camera->view_distance = play.scene->partition.view_distance;
     return 1;
 }
 
@@ -473,11 +568,19 @@ float scene_runtime_time_scale(void)
     return play.scene ? play.time_scale : 1.0f;
 }
 
-int scene_runtime_changed(void)
+int scene_runtime_changes(const int** out_objects)
 {
-    int changed = play.changed;
-    play.changed = 0;
-    return changed;
+    int count = play.all_changed ? -1 : play.changed_count;
+
+    for (int i = 0; i < play.changed_count; i++)
+    {
+        play.is_changed[play.changed[i]] = 0;
+    }
+
+    *out_objects = play.changed;
+    play.changed_count = 0;
+    play.all_changed = 0;
+    return count;
 }
 
 int scene_runtime_quits(void)

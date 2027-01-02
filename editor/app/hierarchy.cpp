@@ -44,7 +44,7 @@ static const char* object_icon(const SceneObject* object)
         return ICON_GRID;
     }
 
-    return object->audio[0] ? ICON_VOLUME : ICON_CIRCLE;
+    return object->audio[0] ? ICON_VOLUME : object->scene[0] ? ICON_SHAPES : ICON_CIRCLE;
 }
 
 void editor_draw_hierarchy(bool* open)

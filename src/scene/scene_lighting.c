@@ -98,9 +98,19 @@ void scene_lighting_update(const ProjectSettings* settings, const float sun_dire
     }
 }
 
-void scene_lighting_begin(Vec3 eye, int with_reflections)
+// What's baked is in the world ; the renderer wants it from the frame's origin.
+static void from_origin(const float baked[3], WorldPos origin, float out[3])
 {
-    const float point[3] = { eye.x, eye.y, eye.z };
+    Vec3 relative = world_sub(world_pos(baked[0], baked[1], baked[2]), origin);
+    out[0] = relative.x;
+    out[1] = relative.y;
+    out[2] = relative.z;
+}
+
+void scene_lighting_begin(WorldPos origin, Vec3 eye, int with_reflections)
+{
+    WorldPos position = world_add(origin, eye);
+    const float point[3] = { (float)position.x, (float)position.y, (float)position.z };
     culling_cell = culling ? bake_culling_cell(current.bake, point) : -1;
 
     BakeProbeVolume volume;
@@ -114,7 +124,7 @@ void scene_lighting_begin(Vec3 eye, int with_reflections)
         Render3DProbeVolume probes;
         SDL_zero(probes);
         probes.buffer = current.probes;
-        SDL_memcpy(probes.origin, volume.origin, sizeof(probes.origin));
+        from_origin(volume.origin, origin, probes.origin);
         probes.spacing = volume.spacing;
         probes.levels = volume.levels;
         SDL_memcpy(probes.cells, volume.cells, sizeof(probes.cells));
@@ -131,9 +141,9 @@ void scene_lighting_begin(Vec3 eye, int with_reflections)
 
         Render3DReflectionProbe probe;
         probe.environment = &current.reflections[i];
-        SDL_memcpy(probe.position, baked->position, sizeof(probe.position));
-        SDL_memcpy(probe.box_min, baked->box_min, sizeof(probe.box_min));
-        SDL_memcpy(probe.box_max, baked->box_max, sizeof(probe.box_max));
+        from_origin(baked->position, origin, probe.position);
+        from_origin(baked->box_min, origin, probe.box_min);
+        from_origin(baked->box_max, origin, probe.box_max);
         probe.blend = baked->blend;
         render3d_add_reflection_probe(&probe);
     }
@@ -141,7 +151,7 @@ void scene_lighting_begin(Vec3 eye, int with_reflections)
 
 int scene_lighting_bakeable(const SceneObject* object)
 {
-    return !object->hidden && object->state == SCENE_OBJECT_ACTIVE && scene_object_is_static(object) && (object->mesh || object->model[0]) && !object->is_2d;
+    return !object->instance && !object->hidden && object->state == SCENE_OBJECT_ACTIVE && scene_object_is_static(object) && (object->mesh || object->model[0]) && !object->is_2d;
 }
 
 static const Render3DLightmap* find_lightmap(int id, int vertex_count, int part)
@@ -201,5 +211,5 @@ int scene_lighting_visible(int id)
 
 int scene_lighting_light_baked_out(const SceneObject* object)
 {
-    return active && object->light_mode == SCENE_LIGHT_BAKED;
+    return active && !object->instance && object->light_mode == SCENE_LIGHT_BAKED;
 }

@@ -28,6 +28,7 @@ add_library(pireneus_authoring STATIC
     authoring/render/environment_build.c
     authoring/render/pbr_texture.c
     authoring/render/render3d_debug.c
+    authoring/world/world_build.c
 )
 target_include_directories(pireneus_authoring PUBLIC authoring)
 target_link_libraries(pireneus_authoring PUBLIC pireneus PRIVATE SDL3_image::SDL3_image ufbx cgltf tinyexr miniz)
@@ -52,6 +53,7 @@ add_executable(pireneus-editor
     app/hierarchy.cpp
     app/inspector.cpp
     app/environment_panel.cpp
+    app/world.cpp
     app/tools_panel.cpp
     app/project_settings_panel.cpp
     app/asset_browser.cpp
