@@ -137,6 +137,10 @@ The 3D renderer (`render3d`, see [3D rendering](3D-Rendering)) doesn't use `draw
 
 Metal doesn't have the GPU-driven part yet: its backend leaves those functions out.
 
+**Compute work outside frames** (`gpu_begin_compute()` to `gpu_end_compute()`, `gpu_read_buffer()`), for long computations
+that no frame depends on: dispatches submitted and waited for between two frames, and timed. With a ray scene of its
+own (`gpu_create_static_ray_scene()`), apart from the frames'. The [lightmapper](Baked-Lighting#what-bakes) runs on it.
+
 ## Statistics
 
 `renderer_get_stats()` fills a `RendererStats` for profilers:

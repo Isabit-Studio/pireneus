@@ -23,6 +23,7 @@ add_library(pireneus_authoring STATIC
     authoring/meshedit/edit_mesh_gpu.c
     authoring/physics/collision_cook.c
     authoring/bake/bake.c
+    authoring/bake/bake_gpu.c
     authoring/bake/bake_file.c
     authoring/render/backend_choice.c
     authoring/render/environment_build.c

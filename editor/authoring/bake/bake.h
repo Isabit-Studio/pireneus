@@ -1,12 +1,16 @@
 #ifndef _BAKE_H_
 #define _BAKE_H_
 
-// Baked lighting and visibility, computed on the CPU (every core) by ray tracing the static geometry :
+// Baked lighting and visibility, computed by ray tracing the static geometry, on the graphics card or on the CPU
+// (BakeDevice) :
 //
 // - Lightmaps : each lightmapped mesh is unwrapped (its charts : faces, or a model's flat surfaces), the
 //   charts packed into pages, a page per part (a material's triangles) ;
 //   every texel then gathers the direct light of the baked lights, and the indirect light of all of them
 //   and of the sky, bouncing around the scene (path tracing). Stored as irradiance / PI.
+//   Each of its samples starts from a random point of the texel (stochastic anti-aliasing), so that shadows
+//   have no stairs ; the noise is then filtered, the whole sharpened for the bicubic filtering it's read
+//   with, and given a light grain.
 // - An adaptive probe volume (after Unity's) : irradiance probes (L1 spherical harmonics) for everything
 //   without a lightmap, or for the whole scene (BakeSettings::lightmaps). Bricks of 4 x 4 x 4 probes, each
 //   split into 27 three times denser ones where there's geometry, down to the finest spacing. Each probe
@@ -17,7 +21,8 @@
 //   (a potentially visible set), sampled with rays.
 //
 // A bake runs on its own thread : bake_start() copies everything it needs, so the scene can change
-// meanwhile. The result is saved next to the scene, and read back by bake_load().
+// meanwhile. What the graphics card does goes through bake_update(), a slice per frame, so that the program
+// stays usable. The result is saved next to the scene, and read back by bake_load().
 
 #include <stdint.h>
 
@@ -75,13 +80,30 @@ typedef struct
     float angular_radius;    // directional : the sun's disk, radians : how soft those shadows are
 } BakeLight;
 
+// What traces the rays. Whatever can't be had (hardware, drivers, memory) is replaced by the next one down,
+// and the results only differ by their noise.
+typedef enum
+{
+    BAKE_DEVICE_AUTO,        // the first of these that works
+    BAKE_DEVICE_RAYTRACING,  // the graphics card's ray tracing hardware (DXR 1.1, VK_KHR_ray_query)
+    BAKE_DEVICE_COMPUTE,     // the same with its ray tracing emulated : compute shaders going through a BVH
+    BAKE_DEVICE_CPU          // every core, in any program : needs no renderer
+} BakeDevice;
+
 typedef struct
 {
+    BakeDevice device;
     int lightmaps;           // 0 : none, the probes light the static objects too (a fast bake) ; the sun's
                              // shadows then stay realtime, probes are too coarse for them
     float texels_per_meter;  // lightmap density
     int page_size;           // lightmap pages, texels per side
     int samples;             // rays per texel
+    int aa_samples;          // how many of them also look at the baked lights and the sun : what smooths
+                             // direct shadows' edges. At most `samples`
+    int sharpness_enabled;   // 0 : the lightmaps stay as gathered, whatever `sharpness`
+    float sharpness;         // 1 : makes up for what the bicubic filtering blurs ; beyond : crisper
+    int grain_enabled;       // 0 : none, whatever `grain`
+    float grain;             // noise left on purpose, relative to the light : 0.05 is light
     int bounces;
     float probe_spacing;     // the finest probes' spacing, meters ; 0 : no probe volume
     int probe_levels;        // 1 to BAKE_MAX_PROBE_LEVELS densities, each three times coarser, away from geometry
@@ -117,10 +139,17 @@ typedef struct BakeJob BakeJob;
 // No volume : the whole scene, with all of the settings' densities (as one BAKE_VOLUME_SCENE).
 BakeJob* bake_start(const BakeMesh* meshes, int mesh_count, const BakeLight* lights, int light_count, const BakeVolume* volumes, int volume_count,
     const BakeSettings* settings);
+// Does what the bake waits for from the graphics card, for a few dozen milliseconds : to be called regularly,
+// between frames, on the renderer's thread. Without it, a bake on the graphics card doesn't advance.
+void bake_update(BakeJob* job);
 float bake_progress(const BakeJob* job, const char** out_stage); // 0 to 1, and what it's doing
+BakeDevice bake_device(const BakeJob* job); // what it runs on, never BAKE_DEVICE_AUTO
 int bake_done(const BakeJob* job);
 void bake_cancel(BakeJob* job);
-BakeResult* bake_finish(BakeJob* job); // waits for it ; NULL if cancelled or failed. Frees the job.
+
+// Waits for it, doing bake_update()'s work meanwhile (on the same thread, then) ; NULL if cancelled or
+// failed. Frees the job.
+BakeResult* bake_finish(BakeJob* job);
 
 int bake_save(const BakeResult* result, const char* path); // absolute ; 0 on failure
 BakeResult* bake_load(const char* path);                   // NULL if absent or unreadable

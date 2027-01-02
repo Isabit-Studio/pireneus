@@ -8,7 +8,8 @@
 
 #include "bake/bake_data_internal.h"
 
-#define FILE_MAGIC "PIRBAKE3"
+#define FILE_MAGIC "PIRBAKE4"
+#define FILE_MAGIC_V3 "PIRBAKE3" // no chart rectangles
 #define FILE_MAGIC_V2 "PIRBAKE2" // the probe volume : two densities, in another layout
 #define FILE_MAGIC_V1 "PIRBAKE1" // one lightmap page per object, no sun visibility
 #define MAX_BRICKS 131072
@@ -84,6 +85,12 @@ int bake_save(const BakeResult* result, const char* path)
         {
             put(&s, entry->part_pages, sizeof(int) * (size_t)entry->part_count);
             put(&s, entry->uvs, sizeof(float) * 2 * (size_t)entry->vertex_count);
+            put_u32(&s, entry->rects != NULL);
+
+            if (entry->rects)
+            {
+                put(&s, entry->rects, sizeof(uint16_t) * 4 * (size_t)entry->vertex_count);
+            }
         }
     }
 
@@ -181,7 +188,8 @@ BakeResult* bake_load(const char* path)
     char magic[8];
     get(&s, magic, 8);
 
-    int version = s.failed ? 0 : SDL_memcmp(magic, FILE_MAGIC, 8) == 0 ? 3 : SDL_memcmp(magic, FILE_MAGIC_V2, 8) == 0 ? 2 : SDL_memcmp(magic, FILE_MAGIC_V1, 8) == 0 ? 1 : 0;
+    int version = s.failed ? 0 : SDL_memcmp(magic, FILE_MAGIC, 8) == 0 ? 4 : SDL_memcmp(magic, FILE_MAGIC_V3, 8) == 0 ? 3 :
+        SDL_memcmp(magic, FILE_MAGIC_V2, 8) == 0 ? 2 : SDL_memcmp(magic, FILE_MAGIC_V1, 8) == 0 ? 1 : 0;
 
     if (version == 0)
     {
@@ -252,6 +260,12 @@ BakeResult* bake_load(const char* path)
 
             entry->uvs = SDL_malloc(sizeof(float) * 2 * (size_t)SDL_max(1, entry->vertex_count));
             get(&s, entry->uvs, sizeof(float) * 2 * (size_t)entry->vertex_count);
+
+            if (version >= 4 && get_u32(&s))
+            {
+                entry->rects = SDL_malloc(sizeof(uint16_t) * 4 * (size_t)SDL_max(1, entry->vertex_count));
+                get(&s, entry->rects, sizeof(uint16_t) * 4 * (size_t)entry->vertex_count);
+            }
         }
     }
 

@@ -182,11 +182,15 @@ int project_save(const Project* project)
     write_text(&w, "\"volumetrics\": %d, \"volumetric_steps\": %d, \"volumetric_lights\": %d, ",
         q->volumetrics_enabled, q->volumetric_steps, q->volumetric_local_lights);
     write_text(&w, "\"gpu_driven\": %d, \"gpu_occlusion\": %d, \"skinning\": %d, ", q->gpu_driven, q->gpu_occlusion_culling, q->skinning);
+    write_text(&w, "\"lightmap_bicubic\": %d, ", q->lightmap_bicubic);
     write_text(&w, "\"gi\": %d, \"gi_rays\": %d, \"gi_spacing\": %g, \"gi_lights\": %d },\n", q->gi_enabled, q->gi_rays, q->gi_spacing, q->gi_lights);
 
     const BakeSettings* b = &project->bake;
     write_text(&w, "  \"baking\": { \"use\": %d, \"culling\": %d, \"texels_per_meter\": %g, \"page_size\": %d, \"samples\": %d, \"bounces\": %d, ",
         s->use_baked_lighting, s->occlusion_culling, b->texels_per_meter, b->page_size, b->samples, b->bounces);
+    write_text(&w, "\"device\": %d, \"aa_samples\": %d, ", (int)b->device, b->aa_samples);
+    write_text(&w, "\"sharpness_enabled\": %d, \"sharpness\": %g, \"grain_enabled\": %d, \"grain\": %g, ",
+        b->sharpness_enabled, b->sharpness, b->grain_enabled, b->grain);
     write_text(&w, "\"lightmaps\": %d, \"probe_spacing\": %g, \"probe_levels\": %d, \"probe_rays\": %d, \"culling_cell\": %g, \"sun_shadows\": %d },\n",
         b->lightmaps, b->probe_spacing, b->probe_levels, b->probe_rays, b->culling_cell, b->sun_shadows);
 
@@ -436,6 +440,7 @@ int project_open(const char* path, Project* out_project)
     q->gpu_driven = read_int(quality, "gpu_driven", q->gpu_driven);
     q->gpu_occlusion_culling = read_int(quality, "gpu_occlusion", q->gpu_occlusion_culling);
     q->skinning = SDL_clamp(read_int(quality, "skinning", q->skinning), RENDER3D_SKINNING_AUTO, RENDER3D_SKINNING_GPU);
+    q->lightmap_bicubic = read_int(quality, "lightmap_bicubic", q->lightmap_bicubic);
     q->gi_enabled = read_int(quality, "gi", q->gi_enabled);
     q->gi_rays = SDL_clamp(read_int(quality, "gi_rays", q->gi_rays), 16, 256);
     q->gi_spacing = SDL_clamp(read_float(quality, "gi_spacing", q->gi_spacing), 0.25f, 16.0f);
@@ -449,6 +454,12 @@ int project_open(const char* path, Project* out_project)
     b->page_size = SDL_clamp(read_int(baking, "page_size", b->page_size), 256, 4096);
     b->samples = SDL_clamp(read_int(baking, "samples", b->samples), 8, 4096);
     b->bounces = SDL_clamp(read_int(baking, "bounces", b->bounces), 1, 8);
+    b->device = (BakeDevice)SDL_clamp(read_int(baking, "device", (int)b->device), BAKE_DEVICE_AUTO, BAKE_DEVICE_CPU);
+    b->aa_samples = SDL_clamp(read_int(baking, "aa_samples", b->aa_samples), 1, 1024);
+    b->sharpness_enabled = read_int(baking, "sharpness_enabled", b->sharpness_enabled);
+    b->sharpness = SDL_clamp(read_float(baking, "sharpness", b->sharpness), 0.0f, 3.0f);
+    b->grain_enabled = read_int(baking, "grain_enabled", b->grain_enabled);
+    b->grain = SDL_clamp(read_float(baking, "grain", b->grain), 0.0f, 0.5f);
     b->probe_spacing = SDL_clamp(read_float(baking, "probe_spacing", b->probe_spacing), 0.0f, 16.0f);
     b->lightmaps = read_int(baking, "lightmaps", b->lightmaps);
     b->probe_levels = SDL_clamp(read_int(baking, "probe_levels", b->probe_levels), 1, BAKE_MAX_PROBE_LEVELS);

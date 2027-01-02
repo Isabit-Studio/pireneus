@@ -72,6 +72,13 @@ typedef struct
     void (*gpu_request_readback)(GpuBuffer*, size_t);
     const void* (*gpu_readback)(void);
 
+    // gpu.h, compute work outside frames : optional as well, with the above.
+    int (*gpu_begin_compute)(void);
+    float (*gpu_end_compute)(void);
+    int (*gpu_read_buffer)(GpuBuffer*, size_t, void*, size_t);
+    int (*gpu_create_static_ray_scene)(const GpuRayTriangles*, int);
+    void (*gpu_destroy_static_ray_scene)(void);
+
     // Statistics : fills only what the backend knows (backend, gpu_name, gpu_frame_ms, vram_*).
     void (*get_stats)(RendererStats*);
 } RendererBackend;

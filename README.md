@@ -42,7 +42,8 @@ What it includes:
       procedural clouds, volumetric fog, reflection probes, bloom, tone mapping, FXAA, sharpening.
 - **[Skeletal animation](docs/Animation.md)**: skinned FBX and glTF models, poses on every CPU core, skinning on the GPU or
   the CPU.
-- **Baked lighting**: lightmaps on level geometry and models (path traced, several bounces), static sun
+- **Baked lighting**: lightmaps on level geometry and models (path traced, several bounces) by ray tracing hardware,
+  compute shaders or the CPU, bicubic filtering, static sun
   shadows, an adaptive probe volume, occlusion culling, reflection probes.
 - **Shaders**: a single [Slang](https://shader-slang.org/) source for every backend (SPIR-V, DXIL and
   Metal Shading Language).

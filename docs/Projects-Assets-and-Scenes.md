@@ -26,7 +26,7 @@ and `BuildSettings`, that only the editor uses. They hold:
   - the 2D path's settings: pixel perfect, its height in pixels, the background;
   - the quality: Low to Ultra, or Custom. A preset means different things to each pipeline (MSAA for
     Forward+, TAA and reflections for Deferred+), and is applied again when the render path changes.
-- **Baked lighting**: the bake's settings (`"sun_shadows"` among them), and whether to use it and occlusion culling (see
+- **Baked lighting**: the bake's settings (`"device"`, `"sharpness"`, `"grain"`, `"sun_shadows"`...), and whether to use it and occlusion culling (see
   [Baked lighting](Baked-Lighting)).
 - **Audio**: master, music and sound volumes.
 - **Application**: startup scene; the game's window (size, fullscreen) and graphics API.

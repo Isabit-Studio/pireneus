@@ -76,6 +76,7 @@ typedef struct
     int gpu_driven;          // the GPU culls the objects and issues their draws (where it can, else the CPU)
     int gpu_occlusion_culling; // with gpu_driven : skips what's hidden behind the rest, with no baking
     int skinning;            // Render3DSkinning
+    int lightmap_bicubic;    // lightmaps filtered with a cubic B-spline : their texels don't show. Else bilinear
     int gi_enabled;          // realtime global illumination (ray tracing GPUs) : replaces the baked lighting
     int gi_rays;             // per probe and frame
     float gi_spacing;        // meters between probes (coarser for big scenes)
@@ -204,6 +205,8 @@ typedef struct
     Texture* texture;        // the atlas page
     GpuBuffer* uvs;          // a float2 per vertex of the mesh, in the object's chart space
     float scale_offset[4];   // that space into the page : xy scale, zw offset
+    GpuBuffer* rects;        // 4 uint16 per vertex : the first and last texels (x, y, x, y, of `texture` itself) that
+                             // its triangles may read : what's next to them is another surface's. NULL : no limit
 } Render3DLightmap;
 
 // An animated object, in its pose of this frame (animation/animation.h computes it). It must stay as it is until

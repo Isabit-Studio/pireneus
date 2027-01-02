@@ -421,6 +421,40 @@ const void* gpu_readback(void)
     return gpu_driven_supported() ? backend->gpu_readback() : NULL;
 }
 
+int gpu_compute_supported(void)
+{
+    return backend && gpu_driven_supported() && backend->gpu_begin_compute; // no renderer, in a program that only bakes
+}
+
+int gpu_begin_compute(void)
+{
+    return gpu_compute_supported() && backend->gpu_begin_compute();
+}
+
+float gpu_end_compute(void)
+{
+    return backend->gpu_end_compute();
+}
+
+int gpu_read_buffer(GpuBuffer* buffer, size_t offset, void* out_data, size_t size)
+{
+    return buffer && size > 0 && gpu_compute_supported() && backend->gpu_read_buffer(buffer, offset, out_data, size);
+}
+
+int gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int count)
+{
+    return gpu_compute_supported() && gpu_raytracing_supported() && count > 0 && count <= GPU_MAX_STATIC_RAY_GEOMETRIES &&
+        backend->gpu_create_static_ray_scene(geometries, count);
+}
+
+void gpu_destroy_static_ray_scene(void)
+{
+    if (gpu_compute_supported())
+    {
+        backend->gpu_destroy_static_ray_scene();
+    }
+}
+
 // Clamped once here for every backend : Vulkan requires a non-negative scissor offset, and an
 // off-screen/inverted rectangle simply becomes an empty one (which clips everything).
 void set_scissor(int x, int y, int width, int height)

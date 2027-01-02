@@ -4,9 +4,9 @@
   and `src/scene/scene_lighting` (using the result, in the editor and in games).
 - Used by both [3D pipelines](3D-Rendering), and what Forward+ is meant to rely on.
 
-The baker computes on the CPU, on every core, by ray tracing the static geometry through a BVH (binned
-surface area heuristic). Path vertices sample one light each, picked in proportion to what it would give:
-a scene's dozens of lamps cost one shadow ray, not dozens.
+The baker path traces the static geometry, on the graphics card or on the CPU: see [What bakes](#what-bakes).
+Path vertices sample one light each, picked in proportion to what it would give: a scene's dozens of lamps
+cost one shadow ray, not dozens.
 
 | What | For | How |
 | --- | --- | --- |
@@ -18,16 +18,46 @@ a scene's dozens of lamps cost one shadow ray, not dozens.
 
 Everything is stored as irradiance / PI, the convention of the shaders' environment lighting.
 
+## What bakes
+
+After VRAD3, Valve's lightmapper for Source 2, which only runs on GPUs with ray tracing. Here the same bake
+runs on any computer, with the first of these that works (**Project Settings > Lighting > Bake with** asks for one):
+
+| `BakeDevice` | Rays | Needs |
+| --- | --- | --- |
+| `BAKE_DEVICE_RAYTRACING` | By the graphics card's ray tracing hardware, through inline ray queries (`lightmapper_rt.slang`) | DXR 1.1 or `VK_KHR_ray_query` |
+| `BAKE_DEVICE_COMPUTE` | The hardware's work, emulated by compute shaders: a stack going down the CPU's own BVH to its triangles (`lightmapper.slang`, the same source) | DirectX 12 or Vulkan, with the GPU-driven renderer's features |
+| `BAKE_DEVICE_CPU` | On every core, through a BVH (binned surface area heuristic) | Nothing: no renderer, any backend (Metal for now) |
+
+- The algorithm is the same for all three, function by function (`bake.c`, `lightmapper.slang`): the same charts,
+  the same sampling points. Their lightmaps only differ by a little noise.
+- What fails on the way (a shader, memory, a lost GPU) is done again with the next one down, with a message in the log.
+- The graphics card works in slices of about 30 ms between two frames (`bake_update()`), sized from how long
+  the last ones took: the editor stays usable, and no slice comes near the two seconds after which systems reset a GPU.
+- The first bake after a driver update waits for the driver to compile the shaders: a few seconds, of which up to
+  two freeze the editor.
+- The charts, denoising, sharpening, and occlusion culling stay on the CPU.
+
+The Bistro's interior (1 million triangles, 8 texels per meter, 256 samples, Ryzen 7 7800X3D and Radeon RX 6900 XT):
+
+| | Lightmaps | Whole bake |
+| --- | --- | --- |
+| Ray tracing hardware | 1.3 s | 4 s |
+| Emulated | 3.3 s | 6 s |
+| CPU | 63 s | 66 s |
+
 ## In the editor
 
 - **Lighting > Bake lighting** bakes the open scene, in the background, with its progress shown. The
   reflection probes are captured right after.
+- Right under it, **Crispness** and **Grain**: two optional effects of the [lightmaps' look](#the-look-smooth-crisp-a-little-dirty),
+  each with its strength, for the next bake. Both on by default. The same as in the project's settings.
 - **Lighting > Capture reflection probes** captures them alone.
 - **Lighting > Use baked lighting** and **Occlusion culling** turn each off, to compare.
 - The result is saved next to the scene, `Assets/Scenes/<scene>.bake`, and loaded with it.
-- Settings: **Project Settings > Lighting**: texels per meter, page size, samples, bounces, static sun
-  shadows, probe spacing (min and max), rays per probe, culling cell size. **Bake lightmaps** off lights
-  the static geometry with the probes too.
+- Settings: **Project Settings > Lighting**: what bakes, texels per meter, page size, samples, anti-aliasing
+  samples, crispness, grain, bounces, static sun shadows, probe spacing (min and max), rays per probe, culling
+  cell size. **Bake lightmaps** off lights the static geometry with the probes too.
 - **Object > Adaptive Probe Volume** chooses where the probes go: see [Volumes](#volumes).
 - **Lighting > Show probes** draws the probes, in the color of their light. Red: buried in geometry.
 - To check a bake (texel density, pages, what the probes give, where they are buried): the
@@ -115,10 +145,11 @@ Lighting scenarios (blending between several bakes), streaming, adjustment volum
   the file's hard edges and texture seams, whose normals stay within 37 degrees of their first
   triangle's. A plane projects such a chart without folding it. A vertex shared by two charts is
   duplicated: a model has a few more vertices than its file (a third more for the Bistro).
-- The baker turns each chart along its principal axis, then packs it. No padding: UVs run from the center
-  of a chart's first texel to that of its last, so filtering never reads another chart, and texels are
-  baked up to 1.5 texels from the triangles. A chart narrower than a texel one way is one texel that way
-  (a molding is a row, a bolt a single texel).
+- The baker turns each chart the way that takes the smallest rectangle, along one of its edges, then packs it. No
+  padding: UVs run from the center of a chart's first texel to that of its last, and bicubic filtering is kept within
+  the chart's rectangle, known for each vertex (`bake_object_lightmap_rects()`). Texels are baked up to three
+  texels from the triangles. A chart narrower than a texel one way is one texel that way (a molding is a row, a
+  bolt a single texel).
 - Each **submesh** gets its lightmap on one page (it's drawn with one texture). Parts are gathered onto
   pages first, then each page's charts are packed together, tallest first.
 - The Bistro (2.8 million triangles, 137,000 m²) at 4 texels per meter: about 500,000 charts, 5.5 million
@@ -127,11 +158,37 @@ Lighting scenarios (blending between several bakes), streaming, adjustment volum
 - That bake takes a minute and a half on a 16-thread CPU with 16 samples and probes every 2 m. Time grows
   with the samples and with the square of the density: start low, and raise them for the final bake.
 
+## The look: smooth, crisp, a little dirty
+
+Baked shadows with no trace of the texels' grid, contacts that stay sharp, and surfaces that aren't too clean:
+
+1. **Stochastic anti-aliasing**, when baking. Each sample starts from another random point of the texel
+   (an Owen-scrambled Sobol sequence), 1.5 texels wide: a shadow's edge is an average, not a staircase.
+   **Anti-aliasing samples** says how many of them look at the baked lights and the sun.
+2. **Bicubic filtering**, when rendering (**Quality > Lightmaps**, `Render3DQuality::lightmap_bicubic`), as
+   Half-Life 2 got in 2024. Bilinear filtering is creased along the texels, which draws a grid over soft shadows. A cubic B-spline isn't:
+   16 texels, in four bilinear reads.
+3. **Crispness** (optional: `BakeSettings::sharpness_enabled`, `sharpness`), in the lightmaps themselves. A B-spline blurs: 1 makes up for it, more
+   makes shadows and contacts crisper. The halo it gives is limited. 1.25 by default.
+4. **Grain** (optional: `BakeSettings::grain_enabled`, `grain`): a light noise left on purpose, partly each texel's own, partly a few texels
+   wide. It multiplies the light, so it shows in the shade as in the light, and it roughens the sun's penumbras.
+   5 % by default; 0 for none.
+
+Worked out on slanted shadow edges: they stray from a straight line by 0.01 texel, against 0.05 to 0.06 with
+one-texel-wide samples and bilinear filtering.
+
+- Crispness and grain are baked in: bake again after turning them on or off, or changing them. Bicubic filtering isn't.
+- Without crispness, bicubic filtering leaves shadows softer than they were gathered.
+- The sun's shadows, in the pages' alpha, go a little below 0 and above 1 along their edges: that's what keeps those
+  straight. Clamp them after filtering, not before.
+
 ## Noise
 
 - The lightmaps' indirect light is **denoised** (an edge-avoiding a-trous filter, guided by each texel's
-  variance, normal and position): 16 to 32 samples are often enough. The baked lights' own shadows aren't
+  variance, normal and position): on the CPU, 16 to 32 samples are often enough. The baked lights' own shadows aren't
   filtered, and stay sharp.
+- A sample that starts inside other geometry (the floor under a wall) doesn't count, and a texel that only has such
+  ones takes its neighbors' light: no dark lines along the walls.
 - A single ray that makes most of a texel's light (a firefly) is limited: a very low sample count is a
   little darker than a high one.
 
@@ -177,6 +234,8 @@ shadows included; what moves gets it from the probes.
 - An object's baked data is found by its name's hash (`bake_key()`).
 - A lightmap only applies if the mesh still has the same vertex count. After editing a mesh, bake again.
 - Files from before model lightmaps (`PIRBAKE1`) are still read: their lightmaps, without sun shadows.
+- Files from before the bicubic filtering (`PIRBAKE1` to `PIRBAKE3`) don't have the charts' rectangles: it may bleed from a
+  chart to the next one, until the next bake.
 - Files from before the adaptive probe volume (`PIRBAKE1`, `PIRBAKE2`) lose their probes, and with them the
   use of the sun's baked shadows, until the next bake. Their lightmaps still work.
 - Occlusion culling only hides objects from the camera: their shadows are still drawn. It adds to the
@@ -186,11 +245,13 @@ shadows included; what moves gets it from the probes.
 
 ```c
 BakeJob* job = bake_start(meshes, mesh_count, lights, light_count, volumes, volume_count, &settings);  // copies its inputs
-float progress = bake_progress(job, &stage);
+bake_update(job);                             // every frame, before begin_frame() : the graphics card's work
+float progress = bake_progress(job, &stage);  // and bake_device(job) : what it runs on
 BakeResult* result = bake_finish(job);        // when bake_done(job) ; NULL if cancelled
 bake_save(result, path);                      // and bake_load(path)
 
-bake_object_lightmap(result, key, vertex_count, &uvs, &part_pages, &part_count); // + bake_page_pixels()
+bake_object_lightmap(result, bake_find_object(result, key), vertex_count, &uvs, &part_pages, &part_count); // + bake_page_pixels()
+bake_object_lightmap_rects(result, object);   // what bicubic filtering may read, for Render3DLightmap::rects
 bake_sun_shadows(result, direction);          // whether the sun's static shadows are in, and where it was
 bake_probe_volume(result, &volume);           // the GPU buffer's contents and layout
 bake_probe_layout(result, probes, &probe_count, bricks, &brick_count); // where they are, to show them

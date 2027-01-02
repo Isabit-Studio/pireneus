@@ -66,6 +66,11 @@ static void frame(void)
     int window_height = 0;
     get_window_size(&window_width, &window_height);
 
+    if (editing)
+    {
+        lighting_advance_bake(); // minimized too
+    }
+
     if (window_width <= 0 || window_height <= 0)
     {
         return;

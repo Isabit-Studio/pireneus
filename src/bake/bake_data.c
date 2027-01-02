@@ -38,6 +38,7 @@ void bake_free(BakeResult* result)
     for (int i = 0; i < result->object_count; i++)
     {
         SDL_free(result->objects[i].uvs);
+        SDL_free(result->objects[i].rects);
         SDL_free(result->objects[i].part_pages);
     }
 
@@ -139,6 +140,11 @@ int bake_object_lightmap(const BakeResult* result, int i, int vertex_count, cons
     *out_part_pages = result->objects[i].part_pages;
     *out_part_count = result->objects[i].part_count;
     return 1;
+}
+
+const uint16_t* bake_object_lightmap_rects(const BakeResult* result, int i)
+{
+    return i >= 0 && i < result->object_count ? result->objects[i].rects : NULL;
 }
 
 int bake_sun_shadows(const BakeResult* result, float out_direction[3])
@@ -246,6 +252,7 @@ BakeResult* bake_from_compiled(void* blob, size_t size)
         entry->part_count = objects[i].part_count;
         entry->part_pages = objects[i].part_count > 0 ? (int*)(bytes + objects[i].part_pages_offset) : NULL;
         entry->uvs = objects[i].part_count > 0 ? (float*)(bytes + objects[i].uvs_offset) : NULL;
+        entry->rects = objects[i].rects_offset > 0 ? (uint16_t*)(bytes + objects[i].rects_offset) : NULL;
     }
 
     return result;

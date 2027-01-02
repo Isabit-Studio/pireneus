@@ -169,7 +169,7 @@ through the lights of its cluster.
   - the two strongest blend, and fall back to the sky.
 - **Diffuse light from afar**, in this order:
   1. realtime GI;
-  2. the object's lightmap;
+  2. the object's lightmap, with [bicubic filtering](Baked-Lighting#the-look-smooth-crisp-a-little-dirty);
   3. the baked probe volume;
   4. the environment's spherical harmonics.
 

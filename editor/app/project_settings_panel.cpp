@@ -68,6 +68,34 @@ static void draw_collision_matrix(ProjectSettings* settings, bool* changed)
     ImGui::EndTable();
 }
 
+// One of the lightmaps' optional effects : whether the next bake has it, and how strong.
+static bool draw_bake_effect(const char* label, int* enabled, float* strength, float max, const char* format, const char* tooltip)
+{
+    ImGui::PushID(label);
+    bool on = *enabled != 0;
+    bool changed = ImGui::Checkbox(label, &on);
+    ImGui::SetItemTooltip("%s", tooltip);
+    *enabled = on;
+
+    ImGui::SameLine(ImGui::GetCursorStartPos().x + ImGui::GetFontSize() * 9.0f);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
+    ImGui::BeginDisabled(!on);
+    changed |= ImGui::SliderFloat("##strength", strength, 0.0f, max, format);
+    ImGui::EndDisabled();
+    ImGui::PopID();
+    return changed;
+}
+
+bool editor_draw_bake_effects(BakeSettings* bake)
+{
+    bool changed = draw_bake_effect("Crispness", &bake->sharpness_enabled, &bake->sharpness, 3.0f, "%.2f",
+        "Crisper shadows and contacts. 1 : makes up for the softness of the bicubic filtering (Quality > Lightmaps) ; beyond : crisper.\n"
+        "Part of the lightmaps : bake again after a change");
+    changed |= draw_bake_effect("Grain", &bake->grain_enabled, &bake->grain, 0.2f, "%.3f",
+        "A light noise left in the lighting, for surfaces that look less clean.\nPart of the lightmaps : bake again after a change");
+    return changed;
+}
+
 void editor_draw_project_settings(bool* open)
 {
     ImGui::SetNextWindowSize(ImVec2(560, 560), ImGuiCond_FirstUseEver);
@@ -278,6 +306,11 @@ void editor_draw_project_settings(bool* open)
 
             if (s->render_path != RENDER_PATH_2D)
             {
+                ImGui::SeparatorText("Lightmaps");
+                bool bicubic = q->lightmap_bicubic != 0;
+                if (ImGui::Checkbox("Bicubic filtering", &bicubic)) { q->lightmap_bicubic = bicubic; quality_changed = true; }
+                ImGui::SetItemTooltip("Baked shadows with smooth edges : the grid of the lightmaps' texels doesn't show");
+
                 ImGui::SeparatorText("Culling");
                 bool gpu_driven = q->gpu_driven != 0;
                 bool gpu_occlusion = q->gpu_occlusion_culling != 0;
@@ -348,6 +381,17 @@ void editor_draw_project_settings(bool* open)
             BakeSettings* b = &editor_project.bake;
             ImGui::TextWrapped("Baked with Lighting > Bake lighting : lightmaps on the static meshes and models, probes for the rest, occlusion culling. "
                 "Lights in Baked mode are then no longer drawn.");
+            static const char* const devices[] = { "Auto", "GPU, ray tracing hardware", "GPU, emulated ray tracing", "CPU" };
+            int device = (int)b->device;
+
+            if (ImGui::Combo("Bake with", &device, devices, 4))
+            {
+                b->device = (BakeDevice)device;
+                changed = true;
+            }
+
+            ImGui::SetItemTooltip("Auto : the fastest this computer has. What can't be used is replaced by the next one :\n"
+                "the graphics card's ray tracing, the same done by compute shaders, then the processor. The lighting is the same with all three");
             ImGui::SeparatorText("Lightmaps");
             bool lightmaps = b->lightmaps != 0;
 
@@ -370,6 +414,11 @@ void editor_draw_project_settings(bool* open)
             }
 
             changed |= ImGui::SliderInt("Samples", &b->samples, 8, 1024);
+            ImGui::SetItemTooltip("Rays per texel : less noise, for the indirect light most of all");
+            changed |= ImGui::SliderInt("Anti-aliasing samples", &b->aa_samples, 1, 256);
+            ImGui::SetItemTooltip("How many of them, each from a random point of the texel, also look at the baked lights and the sun :\n"
+                "what smooths the edges of their shadows");
+            changed |= editor_draw_bake_effects(b);
             bool sun_shadows = b->sun_shadows != 0;
 
             if (ImGui::Checkbox("Static sun shadows", &sun_shadows))

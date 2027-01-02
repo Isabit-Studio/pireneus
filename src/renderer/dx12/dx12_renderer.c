@@ -254,7 +254,12 @@ static ID3D12Resource* tlas_buffers[FRAME_COUNT];
 static ID3D12Resource* tlas_instances[FRAME_COUNT];
 static void* tlas_instances_mapped[FRAME_COUNT];
 static ID3D12Resource* tlas_scratch;
-static UINT tlas_srv_base;        // FRAME_COUNT consecutive descriptors
+static UINT tlas_srv_base;        // FRAME_COUNT consecutive descriptors, then the static scene's
+
+// Compute work outside frames (the end of gpu.h) : the list gpu_dispatch() and gpu_buffer_barrier() record
+// into, NULL for the frame's.
+static ID3D12GraphicsCommandList* compute_list;
+static ID3D12Resource* static_structures[GPU_MAX_STATIC_RAY_GEOMETRIES + 1]; // the ray scene's, its top level last
 
 // The attachments of the current gpu_begin_pass(), transitioned back by gpu_end_pass().
 static Texture* gpu_pass_colors[GPU_MAX_COLOR_TARGETS];
@@ -656,7 +661,7 @@ static int create_gpu_root_signature(void)
 {
     D3D12_DESCRIPTOR_RANGE texture_range = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 1, 0 };
     D3D12_DESCRIPTOR_RANGE buffer_range = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 2, 0 };
-    D3D12_DESCRIPTOR_RANGE tlas_range = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, FRAME_COUNT, 0, 3, 0 };
+    D3D12_DESCRIPTOR_RANGE tlas_range = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, FRAME_COUNT + 1, 0, 3, 0 }; // GPU_STATIC_RAY_SCENE last
     D3D12_DESCRIPTOR_RANGE ms_texture_range = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 4, 0 };
 
     D3D12_DESCRIPTOR_RANGE storage_range = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, GPU_MAX_STORAGE_BUFFERS, 0, 5, 0 };
@@ -1079,14 +1084,22 @@ static ID3D12GraphicsCommandList* upload_commands(void)
     return upload_command_list;
 }
 
-static void submit_uploads(void)
+static void print_debug_messages(void);
+
+// 0 : what was recorded isn't valid, nothing was submitted.
+static int submit_uploads(void)
 {
     if (!uploads_recording)
     {
-        return;
+        return 1;
     }
 
-    ID3D12GraphicsCommandList_Close(upload_command_list);
+    if (FAILED(ID3D12GraphicsCommandList_Close(upload_command_list)))
+    {
+        print_debug_messages();
+        uploads_recording = 0;
+        return 0;
+    }
 
     ID3D12CommandList* lists[] = { (ID3D12CommandList*)upload_command_list };
     ID3D12CommandQueue_ExecuteCommandLists(command_queue, 1, lists);
@@ -1094,6 +1107,7 @@ static void submit_uploads(void)
     upload_batches[current_upload_batch].fence_value = signal_fence();
     current_upload_batch = (current_upload_batch + 1) % UPLOAD_BATCH_COUNT;
     uploads_recording = 0;
+    return 1;
 }
 
 static ID3D12Resource* create_upload_buffer(D3D12_HEAP_TYPE heap, UINT64 size, void** out_mapped);
@@ -1684,6 +1698,19 @@ static void create_driven_resources(void)
     }
 }
 
+// Where shaders find a top-level structure, g_tlas[slot]. NULL : a scene without anything.
+static void write_tlas_srv(UINT slot, ID3D12Resource* structure)
+{
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc = {
+        .Format = DXGI_FORMAT_UNKNOWN,
+        .ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .RaytracingAccelerationStructure.Location = structure ? ID3D12Resource_GetGPUVirtualAddress(structure) : 0
+    };
+
+    ID3D12Device_CreateShaderResourceView(device, NULL, &srv_desc, srv_cpu_handle(tlas_srv_base + slot));
+}
+
 static void create_ray_tracing_resources(void)
 {
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options = { 0 };
@@ -1736,30 +1763,18 @@ static void create_ray_tracing_resources(void)
             return;
         }
 
-        D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc = {
-            .Format = DXGI_FORMAT_UNKNOWN,
-            .ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
-            .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-            .RaytracingAccelerationStructure.Location = ID3D12Resource_GetGPUVirtualAddress(tlas_buffers[i])
-        };
-
-        // Consecutive in the heap : the root signature's table covers them both.
-        UINT index = allocate_srv_index();
-
-        if (i == 0)
-        {
-            tlas_srv_base = index;
-        }
-        else if (index != tlas_srv_base + i)
-        {
-            printf("The Direct3D 12 acceleration structures' descriptors aren't contiguous : ray tracing is unavailable.\n");
-            ID3D12Device5_Release(rt_device);
-            rt_device = NULL;
-            return;
-        }
-
-        ID3D12Device_CreateShaderResourceView(device, NULL, &srv_desc, srv_cpu_handle(index));
     }
+
+    // Consecutive in the heap, reserved for good : the root signature's table covers them all.
+    tlas_srv_base = next_srv_index;
+    next_srv_index += FRAME_COUNT + 1;
+
+    for (UINT i = 0; i < FRAME_COUNT; i++)
+    {
+        write_tlas_srv(i, tlas_buffers[i]);
+    }
+
+    write_tlas_srv(GPU_STATIC_RAY_SCENE, NULL);
 }
 
 int dx12_create_renderer(Window* target_window)
@@ -2190,7 +2205,7 @@ void dx12_wait_renderer_idle(void)
     }
 }
 
-static void print_debug_messages(void);
+void dx12_gpu_destroy_static_ray_scene(void);
 
 void dx12_destroy_renderer(void)
 {
@@ -2198,6 +2213,7 @@ void dx12_destroy_renderer(void)
 
     frame_recording = 0;
     dx12_wait_renderer_idle();
+    dx12_gpu_destroy_static_ray_scene();
     destroy_uploads();
 
     ID3D12Resource_Release(built_in_white_texture.resource);
@@ -3146,6 +3162,12 @@ uint32_t dx12_gpu_storage_index(GpuBuffer* buffer)
     return buffer->storage_index;
 }
 
+// The list compute work goes to : the frame's, or the one gpu_begin_compute() opened.
+static ID3D12GraphicsCommandList* work_list(void)
+{
+    return compute_list ? compute_list : command_list;
+}
+
 static void transition_storage(GpuBuffer* buffer, D3D12_RESOURCE_STATES state)
 {
     D3D12_RESOURCE_STATES before = buffer->state_frame == recorded_frames ? buffer->state : D3D12_RESOURCE_STATE_COMMON;
@@ -3157,7 +3179,7 @@ static void transition_storage(GpuBuffer* buffer, D3D12_RESOURCE_STATES state)
     {
         if (state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
         {
-            uav_barrier(command_list, buffer->resource);
+            uav_barrier(work_list(), buffer->resource);
         }
 
         return;
@@ -3169,7 +3191,7 @@ static void transition_storage(GpuBuffer* buffer, D3D12_RESOURCE_STATES state)
     barrier.Transition.StateBefore = before;
     barrier.Transition.StateAfter = state;
     barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    ID3D12GraphicsCommandList_ResourceBarrier(command_list, 1, &barrier);
+    ID3D12GraphicsCommandList_ResourceBarrier(work_list(), 1, &barrier);
 }
 
 void dx12_gpu_buffer_barrier(GpuBuffer* buffer, GpuBufferUse use)
@@ -3211,18 +3233,26 @@ GpuPipeline* dx12_gpu_create_compute_pipeline(const char* compute_shader)
 
 void dx12_gpu_dispatch(GpuPipeline* pipeline, const void* constants, int size, int groups_x, int groups_y)
 {
+    ID3D12GraphicsCommandList* list = work_list();
+
     // Compute has a root signature and root arguments of its own : the graphics ones are left as they are.
-    ID3D12GraphicsCommandList_SetPipelineState(command_list, pipeline->state);
-    ID3D12GraphicsCommandList_SetComputeRootSignature(command_list, gpu_root_signature);
-    ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(command_list, 0, (UINT)size / 4, constants, 0);
-    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(command_list, 1, srv_gpu_handle(0));
-    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(command_list, 2, srv_gpu_handle(0));
-    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(command_list, 4, srv_gpu_handle(0));
-    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(command_list, 5, srv_gpu_handle(storage_uav_base));
-    ID3D12GraphicsCommandList_Dispatch(command_list, (UINT)groups_x, (UINT)groups_y, 1);
+    ID3D12GraphicsCommandList_SetPipelineState(list, pipeline->state);
+    ID3D12GraphicsCommandList_SetComputeRootSignature(list, gpu_root_signature);
+    ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(list, 0, (UINT)size / 4, constants, 0);
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(list, 1, srv_gpu_handle(0));
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(list, 2, srv_gpu_handle(0));
+
+    if (rt_device)
+    {
+        ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(list, 3, srv_gpu_handle(tlas_srv_base));
+    }
+
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(list, 4, srv_gpu_handle(0));
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(list, 5, srv_gpu_handle(storage_uav_base));
+    ID3D12GraphicsCommandList_Dispatch(list, (UINT)groups_x, (UINT)groups_y, 1);
 
     // Back to the window's 2D pipeline, as gpu_end_pass() leaves it.
-    ID3D12GraphicsCommandList_SetPipelineState(command_list, pipeline_state);
+    ID3D12GraphicsCommandList_SetPipelineState(list, pipeline_state);
 }
 
 void dx12_gpu_draw_indexed_indirect(Mesh* mesh, GpuBuffer* commands, size_t offset, int count)
@@ -3246,6 +3276,49 @@ const void* dx12_gpu_readback(void)
 int dx12_gpu_raytracing_supported(void)
 {
     return rt_device != NULL;
+}
+
+// Builds an acceleration structure, ahead of the next frame. NULL if there's no memory for it.
+static ID3D12Resource* build_structure(const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS* inputs)
+{
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = { 0 };
+    ID3D12Device5_GetRaytracingAccelerationStructurePrebuildInfo(rt_device, inputs, &info);
+
+    ID3D12Resource* result = create_uav_buffer(info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    ID3D12Resource* scratch = create_uav_buffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON);
+
+    if (!result || !scratch)
+    {
+        printf("Could not allocate a Direct3D 12 acceleration structure.\n");
+
+        if (result)
+        {
+            ID3D12Resource_Release(result);
+        }
+
+        if (scratch)
+        {
+            ID3D12Resource_Release(scratch);
+        }
+
+        return NULL;
+    }
+
+    ID3D12GraphicsCommandList4* list = NULL;
+    ID3D12GraphicsCommandList_QueryInterface(upload_commands(), &IID_ID3D12GraphicsCommandList4, (void**)&list);
+
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {
+        .DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(result),
+        .Inputs = *inputs,
+        .ScratchAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(scratch)
+    };
+
+    ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(list, &build, 0, NULL);
+    uav_barrier(upload_command_list, result);
+    ID3D12GraphicsCommandList4_Release(list);
+    retire(scratch, NULL, MAX_TEXTURES, -1);
+
+    return result;
 }
 
 // The structure for this range of the mesh's triangles, built the first time it's needed. NULL : not yet.
@@ -3298,31 +3371,12 @@ static const Blas* ensure_blas(Mesh* mesh, UINT first_index, UINT index_count)
         .pGeometryDescs = &geometry
     };
 
-    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = { 0 };
-    ID3D12Device5_GetRaytracingAccelerationStructurePrebuildInfo(rt_device, &inputs, &info);
+    ID3D12Resource* result = build_structure(&inputs);
 
-    ID3D12Resource* result = create_uav_buffer(info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-    ID3D12Resource* scratch = create_uav_buffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON);
-
-    if (!result || !scratch)
+    if (!result)
     {
-        printf("Could not allocate a Direct3D 12 acceleration structure.\n");
         return NULL;
     }
-
-    ID3D12GraphicsCommandList4* list = NULL;
-    ID3D12GraphicsCommandList_QueryInterface(upload_commands(), &IID_ID3D12GraphicsCommandList4, (void**)&list);
-
-    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {
-        .DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(result),
-        .Inputs = inputs,
-        .ScratchAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(scratch)
-    };
-
-    ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(list, &build, 0, NULL);
-    uav_barrier(upload_command_list, result);
-    ID3D12GraphicsCommandList4_Release(list);
-    retire(scratch, NULL, MAX_TEXTURES, -1);
 
     mesh->blas = SDL_realloc(mesh->blas, sizeof(Blas) * (size_t)(mesh->blas_count + 1));
     Blas* blas = &mesh->blas[mesh->blas_count++];
@@ -3381,6 +3435,204 @@ uint32_t dx12_gpu_build_ray_scene(const GpuRayInstance* instances, int count)
     return frame_index;
 }
 
+// --- Compute work outside frames (the end of gpu.h) ---
+
+int dx12_gpu_begin_compute(void)
+{
+    if (compute_list)
+    {
+        return 0;
+    }
+
+    // The frames and uploads before : not to be counted, and a list of its own.
+    dx12_wait_renderer_idle();
+
+    ID3D12DescriptorHeap* heaps[] = { srv_heap };
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(upload_commands(), 1, heaps);
+
+    // Another list : storage buffers are back to COMMON (transition_storage()).
+    compute_list = upload_command_list;
+    recorded_frames++;
+
+    return 1;
+}
+
+float dx12_gpu_end_compute(void)
+{
+    compute_list = NULL;
+    recorded_frames++;
+
+    Uint64 start = SDL_GetPerformanceCounter();
+
+    if (!submit_uploads())
+    {
+        return -1.0f;
+    }
+
+    dx12_wait_renderer_idle();
+
+    if (FAILED(ID3D12Device_GetDeviceRemovedReason(device)))
+    {
+        print_debug_messages();
+        printf("The GPU was lost during a computation (0x%08lx).\n", (unsigned long)ID3D12Device_GetDeviceRemovedReason(device));
+        return -1.0f;
+    }
+
+    return (float)((double)(SDL_GetPerformanceCounter() - start) * 1000.0 / (double)SDL_GetPerformanceFrequency());
+}
+
+int dx12_gpu_read_buffer(GpuBuffer* buffer, size_t offset, void* out_data, size_t size)
+{
+    D3D12_HEAP_PROPERTIES readback_heap = { .Type = D3D12_HEAP_TYPE_READBACK };
+    D3D12_RESOURCE_DESC desc = {
+        .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+        .Width = size,
+        .Height = 1,
+        .DepthOrArraySize = 1,
+        .MipLevels = 1,
+        .Format = DXGI_FORMAT_UNKNOWN,
+        .SampleDesc.Count = 1,
+        .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR
+    };
+
+    ID3D12Resource* readback = NULL;
+
+    if (FAILED(ID3D12Device_CreateCommittedResource(device, &readback_heap, D3D12_HEAP_FLAG_NONE, &desc,
+        D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&readback)))
+    {
+        return 0;
+    }
+
+    // Buffers in COMMON are promoted to COPY_SOURCE by the copy itself.
+    ID3D12GraphicsCommandList_CopyBufferRegion(upload_commands(), readback, 0, buffer->resource, offset, size);
+    dx12_wait_renderer_idle();
+
+    D3D12_RANGE read_range = { 0, size };
+    D3D12_RANGE no_write = { 0, 0 };
+    void* mapped = NULL;
+    int read = SUCCEEDED(ID3D12Resource_Map(readback, 0, &read_range, &mapped)) && SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(device));
+
+    if (read)
+    {
+        SDL_memcpy(out_data, mapped, size);
+        ID3D12Resource_Unmap(readback, 0, &no_write);
+    }
+
+    ID3D12Resource_Release(readback);
+
+    return read;
+}
+
+void dx12_gpu_destroy_static_ray_scene(void)
+{
+    if (!static_structures[GPU_MAX_STATIC_RAY_GEOMETRIES])
+    {
+        return;
+    }
+
+    dx12_wait_renderer_idle();
+    write_tlas_srv(GPU_STATIC_RAY_SCENE, NULL);
+
+    for (int i = 0; i <= GPU_MAX_STATIC_RAY_GEOMETRIES; i++)
+    {
+        if (static_structures[i])
+        {
+            ID3D12Resource_Release(static_structures[i]);
+            static_structures[i] = NULL;
+        }
+    }
+}
+
+int dx12_gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int count)
+{
+    dx12_gpu_destroy_static_ray_scene();
+
+    D3D12_RAYTRACING_INSTANCE_DESC instances[GPU_MAX_STATIC_RAY_GEOMETRIES] = { 0 };
+    ID3D12Resource* structures[GPU_MAX_STATIC_RAY_GEOMETRIES + 1] = { 0 };
+    int built = 1;
+
+    for (int i = 0; i < count && built; i++)
+    {
+        instances[i].Transform[0][0] = instances[i].Transform[1][1] = instances[i].Transform[2][2] = 1.0f;
+        instances[i].InstanceID = (UINT)i;
+        instances[i].InstanceMask = geometries[i].mask & 0xFF;
+        instances[i].Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
+
+        if (geometries[i].triangle_count <= 0)
+        {
+            continue;
+        }
+
+        ID3D12Resource* positions = create_device_buffer(geometries[i].positions, (UINT64)geometries[i].triangle_count * sizeof(float) * 9);
+
+        if (!positions)
+        {
+            built = 0;
+            break;
+        }
+
+        D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
+            .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+            .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+            .Triangles = {
+                .IndexFormat = DXGI_FORMAT_UNKNOWN,
+                .VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
+                .VertexCount = (UINT)geometries[i].triangle_count * 3,
+                .VertexBuffer = { ID3D12Resource_GetGPUVirtualAddress(positions), sizeof(float) * 3 }
+            }
+        };
+
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
+            .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+            .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+            .NumDescs = 1,
+            .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+            .pGeometryDescs = &geometry
+        };
+
+        structures[i] = build_structure(&inputs);
+        dx12_wait_renderer_idle(); // one at a time : it may be long
+        ID3D12Resource_Release(positions);
+        built = structures[i] != NULL;
+        instances[i].AccelerationStructure = built ? ID3D12Resource_GetGPUVirtualAddress(structures[i]) : 0;
+    }
+
+    ID3D12Resource* instance_buffer = built ? create_filled_upload_buffer(instances, sizeof(instances)) : NULL;
+
+    if (instance_buffer)
+    {
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
+            .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+            .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+            .NumDescs = (UINT)count,
+            .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+            .InstanceDescs = ID3D12Resource_GetGPUVirtualAddress(instance_buffer)
+        };
+
+        structures[GPU_MAX_STATIC_RAY_GEOMETRIES] = build_structure(&inputs);
+        dx12_wait_renderer_idle();
+        ID3D12Resource_Release(instance_buffer);
+    }
+
+    if (!structures[GPU_MAX_STATIC_RAY_GEOMETRIES])
+    {
+        for (int i = 0; i < count; i++)
+        {
+            if (structures[i])
+            {
+                ID3D12Resource_Release(structures[i]);
+            }
+        }
+
+        return 0;
+    }
+
+    SDL_memcpy(static_structures, structures, sizeof(static_structures));
+    write_tlas_srv(GPU_STATIC_RAY_SCENE, structures[GPU_MAX_STATIC_RAY_GEOMETRIES]);
+
+    return 1;
+}
+
 static const RendererBackend dx12_backend = {
     .create_renderer = dx12_create_renderer,
     .destroy_renderer = dx12_destroy_renderer,
@@ -3432,7 +3684,12 @@ static const RendererBackend dx12_backend = {
     .gpu_dispatch = dx12_gpu_dispatch,
     .gpu_draw_indexed_indirect = dx12_gpu_draw_indexed_indirect,
     .gpu_request_readback = dx12_gpu_request_readback,
-    .gpu_readback = dx12_gpu_readback
+    .gpu_readback = dx12_gpu_readback,
+    .gpu_begin_compute = dx12_gpu_begin_compute,
+    .gpu_end_compute = dx12_gpu_end_compute,
+    .gpu_read_buffer = dx12_gpu_read_buffer,
+    .gpu_create_static_ray_scene = dx12_gpu_create_static_ray_scene,
+    .gpu_destroy_static_ray_scene = dx12_gpu_destroy_static_ray_scene
 };
 
 const RendererBackend* dx12_get_backend(void)

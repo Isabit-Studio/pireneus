@@ -748,6 +748,14 @@ static void continue_capture(void)
     editor_set_status("Captured %d reflection probe%s.", capture_count, capture_count == 1 ? "" : "s");
 }
 
+void lighting_advance_bake(void)
+{
+    if (job)
+    {
+        bake_update(job);
+    }
+}
+
 void lighting_update(void)
 {
     if (capturing)
@@ -776,7 +784,9 @@ void lighting_update(void)
 
     if (ImGui::Begin("Baking", NULL, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking))
     {
+        static const char* const devices[] = { "", "GPU, ray tracing", "GPU, emulated ray tracing", "CPU" };
         ImGui::Text("%s : %s", job_scene, stage);
+        ImGui::TextDisabled("%s", devices[bake_device(job)]);
         char label[32];
         SDL_snprintf(label, sizeof(label), "%d %%", (int)(progress * 100.0f));
         ImGui::ProgressBar(progress, ImVec2(-1.0f, 0.0f), label);
@@ -802,6 +812,17 @@ void lighting_draw_menu(void)
     }
 
     ImGui::SetItemTooltip("Lightmaps for the editable meshes, the probe volume, occlusion culling, then the reflection probes");
+
+    // What the next bake gives the lightmaps, next to what starts it : the menu stays open.
+    ImGui::BeginDisabled(!editor_project.bake.lightmaps);
+
+    if (editor_draw_bake_effects(&editor_project.bake))
+    {
+        editor_save_project();
+    }
+
+    ImGui::EndDisabled();
+    ImGui::Separator();
 
     if (ImGui::MenuItem("Capture reflection probes", NULL, false, !job && !capturing && !editor_is_playing()))
     {

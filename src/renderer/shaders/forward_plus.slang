@@ -22,6 +22,7 @@ struct ForwardVaryings
     centroid float2 uv : TEXCOORD4;
     centroid float2 lightmap_uv : TEXCOORD5;
     nointerpolation uint draw : TEXCOORD6;
+    nointerpolation uint2 lightmap_rect : TEXCOORD7;
 };
 
 [shader("vertex")]
@@ -39,6 +40,7 @@ ForwardVaryings fpForwardVs(uint vertex_id : SV_VertexID, uint instance_id : SV_
     output.color = vertex.color;
     output.uv = vertex.uv * instance.uv_transform.xy + instance.uv_transform.zw;
     output.lightmap_uv = instance.lightmap.z != 0u ? load_lightmap_uv(instance, vertex_id) : float2(0.0, 0.0);
+    output.lightmap_rect = load_lightmap_rect(instance, vertex_id);
     output.draw = draw_index(instance_id);
     return output;
 }
@@ -84,6 +86,7 @@ ForwardSurface forward_surface(Frame frame, Instance instance, ForwardVaryings i
     surface_input.uv_ddx = ddx(input.uv);
     surface_input.uv_ddy = ddy(input.uv);
     surface_input.lightmap_uv = input.lightmap_uv;
+    surface_input.lightmap_rect = input.lightmap_rect;
 
     float3 view_vector = frame.camera_position.xyz - input.world;
 

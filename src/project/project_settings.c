@@ -92,6 +92,7 @@ void project_apply_quality_preset(ProjectSettings* settings, QualityPreset prese
     q->volumetrics_enabled = preset != QUALITY_LOW;
     q->volumetric_steps = preset == QUALITY_ULTRA ? 48 : preset == QUALITY_HIGH ? 24 : 16;
     q->volumetric_local_lights = preset == QUALITY_HIGH || preset == QUALITY_ULTRA;
+    q->lightmap_bicubic = 1; // three more texture reads : nothing next to what it does for the shadows
 
     // Realtime GI : Deferred+'s, from High up (where the GPU traces rays) ; Forward+ relies on the bake.
     q->gi_enabled = deferred && (preset == QUALITY_HIGH || preset == QUALITY_ULTRA);

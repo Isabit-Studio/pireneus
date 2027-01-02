@@ -8,6 +8,7 @@
 typedef struct
 {
     GpuBuffer* uvs;              // NULL : not made yet
+    GpuBuffer* rects;
     Render3DLightmap* lightmaps; // per part ; a NULL texture for parts without one
 } ObjectLightmap;
 
@@ -32,6 +33,7 @@ static void release(void)
     for (int i = 0; i < lightmap_count; i++)
     {
         gpu_destroy_buffer(lightmaps[i].uvs);
+        gpu_destroy_buffer(lightmaps[i].rects);
         SDL_free(lightmaps[i].lightmaps);
     }
 
@@ -169,7 +171,9 @@ static const Render3DLightmap* find_lightmap(int id, int vertex_count, int part)
 
     if (!lightmap->uvs)
     {
+        const uint16_t* rects = bake_object_lightmap_rects(current.bake, id);
         lightmap->uvs = gpu_create_buffer(uvs, sizeof(float) * 2 * (size_t)vertex_count);
+        lightmap->rects = rects ? gpu_create_buffer(rects, sizeof(uint16_t) * 4 * (size_t)vertex_count) : NULL;
         lightmap->lightmaps = SDL_calloc((size_t)part_count, sizeof(Render3DLightmap));
 
         for (int p = 0; p < part_count; p++)
@@ -178,6 +182,7 @@ static const Render3DLightmap* find_lightmap(int id, int vertex_count, int part)
             {
                 lightmap->lightmaps[p].texture = current.pages[part_pages[p]];
                 lightmap->lightmaps[p].uvs = lightmap->uvs;
+                lightmap->lightmaps[p].rects = lightmap->rects;
                 lightmap->lightmaps[p].scale_offset[0] = 1.0f;
                 lightmap->lightmaps[p].scale_offset[1] = 1.0f;
             }

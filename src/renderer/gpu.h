@@ -251,7 +251,7 @@ typedef enum
 // What the buffer is used for from now on, waiting for its previous use to be done. Outside passes.
 void gpu_buffer_barrier(GpuBuffer* buffer, GpuBufferUse use);
 
-GpuPipeline* gpu_create_compute_pipeline(const char* compute_shader); // NULL on failure
+GpuPipeline* gpu_create_compute_pipeline(const char* compute_shader); // NULL on failure. From any thread.
 
 // Runs a compute pipeline over that many thread groups, with its push constants. Outside passes, between
 // begin_frame() and the first draw into the window.
@@ -279,6 +279,40 @@ void gpu_draw_indexed_indirect(Mesh* mesh, GpuBuffer* commands, size_t offset, i
 #define GPU_MAX_READBACK 256 // bytes
 void gpu_request_readback(GpuBuffer* buffer, size_t size);
 const void* gpu_readback(void);
+
+// --- Compute work outside frames -------------------------------------------------------------------
+//
+// For long computations that no frame depends on (the lightmapper) : lists of dispatches submitted and waited
+// for on their own, between an end_frame() and the next begin_frame(), even if no frame is drawn (a minimized
+// window). Where gpu_compute_supported() says so ; it takes what GPU-driven rendering does.
+
+int gpu_compute_supported(void);
+
+// Until gpu_end_compute(), gpu_buffer_barrier() and gpu_dispatch() are recorded there ; nothing else of this
+// header may be called in between. 0 on failure.
+int gpu_begin_compute(void);
+
+// Runs what was recorded and waits for it. Keep each list well under a second : systems reset a GPU that
+// doesn't answer for two. Returns how long it took, in milliseconds ; < 0 if the GPU was lost.
+float gpu_end_compute(void);
+
+// Copies `size` bytes of a storage buffer, from byte `offset` (both multiples of 4), and waits for them.
+int gpu_read_buffer(GpuBuffer* buffer, size_t offset, void* out_data, size_t size);
+
+// A ray scene of its own for such work, apart from the frames' and there until it's destroyed : shaders trace
+// against g_tlas[GPU_STATIC_RAY_SCENE], and find a hit's entry here as its InstanceID. One at a time.
+#define GPU_STATIC_RAY_SCENE GPU_MAX_FRAMES_IN_FLIGHT
+#define GPU_MAX_STATIC_RAY_GEOMETRIES 8
+
+typedef struct
+{
+    const float* positions; // 3 vertices of 3 floats per triangle, only read by the call
+    int triangle_count;     // 0 : nothing there
+    uint32_t mask;          // 8 bits : a ray whose mask has none of them goes through
+} GpuRayTriangles;
+
+int gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int count); // 0 on failure
+void gpu_destroy_static_ray_scene(void);
 
 #ifdef __cplusplus
 }

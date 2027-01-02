@@ -142,8 +142,9 @@ struct Instance
     uint4 textures;      // x : base color ; y : normal ; z : metallic-roughness ; w : emissive
     uint4 textures2;     // x : occlusion ; y : not a texture, where its vertices start in their buffer (bytes)
     float4 uv_transform; // xy : scale ; zw : offset
-    uint4 lightmap;      // x : its UVs (a float2 per vertex) ; y : its texture ; z : 1 if lit by it ; w : 1 if its alpha
-                         // shadows it from the sun (the frame's probe_layout.w says whether that's in use)
+    uint4 lightmap;      // x : its UVs (a float2 per vertex) ; y : its texture ; z : 0 if it has none, 1 : bilinear,
+                         // 2 : bicubic, from 3 : bicubic within its charts, whose rectangles are in the buffer z - 3 ;
+                         // w : 1 if its alpha shadows it from the sun (the frame's probe_layout.w says whether that's in use)
     float4 lightmap_transform; // xy : scale ; zw : offset, into its page
 };
 
@@ -154,6 +155,48 @@ float2 load_lightmap_uv(Instance instance, uint index)
 {
     float2 uv = asfloat(g_buffers[NonUniformResourceIndex(instance.lightmap.x)].Load2(index * 8u));
     return uv * instance.lightmap_transform.xy + instance.lightmap_transform.zw;
+}
+
+// The texels its triangles may read, the same for all three vertices : the first and the last one, each x | y << 16.
+uint2 load_lightmap_rect(Instance instance, uint index)
+{
+    return instance.lightmap.z >= 3u ? g_buffers[NonUniformResourceIndex(instance.lightmap.z - 3u)].Load2(index * 8u) : uint2(0u, 0xFFFFFFFFu);
+}
+
+// Bilinear filtering is creased along the texels' centers, which draws their grid all over soft shadows. A cubic
+// B-spline isn't : 16 texels weighted smoothly, read in 4 bilinear ones (Sigg and Hadwiger, "Fast Third-Order
+// Texture Filtering", GPU Gems 2). The bake sharpens its lightmaps by what this blurs.
+float4 sample_lightmap(Instance instance, float2 uv, uint2 rect)
+{
+    Texture2D<float4> page = g_textures[NonUniformResourceIndex(instance.lightmap.y)];
+
+    if (instance.lightmap.z == 1u)
+    {
+        return page.SampleLevel(g_sampler_linear, uv, 0.0);
+    }
+
+    uint width, height;
+    page.GetDimensions(width, height);
+    float2 size = float2(float(width), float(height));
+    float2 p = uv * size - 0.5;
+    float2 texel = floor(p);
+    float2 f = p - texel;
+    float2 f2 = f * f;
+    float2 f3 = f2 * f;
+
+    // The weights of the four texels across, two by two : where between each pair to read, and how much it counts.
+    float2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+    float2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    float2 w3 = f3 / 6.0;
+    float2 low_weight = w0 + w1;
+    float2 high_weight = 1.0 - low_weight;
+    float2 first = float2(float(rect.x & 0xFFFFu), float(rect.x >> 16));
+    float2 last = float2(float(rect.y & 0xFFFFu), float(rect.y >> 16));
+    float2 low = (clamp(texel - 1.0 + w1 / low_weight, first, last) + 0.5) / size;
+    float2 high = (clamp(texel + 1.0 + w3 / high_weight, first, last) + 0.5) / size;
+
+    return (page.SampleLevel(g_sampler_linear, low, 0.0) * low_weight.x + page.SampleLevel(g_sampler_linear, float2(high.x, low.y), 0.0) * high_weight.x) * low_weight.y +
+        (page.SampleLevel(g_sampler_linear, float2(low.x, high.y), 0.0) * low_weight.x + page.SampleLevel(g_sampler_linear, high, 0.0) * high_weight.x) * high_weight.y;
 }
 
 Frame load_frame()
@@ -960,6 +1003,7 @@ struct SurfaceInput
     float2 uv_ddx;           // the UV's screen derivatives, for texture filtering
     float2 uv_ddy;
     float2 lightmap_uv;      // if the instance has a lightmap
+    uint2 lightmap_rect;     // load_lightmap_rect()
 };
 
 struct Surface
@@ -1057,9 +1101,9 @@ Surface evaluate_surface(Instance instance, SurfaceInput input, float3 V)
 
     if (instance.lightmap.z != 0u)
     {
-        float4 lightmap = g_textures[NonUniformResourceIndex(instance.lightmap.y)].SampleLevel(g_sampler_linear, input.lightmap_uv, 0.0);
+        float4 lightmap = sample_lightmap(instance, input.lightmap_uv, input.lightmap_rect);
         s.baked = lightmap.rgb;
-        s.baked_sun = instance.lightmap.w != 0u ? lightmap.a : -1.0;
+        s.baked_sun = instance.lightmap.w != 0u ? saturate(lightmap.a) : -1.0; // sharpened : it may be past them
     }
 
     return s;

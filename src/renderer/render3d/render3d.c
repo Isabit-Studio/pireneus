@@ -94,6 +94,7 @@ void render3d_default_quality(Render3DQuality* out_quality)
     out_quality->gpu_driven = 1;
     out_quality->gpu_occlusion_culling = 1;
     out_quality->skinning = RENDER3D_SKINNING_AUTO;
+    out_quality->lightmap_bicubic = 1;
     out_quality->gi_enabled = 0;
     out_quality->gi_rays = 64;
     out_quality->gi_spacing = 1.5f;
@@ -587,7 +588,7 @@ void render3d_add(Mesh* mesh, int first_index, int index_count, const float mode
     {
         instance->lightmap[0] = gpu_buffer_index(lightmap->uvs);
         instance->lightmap[1] = gpu_texture_index(lightmap->texture);
-        instance->lightmap[2] = 1;
+        instance->lightmap[2] = !r3.quality.lightmap_bicubic ? 1u : lightmap->rects ? gpu_buffer_index(lightmap->rects) + 3u : 2u;
         instance->lightmap[3] = options->static_shadows ? 1u : 0u;
         SDL_memcpy(instance->lightmap_transform, lightmap->scale_offset, sizeof(instance->lightmap_transform));
     }

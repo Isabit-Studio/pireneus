@@ -220,6 +220,7 @@ void editor_draw_world_overlay(ImDrawList* draw_list, const SceneView* view);
 // --- Baked lighting (lighting.cpp) ---
 void lighting_scene_loaded(void);   // after the scene changed : its baked data, if there's some
 void lighting_update(void);         // a running bake : polled, its progress shown
+void lighting_advance_bake(void);   // its work on the graphics card : between frames, even if nothing is drawn
 void lighting_draw_menu(void);
 // The world box of an adaptive probe volume of the scene or world type : what it holds. 0 : nothing yet.
 int lighting_probe_volume_bounds(int type, float out_bounds[6]);
@@ -342,6 +343,7 @@ void editor_draw_asset_browser(bool* open);
 void editor_draw_2d_views(bool* open);
 void editor_draw_tilemap_panel(bool* open);
 void editor_draw_project_settings(bool* open);
+bool editor_draw_bake_effects(BakeSettings* bake); // crispness and grain, in the settings and the Lighting menu ; true : changed
 void editor_draw_build_panel(bool* open);
 void editor_draw_scripts_panel(bool* open);
 

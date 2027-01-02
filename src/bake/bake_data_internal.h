@@ -21,6 +21,7 @@ typedef struct
     int* part_pages;    // per part : its page, -1 for none
     int part_count;
     float* uvs;         // vertex_count * 2 ; NULL : no lightmap at all
+    uint16_t* rects;    // vertex_count * 4 : bake_object_lightmap_rects() ; NULL : not known
 } BakeObjectEntry;
 
 struct BakeResult

@@ -265,6 +265,20 @@ static VkDeviceAddress tlas_scratch_address;
 static uint32_t rt_scratch_alignment;
 static uint32_t built_triangles; // this frame
 
+// Compute work outside frames (the end of gpu.h) : while it's recorded, current_command_buffer is its own.
+static VkCommandBuffer frame_command_buffer;
+static int recording_compute;
+
+typedef struct
+{
+    VkAccelerationStructureKHR handle;
+    VkBuffer buffer;
+    VmaAllocation allocation;
+    VkDeviceAddress address;
+} Structure;
+
+static Structure static_structures[GPU_MAX_STATIC_RAY_GEOMETRIES + 1]; // the ray scene's, its top level last
+
 // The attachments of the current gpu_begin_pass(), transitioned back by gpu_end_pass().
 static Texture* gpu_pass_colors[GPU_MAX_COLOR_TARGETS];
 static int gpu_pass_color_count;
@@ -1215,7 +1229,7 @@ static int create_bindless(void)
         VkDescriptorSetLayoutBinding binding = {
             .binding = binding_count,
             .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
-            .descriptorCount = MAX_FRAMES_IN_FLIGHT,
+            .descriptorCount = MAX_FRAMES_IN_FLIGHT + 1, // GPU_STATIC_RAY_SCENE last
             .stageFlags = VK_SHADER_STAGE_ALL
         };
 
@@ -1270,7 +1284,7 @@ static int create_bindless(void)
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, BINDLESS_CAPACITY * 2 },
         { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, BINDLESS_CAPACITY + GPU_MAX_STORAGE_BUFFERS },
         { VK_DESCRIPTOR_TYPE_SAMPLER, GPU_SAMPLER_COUNT },
-        { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, MAX_FRAMES_IN_FLIGHT }
+        { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, MAX_FRAMES_IN_FLIGHT + 1 }
     };
 
     VkDescriptorPoolCreateInfo pool_info = {
@@ -1765,13 +1779,13 @@ static int create_mapped_buffer(VkDeviceSize size, VkBufferUsageFlags usage, Map
     return 1;
 }
 
-// What the GPU sends back (gpu_request_readback()) : read by the CPU, so cached memory, unlike the
-// write-combined kind create_mapped_buffer() makes.
-static int create_readback_buffer(void)
+// What the GPU sends back : read by the CPU, so cached memory, unlike the write-combined kind
+// create_mapped_buffer() makes.
+static int create_host_readback_buffer(VkDeviceSize size, MappedBuffer* out_buffer)
 {
     VkBufferCreateInfo buffer_create_info = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .size = GPU_MAX_READBACK * MAX_FRAMES_IN_FLIGHT,
+        .size = size,
         .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE
     };
@@ -1785,14 +1799,20 @@ static int create_readback_buffer(void)
     VmaAllocationInfo allocation_info;
 
     if (vmaCreateBuffer(allocator, &buffer_create_info, &allocation_create_info,
-        &readback_buffer.buffer, &readback_buffer.allocation, &allocation_info) != VK_SUCCESS)
+        &out_buffer->buffer, &out_buffer->allocation, &allocation_info) != VK_SUCCESS)
     {
         return 0;
     }
 
-    readback_buffer.mapped = allocation_info.pMappedData;
+    out_buffer->mapped = allocation_info.pMappedData;
 
     return 1;
+}
+
+// gpu_request_readback()'s.
+static int create_readback_buffer(void)
+{
+    return create_host_readback_buffer(GPU_MAX_READBACK * MAX_FRAMES_IN_FLIGHT, &readback_buffer);
 }
 
 static void destroy_mapped_buffer(MappedBuffer* buffer)
@@ -3092,10 +3112,13 @@ void vulkan_wait_renderer_idle(void)
     }
 }
 
+void vulkan_gpu_destroy_static_ray_scene(void);
+
 void vulkan_destroy_renderer(void)
 {
     frame_recording = 0;
     vulkan_wait_renderer_idle();
+    vulkan_gpu_destroy_static_ray_scene();
     destroy_uploads();
 
     // destroy_texture() refuses to free the built-in white texture (see its guard), so it's
@@ -4280,6 +4303,285 @@ uint32_t vulkan_gpu_build_ray_scene(const GpuRayInstance* instances, int count)
     return current_frame;
 }
 
+// --- Compute work outside frames (the end of gpu.h) ---
+
+int vulkan_gpu_begin_compute(void)
+{
+    if (recording_compute)
+    {
+        return 0;
+    }
+
+    frame_command_buffer = current_command_buffer;
+    current_command_buffer = begin_one_time_commands();
+    recording_compute = 1;
+
+    return 1;
+}
+
+float vulkan_gpu_end_compute(void)
+{
+    VkCommandBuffer command_buffer = current_command_buffer;
+    current_command_buffer = frame_command_buffer;
+    recording_compute = 0;
+
+    vkEndCommandBuffer(command_buffer);
+    submit_uploads(); // what it uses may be in there
+    vkDeviceWaitIdle(device); // the frames before : not to be counted
+    Uint64 start = SDL_GetPerformanceCounter();
+
+    VkSubmitInfo submit_info = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &command_buffer
+    };
+
+    VkResult result = vkQueueSubmit(graphics_queue, 1, &submit_info, VK_NULL_HANDLE);
+
+    if (result == VK_SUCCESS)
+    {
+        result = vkDeviceWaitIdle(device);
+    }
+
+    vkFreeCommandBuffers(device, command_pool, 1, &command_buffer);
+
+    if (result != VK_SUCCESS)
+    {
+        printf("The GPU was lost during a computation (%d).\n", (int)result);
+        return -1.0f;
+    }
+
+    return (float)((double)(SDL_GetPerformanceCounter() - start) * 1000.0 / (double)SDL_GetPerformanceFrequency());
+}
+
+int vulkan_gpu_read_buffer(GpuBuffer* buffer, size_t offset, void* out_data, size_t size)
+{
+    MappedBuffer staging = { 0 };
+
+    if (!create_host_readback_buffer(size, &staging))
+    {
+        return 0;
+    }
+
+    VkCommandBuffer frame = current_command_buffer;
+    current_command_buffer = begin_one_time_commands();
+    storage_barrier(buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+
+    VkBufferCopy region = { offset, 0, size };
+    vkCmdCopyBuffer(current_command_buffer, buffer->device.buffer, staging.buffer, 1, &region);
+
+    VkMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_HOST_READ_BIT
+    };
+
+    vkCmdPipelineBarrier(current_command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
+    end_one_time_commands(current_command_buffer);
+    current_command_buffer = frame;
+
+    SDL_memcpy(out_data, staging.mapped, size);
+    destroy_mapped_buffer(&staging);
+
+    return 1;
+}
+
+static void destroy_structure(Structure* structure)
+{
+    if (structure->handle)
+    {
+        vkDestroyAccelerationStructureKHR(device, structure->handle, NULL);
+    }
+
+    if (structure->buffer)
+    {
+        vmaDestroyBuffer(allocator, structure->buffer, structure->allocation);
+    }
+
+    SDL_zerop(structure);
+}
+
+// Builds an acceleration structure of one geometry, and waits for it.
+static int build_structure(VkAccelerationStructureTypeKHR type, const VkAccelerationStructureGeometryKHR* geometry, uint32_t count, Structure* out)
+{
+    VkAccelerationStructureBuildGeometryInfoKHR build_info = {
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+        .type = type,
+        .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR,
+        .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+        .geometryCount = 1,
+        .pGeometries = geometry
+    };
+
+    VkAccelerationStructureBuildSizesInfoKHR sizes = { .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
+    vkGetAccelerationStructureBuildSizesKHR(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &build_info, &count, &sizes);
+
+    VkBuffer scratch = VK_NULL_HANDLE;
+    VmaAllocation scratch_allocation = NULL;
+    SDL_zerop(out);
+
+    if (!create_acceleration_buffer(sizes.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, &out->buffer, &out->allocation))
+    {
+        SDL_zerop(out);
+        printf("Could not allocate a Vulkan acceleration structure.\n");
+        return 0;
+    }
+
+    VkAccelerationStructureCreateInfoKHR create_info = {
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
+        .buffer = out->buffer,
+        .size = sizes.accelerationStructureSize,
+        .type = type
+    };
+
+    if (vkCreateAccelerationStructureKHR(device, &create_info, NULL, &out->handle) != VK_SUCCESS ||
+        !create_acceleration_buffer(sizes.buildScratchSize + rt_scratch_alignment, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &scratch, &scratch_allocation))
+    {
+        destroy_structure(out);
+        printf("Could not allocate a Vulkan acceleration structure.\n");
+        return 0;
+    }
+
+    build_info.dstAccelerationStructure = out->handle;
+    build_info.scratchData.deviceAddress = align_address(buffer_address(scratch));
+
+    VkAccelerationStructureBuildRangeInfoKHR range = { .primitiveCount = count };
+    const VkAccelerationStructureBuildRangeInfoKHR* ranges = &range;
+
+    VkCommandBuffer command_buffer = begin_one_time_commands();
+    vkCmdBuildAccelerationStructuresKHR(command_buffer, 1, &build_info, &ranges);
+    end_one_time_commands(command_buffer);
+
+    vmaDestroyBuffer(allocator, scratch, scratch_allocation);
+
+    VkAccelerationStructureDeviceAddressInfoKHR address_info = {
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
+        .accelerationStructure = out->handle
+    };
+
+    out->address = vkGetAccelerationStructureDeviceAddressKHR(device, &address_info);
+
+    return 1;
+}
+
+// The slot itself is left as it is : nothing traces against it until the next scene is there.
+void vulkan_gpu_destroy_static_ray_scene(void)
+{
+    if (!static_structures[GPU_MAX_STATIC_RAY_GEOMETRIES].handle)
+    {
+        return;
+    }
+
+    vkDeviceWaitIdle(device);
+
+    for (int i = 0; i <= GPU_MAX_STATIC_RAY_GEOMETRIES; i++)
+    {
+        destroy_structure(&static_structures[i]);
+    }
+}
+
+int vulkan_gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int count)
+{
+    vulkan_gpu_destroy_static_ray_scene();
+
+    VkAccelerationStructureInstanceKHR instances[GPU_MAX_STATIC_RAY_GEOMETRIES] = { 0 };
+    Structure structures[GPU_MAX_STATIC_RAY_GEOMETRIES + 1] = { 0 };
+    int built = 1;
+
+    for (int i = 0; i < count && built; i++)
+    {
+        instances[i].transform.matrix[0][0] = instances[i].transform.matrix[1][1] = instances[i].transform.matrix[2][2] = 1.0f;
+        instances[i].instanceCustomIndex = (uint32_t)i;
+        instances[i].mask = geometries[i].mask & 0xFF;
+        instances[i].flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+
+        if (geometries[i].triangle_count <= 0)
+        {
+            continue;
+        }
+
+        DeviceBuffer positions = { 0 };
+
+        if (!create_device_buffer(geometries[i].positions, (VkDeviceSize)geometries[i].triangle_count * sizeof(float) * 9,
+            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, &positions))
+        {
+            built = 0;
+            break;
+        }
+
+        VkAccelerationStructureGeometryKHR geometry = {
+            .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+            .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
+            .flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
+            .geometry.triangles = {
+                .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
+                .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
+                .vertexData.deviceAddress = buffer_address(positions.buffer),
+                .vertexStride = sizeof(float) * 3,
+                .maxVertex = (uint32_t)geometries[i].triangle_count * 3 - 1,
+                .indexType = VK_INDEX_TYPE_NONE_KHR
+            }
+        };
+
+        built = build_structure(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, &geometry, (uint32_t)geometries[i].triangle_count, &structures[i]);
+        destroy_device_buffer(&positions);
+        instances[i].accelerationStructureReference = structures[i].address;
+    }
+
+    MappedBuffer instance_buffer = { 0 };
+
+    if (built && create_mapped_buffer(sizeof(instances), VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        &instance_buffer))
+    {
+        SDL_memcpy(instance_buffer.mapped, instances, sizeof(instances));
+
+        VkAccelerationStructureGeometryKHR geometry = {
+            .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+            .geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR,
+            .geometry.instances = {
+                .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
+                .data.deviceAddress = buffer_address(instance_buffer.buffer)
+            }
+        };
+
+        build_structure(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &geometry, (uint32_t)count, &structures[GPU_MAX_STATIC_RAY_GEOMETRIES]);
+        destroy_mapped_buffer(&instance_buffer);
+    }
+
+    if (!structures[GPU_MAX_STATIC_RAY_GEOMETRIES].handle)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            destroy_structure(&structures[i]);
+        }
+
+        return 0;
+    }
+
+    SDL_memcpy(static_structures, structures, sizeof(static_structures));
+
+    VkWriteDescriptorSetAccelerationStructureKHR descriptor = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
+        .accelerationStructureCount = 1,
+        .pAccelerationStructures = &static_structures[GPU_MAX_STATIC_RAY_GEOMETRIES].handle
+    };
+
+    VkWriteDescriptorSet write = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .pNext = &descriptor,
+        .dstSet = bindless_set,
+        .dstBinding = 2 + GPU_SAMPLER_COUNT,
+        .dstArrayElement = GPU_STATIC_RAY_SCENE,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
+    };
+
+    // This binding can't be written while a frame uses the set : none is, the builds above waited.
+    vkUpdateDescriptorSets(device, 1, &write, 0, NULL);
+
+    return 1;
+}
+
 static const RendererBackend vulkan_backend = {
     .create_renderer = vulkan_create_renderer,
     .destroy_renderer = vulkan_destroy_renderer,
@@ -4331,7 +4633,12 @@ static const RendererBackend vulkan_backend = {
     .gpu_dispatch = vulkan_gpu_dispatch,
     .gpu_draw_indexed_indirect = vulkan_gpu_draw_indexed_indirect,
     .gpu_request_readback = vulkan_gpu_request_readback,
-    .gpu_readback = vulkan_gpu_readback
+    .gpu_readback = vulkan_gpu_readback,
+    .gpu_begin_compute = vulkan_gpu_begin_compute,
+    .gpu_end_compute = vulkan_gpu_end_compute,
+    .gpu_read_buffer = vulkan_gpu_read_buffer,
+    .gpu_create_static_ray_scene = vulkan_gpu_create_static_ray_scene,
+    .gpu_destroy_static_ray_scene = vulkan_gpu_destroy_static_ray_scene
 };
 
 const RendererBackend* vulkan_get_backend(void)

@@ -23,7 +23,8 @@ uint32_t bake_key(const char* name); // FNV-1a
 int bake_find_object(const BakeResult* result, uint32_t key);
 int bake_object_count(const BakeResult* result);
 
-// Lightmaps : RGBA16F pages. Alpha : the sun's static shadows (1 : lit), with bake_sun_shadows().
+// Lightmaps : RGBA16F pages. Alpha : the sun's static shadows (1 : lit), with bake_sun_shadows() ; a little below 0 or
+// above 1 along their edges, sharpened for filtering : to be clamped once filtered.
 int bake_page_count(const BakeResult* result);
 int bake_page_size(const BakeResult* result);
 const uint16_t* bake_page_pixels(const BakeResult* result, int page);
@@ -32,6 +33,11 @@ const uint16_t* bake_page_pixels(const BakeResult* result, int page);
 // 0 if it has none, or if its mesh changed since (a different vertex count).
 int bake_object_lightmap(const BakeResult* result, int object, int vertex_count, const float** out_uvs, const int** out_part_pages,
     int* out_part_count);
+
+// The chart each of its vertices is on, as its first and last texels in the page : x, y, x, y. Charts touch each
+// other, and bicubic filtering reads farther than a texel away : it keeps to this rectangle
+// (Render3DLightmap::rects). NULL : not known (an older bake).
+const uint16_t* bake_object_lightmap_rects(const BakeResult* result, int object);
 
 // Whether the sun's shadows from the static geometry were baked : in the pages' alpha and the probes'
 // (BakeProbeVolume). `out_direction` : toward the sun,
@@ -97,6 +103,7 @@ typedef struct
     int32_t part_count;          // 0 : no lightmap
     uint32_t part_pages_offset;  // part_count int32
     uint32_t uvs_offset;         // vertex_count * 2 floats
+    uint32_t rects_offset;       // vertex_count * 4 uint16 ; 0 : none
 } BakeCompiledObject;
 
 typedef struct

@@ -16,6 +16,8 @@ both backends:
 | `gpu_culling.slang` | GPU-driven rendering (compute): culling, indirect draw arguments, the depth pyramid. Not compiled for Metal. |
 | `skinning.slang` | [Animated meshes](Animation) (compute): their vertices, deformed once per frame. Not compiled for Metal. |
 | `realtime_gi.slang` | Realtime GI's probes, with ray queries (`ps_6_5`). |
+| `lightmapper.slang` | The [lightmap baker](Baked-Lighting#what-bakes)'s rays (compute), ray tracing emulated. Stands alone. Not compiled for Metal. |
+| `lightmapper_rt.slang` | The same file, its rays traced with ray queries (`cs_6_5`). |
 
 ## Compilation
 

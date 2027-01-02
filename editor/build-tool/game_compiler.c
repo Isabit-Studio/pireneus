@@ -1087,6 +1087,11 @@ static int add_lighting(const CompiledScene* scene)
             objects[i].part_count = entry->part_count;
             objects[i].part_pages_offset = (uint32_t)blob_add(&blob, entry->part_pages, sizeof(int) * (size_t)entry->part_count);
             objects[i].uvs_offset = (uint32_t)blob_add(&blob, entry->uvs, sizeof(float) * 2 * (size_t)entry->vertex_count);
+
+            if (entry->rects)
+            {
+                objects[i].rects_offset = (uint32_t)blob_add(&blob, entry->rects, sizeof(uint16_t) * 4 * (size_t)entry->vertex_count);
+            }
         }
     }
 
