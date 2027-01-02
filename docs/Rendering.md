@@ -38,6 +38,8 @@ Adding a backend (DirectX 11, OpenGL...) means filling in a new `RendererBackend
 - **DirectX 12 Ultimate**: support (`D3D_FEATURE_LEVEL_12_2`) is checked and logged at startup.
 - **Synchronization**: a single fence with strictly increasing values. A value the fence has already
   reached is never signaled again.
+- **Memory** of textures, meshes and ray tracing structures comes from 32 MB heaps (`dx12_pool.c`): giving each a heap of
+  its own took half a millisecond, and could stall the next frame.
 - **Descriptors**: texture descriptors live in a shader-visible heap with a free list, because render
   targets may be recreated on every resize.
 
@@ -117,6 +119,9 @@ The 3D renderer (`render3d`, see [3D rendering](3D-Rendering)) doesn't use `draw
   rows of 4 x 4 blocks (`gpu_format_level_size()`). `gpu_format_supported()` says whether the GPU
   samples them (Vulkan's `textureCompressionBC`; always on Direct3D 12; Metal's
   `supportsBCTextureCompression`, every Apple silicon Mac).
+- **Textures and meshes that change size**: `gpu_resize_texture()` makes a copy with more or fewer mips,
+  `gpu_write_texture()` fills it a few rows at a time, and `gpu_swap_textures()` exchanges the contents of two textures:
+  whoever holds one notices nothing. The same for meshes. [Asset streaming](Asset-Streaming) runs on them.
 - **Frame memory is write-combined**: write it, never read it back. Build anything that needs reading
   while it's filled (lists, counters) in ordinary memory, then copy it over.
 - **Ray tracing**: `gpu_raytracing_supported` and `gpu_build_ray_scene`, on DXR 1.1,

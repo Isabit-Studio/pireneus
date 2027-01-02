@@ -6,6 +6,7 @@
 #include "assets/assets.h"
 #include "renderer/render2d/render2d.h"
 #include "scene/scene_animation.h"
+#include "scene/scene_detail.h"
 #include "scene/scene_hlod.h"
 #include "scene/scene_lighting.h"
 #include "scene/scene_terrain.h"
@@ -24,6 +25,9 @@ typedef struct
     int visibility;          // scene_lighting_visible()'s ; -1 : always visible
     int member;              // scene_hlod_enter()'s ; -1 : no proxy stands for it
     int left_out;            // of this frame
+    const MeshDetail* detail; // its `part` of it ; NULL : the indices above
+    int part;
+    int textures[SCENE_DETAIL_TEXTURES];
     float bounds[6];
     PbrMaterial material;
     Render3DDrawOptions options;
@@ -214,9 +218,19 @@ static Draw* add_draw(int object, Mesh* mesh, int first_index, int index_count, 
     draw->index_count = index_count;
     draw->object = object;
     draw->member = -1;
+    draw->detail = NULL;
+    draw->part = 0;
     draw->animated = scene->objects[object].animation[0] != '\0';
     SDL_memcpy(draw->bounds, bounds, sizeof(draw->bounds));
     return draw;
+}
+
+static void add_detail(Draw* draw, const MeshDetail* detail, int part)
+{
+    draw->detail = detail;
+    draw->part = part;
+    draw->mesh = detail ? detail->pieces[detail->parts[part].piece].mesh : draw->mesh;
+    scene_detail_find_textures(&draw->material, draw->textures);
 }
 
 static void add_level_mesh(int index, int with_tools)
@@ -234,7 +248,8 @@ static void add_level_mesh(int index, int with_tools)
         if (draw)
         {
             level_material(object, part, &draw->material);
-            draw->visibility = scene_lighting_options(object, level->vertex_count, 0, draw->material.alpha_cutoff > 0.0f, &draw->options);
+            draw->visibility = scene_lighting_options(object, level->vertex_count, 0, level->detail, draw->material.alpha_cutoff > 0.0f, &draw->options);
+            add_detail(draw, level->detail, p);
             draw->member = key && !part->tool ? scene_hlod_enter(key, shown) : -1;
         }
 
@@ -256,7 +271,8 @@ static void add_model(int index)
         if (draw)
         {
             model_material(object, &model->materials[submesh->material], &draw->material);
-            draw->visibility = scene_lighting_options(object, model->vertex_count, s, draw->material.alpha_cutoff > 0.0f, &draw->options);
+            draw->visibility = scene_lighting_options(object, model->vertex_count, s, model->detail, draw->material.alpha_cutoff > 0.0f, &draw->options);
+            add_detail(draw, model->detail, s);
             draw->member = key ? scene_hlod_enter(key, s) : -1;
         }
     }
@@ -597,6 +613,43 @@ static void prepare_2d(void)
     render2d_prepare();
 }
 
+static void find_camera(Render3DCamera* out_camera)
+{
+    out_camera->origin = view.origin;
+    out_camera->view = view.view;
+    out_camera->projection = view.projection;
+    out_camera->eye = view.eye;
+    out_camera->near_plane = view.near_plane;
+    out_camera->far_plane = view.far_plane;
+    out_camera->gi_distance = scene->partition.grid != SCENE_GRID_NONE ? GI_DISTANCE : 0.0f;
+}
+
+// How close everything is seen from, behind the camera included : it may turn around. What a proxy stands for isn't seen.
+static void want_details(void)
+{
+    Render3DCamera camera;
+    find_camera(&camera);
+    scene_detail_begin(&camera, view.window[1] * settings->quality.render_scale, settings->streaming.mesh_error);
+
+    for (int i = 0; i < draw_count; i++)
+    {
+        const Draw* draw = &draws[i];
+        const Render3DSkin* skin = draw->animated ? scene_animation_skin(draw->object) : NULL;
+
+        if (!scene_hlod_replaced(draw->member))
+        {
+            SceneDetailUse use = { draw->detail, draw->part, draw->options.hidden_from_view, matrices[draw->object].m,
+                skin ? skin->bounds : draw->bounds, draw->material.uv_scale, draw->textures };
+            scene_detail_want(&use);
+        }
+    }
+
+    for (int i = 0; i < terrain_count; i++)
+    {
+        scene_detail_want_terrain(terrains[i].terrain, matrices[terrains[i].object].m);
+    }
+}
+
 void scene_render_prepare(const Scene* new_scene, const ProjectSettings* new_settings, const SceneView* new_view, unsigned flags)
 {
     int rebuild = !built || new_scene != scene || (flags & SCENE_RENDER_LIVE);
@@ -657,7 +710,16 @@ void scene_render_prepare(const Scene* new_scene, const ProjectSettings* new_set
     // A game that starts a scene waits for its proxies, as it did for the rest. The editor goes on.
     if (settings->render_path != RENDER_PATH_2D)
     {
-        scene_hlod_update(&view, rebuild && !(flags & SCENE_RENDER_LIVE));
+        int is_starting = rebuild && !(flags & SCENE_RENDER_LIVE);
+        scene_hlod_update(&view, is_starting);
+        asset_streaming_set(&settings->streaming);
+
+        if (is_starting || asset_streaming_is_due())
+        {
+            want_details();
+        }
+
+        asset_streaming_update(is_starting);
     }
 
     prepare_2d();
@@ -791,7 +853,9 @@ static void add_draws(const Render3DCamera* camera, float shadow_distance, int w
 
         if (!draw->left_out && !(strict && is_out_of_reach(matrices[draw->object].m, draw_bounds(draw), camera, planes, shadow_distance, 1)))
         {
-            render3d_add(draw->mesh, draw->first_index, draw->index_count, matrices[draw->object].m, draw->bounds, &draw->material, &draw->options);
+            const DetailLevel* level = draw->detail ? scene_detail_level(draw->detail, draw->part, matrices[draw->object].m, draw_bounds(draw)) : NULL;
+            render3d_add(draw->mesh, level ? level->first_index : draw->first_index, level ? level->index_count : draw->index_count,
+                matrices[draw->object].m, draw->bounds, &draw->material, &draw->options);
             added++;
         }
     }
@@ -838,6 +902,7 @@ static int draw_3d(const Render3DCamera* camera, int width, int height, int capt
 
     render3d_set_settings(&quality, &look);
     render3d_begin(camera);
+    scene_detail_begin(camera, (float)height * quality.render_scale, settings->streaming.mesh_error);
     scene_lighting_begin(camera->origin, camera->eye, !capture);
 
     // Realtime GI sees all around, if it's over the whole scene : its rays meet what's behind the camera.
@@ -880,13 +945,7 @@ void scene_render_draw(int width, int height)
     if (settings->render_path != RENDER_PATH_2D)
     {
         Render3DCamera camera;
-        camera.origin = view.origin;
-        camera.view = view.view;
-        camera.projection = view.projection;
-        camera.eye = view.eye;
-        camera.near_plane = view.near_plane;
-        camera.far_plane = view.far_plane;
-        camera.gi_distance = scene->partition.grid != SCENE_GRID_NONE ? GI_DISTANCE : 0.0f;
+        find_camera(&camera);
 
         if (draw_3d(&camera, width, height, 0))
         {

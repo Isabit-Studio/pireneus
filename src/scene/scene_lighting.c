@@ -7,8 +7,9 @@
 // An object's lightmap, made when it's first asked for.
 typedef struct
 {
-    GpuBuffer* uvs;              // NULL : not made yet
-    GpuBuffer* rects;
+    GpuBuffer** uvs;             // per piece of its mesh (streaming/mesh_detail.h) ; NULL : not made yet
+    GpuBuffer** rects;
+    int piece_count;
     Render3DLightmap* lightmaps; // per part ; a NULL texture for parts without one
 } ObjectLightmap;
 
@@ -32,8 +33,14 @@ static void release(void)
 
     for (int i = 0; i < lightmap_count; i++)
     {
-        gpu_destroy_buffer(lightmaps[i].uvs);
-        gpu_destroy_buffer(lightmaps[i].rects);
+        for (int p = 0; p < lightmaps[i].piece_count; p++)
+        {
+            gpu_destroy_buffer(lightmaps[i].uvs[p]);
+            gpu_destroy_buffer(lightmaps[i].rects[p]);
+        }
+
+        SDL_free(lightmaps[i].uvs);
+        SDL_free(lightmaps[i].rects);
         SDL_free(lightmaps[i].lightmaps);
     }
 
@@ -204,7 +211,8 @@ static uint16_t* extend_rects(const uint16_t* rects, int vertex_count, const Ter
     return all;
 }
 
-static const Render3DLightmap* find_lightmap(int id, int vertex_count, int part, const TerrainLightmapSource* sources, int source_count)
+static const Render3DLightmap* find_lightmap(int id, int vertex_count, int part, const MeshDetail* detail, const TerrainLightmapSource* sources,
+    int source_count)
 {
     ObjectLightmap* lightmap = &lightmaps[id];
     const float* uvs = NULL;
@@ -224,8 +232,18 @@ static const Render3DLightmap* find_lightmap(int id, int vertex_count, int part,
         uint16_t* all_rects = rects && all != uvs ? extend_rects(rects, vertex_count, sources, source_count) : NULL;
         int count = all == uvs ? vertex_count : vertex_count + source_count;
         rects = all == uvs ? rects : all_rects;
-        lightmap->uvs = gpu_create_buffer(all, sizeof(float) * 2 * (size_t)count);
-        lightmap->rects = rects ? gpu_create_buffer(rects, sizeof(uint16_t) * 4 * (size_t)count) : NULL;
+        lightmap->piece_count = detail ? detail->piece_count : 1;
+        lightmap->uvs = SDL_calloc((size_t)lightmap->piece_count, sizeof(GpuBuffer*));
+        lightmap->rects = SDL_calloc((size_t)lightmap->piece_count, sizeof(GpuBuffer*));
+
+        for (int p = 0; p < lightmap->piece_count; p++)
+        {
+            size_t first = detail ? (size_t)detail->pieces[p].first_vertex : 0;
+            size_t piece_vertices = (size_t)(detail ? detail->pieces[p].vertex_count : count);
+            lightmap->uvs[p] = gpu_create_buffer(all + first * 2, sizeof(float) * 2 * piece_vertices);
+            lightmap->rects[p] = rects ? gpu_create_buffer(rects + first * 4, sizeof(uint16_t) * 4 * piece_vertices) : NULL;
+        }
+
         SDL_free(all_rects);
 
         if (all != uvs)
@@ -240,18 +258,20 @@ static const Render3DLightmap* find_lightmap(int id, int vertex_count, int part,
             if (part_pages[p] >= 0 && part_pages[p] < bake_page_count(current.bake) && current.pages && current.pages[part_pages[p]])
             {
                 lightmap->lightmaps[p].texture = current.pages[part_pages[p]];
-                lightmap->lightmaps[p].uvs = lightmap->uvs;
-                lightmap->lightmaps[p].rects = lightmap->rects;
+                int piece = detail && p < detail->part_count ? detail->parts[p].piece : 0;
+                lightmap->lightmaps[p].uvs = lightmap->uvs[piece];
+                lightmap->lightmaps[p].rects = lightmap->rects[piece];
                 lightmap->lightmaps[p].scale_offset[0] = 1.0f;
                 lightmap->lightmaps[p].scale_offset[1] = 1.0f;
             }
         }
     }
 
-    return lightmap->uvs && lightmap->lightmaps[part].texture ? &lightmap->lightmaps[part] : NULL;
+    return lightmap->lightmaps[part].texture && lightmap->lightmaps[part].uvs ? &lightmap->lightmaps[part] : NULL;
 }
 
-int scene_lighting_options(const SceneObject* object, int vertex_count, int part, int alpha_tested, Render3DDrawOptions* out_options)
+int scene_lighting_options(const SceneObject* object, int vertex_count, int part, const MeshDetail* detail, int alpha_tested,
+    Render3DDrawOptions* out_options)
 {
     SDL_zerop(out_options);
 
@@ -262,7 +282,7 @@ int scene_lighting_options(const SceneObject* object, int vertex_count, int part
 
     int id = bake_find_object(current.bake, bake_key(object->name));
 
-    out_options->lightmap = id >= 0 ? find_lightmap(id, vertex_count, part, NULL, 0) : NULL;
+    out_options->lightmap = id >= 0 ? find_lightmap(id, vertex_count, part, detail, NULL, 0) : NULL;
     out_options->static_shadows = !alpha_tested && bake_probes_cover_scene(current.bake); // what moves outside the volumes needs its shadow
 
     return id;
@@ -288,7 +308,7 @@ int scene_lighting_mesh_options(const SceneObject* object, uint32_t key, int ver
     // Not baked as it is now : its shadows aren't in the others' either.
     if (id >= 0)
     {
-        out_options->lightmap = find_lightmap(id, vertex_count, 0, sources, source_count);
+        out_options->lightmap = find_lightmap(id, vertex_count, 0, NULL, sources, source_count);
         out_options->static_shadows = bake_probes_cover_scene(current.bake);
     }
 

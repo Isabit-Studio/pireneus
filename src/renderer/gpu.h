@@ -173,6 +173,33 @@ static inline int gpu_format_is_compressed(GpuFormat format)
 Texture* gpu_create_texture(const GpuTextureDesc* desc); // NULL on failure ; destroy_texture() releases it
 uint32_t gpu_texture_index(Texture* texture);
 
+// --- More or less of a texture or a mesh, while it's in use (streaming/asset_streaming.h) -------------------------
+//
+// What's drawn with it holds a Texture* or a Mesh*, and keeps it. So another one is made, with the levels it's to have :
+// the GPU copies those the two share, and the others are written a few rows at a time, over as many frames as it takes.
+// Then the two trade places, and what's in the old one is destroyed. Nothing waits (but on Metal, as for any texture).
+//
+//     Texture* finer = gpu_resize_texture(texture, 1);
+//     gpu_write_texture(finer, 0, ...); // all of its rows
+//     gpu_swap_textures(texture, finer);
+//     destroy_texture(finer);
+
+// The same texture, with `added` more levels before its first one, each twice the size of the next : to be written before
+// it's read. < 0 : without as many of its first ones. Sampled, single-sampled color textures only. NULL on failure.
+Texture* gpu_resize_texture(Texture* texture, int added);
+
+// `row_count` rows of a level from `first_row`, tightly packed : rows of blocks for BC formats. 0 on failure.
+int gpu_write_texture(Texture* texture, int level, int first_row, int row_count, const void* rows);
+int gpu_texture_level_count(Texture* texture);
+
+// Each becomes the other, for all that holds them. gpu_texture_index() changes : it's to be asked for every frame.
+void gpu_swap_textures(Texture* a, Texture* b);
+
+// The same mesh, with that many vertices and indices : the first ones are those it had, the others are to be written.
+Mesh* gpu_resize_mesh(Mesh* mesh, int vertex_count, int index_count); // NULL on failure
+int gpu_write_mesh(Mesh* mesh, int first_vertex, const MeshVertex* vertices, int vertex_count, int first_index, const uint32_t* indices, int index_count);
+void gpu_swap_meshes(Mesh* a, Mesh* b);
+
 // Copies a single-sampled color texture's first level back to the CPU : tightly packed rows, top first,
 // its format's pixels. Waits for the GPU : outside begin_frame()/end_frame() only (baking, captures).
 int gpu_read_texture(Texture* texture, void* out_pixels, size_t size); // 0 on failure

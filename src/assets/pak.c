@@ -15,7 +15,7 @@
 #include "tiled/tiled_map_internal.h"
 #include "debug.h"
 
-#define PAK_VERSION 3
+#define PAK_VERSION 4
 #define BATCH_SIZE (64ull << 20) // read at once
 #define MAX_GAP (1ull << 20)     // of the file, read for nothing rather than skipped
 
@@ -47,10 +47,17 @@ uint64_t pak_key(PakKind kind, const char* name)
     return hash ? hash : 1; // 0 : none
 }
 
+uint64_t pak_level_key(uint64_t key, int piece, int level)
+{
+    uint64_t hash = (key ^ ((uint64_t)piece << 8 | (uint64_t)level) + 1) * 0xBF58476D1CE4E5B9ull;
+    hash ^= hash >> 31;
+    return hash ? hash : 1;
+}
+
 uint32_t pak_layout(void)
 {
     const size_t sizes[] = {
-        PAK_VERSION, sizeof(void*), sizeof(PakGame), sizeof(PakEntry), sizeof(PakTexture), sizeof(PakModel), sizeof(PakLevelMesh), sizeof(PakScene),
+        PAK_VERSION, sizeof(void*), sizeof(PakGame), sizeof(PakEntry), sizeof(PakTexture), sizeof(PakModel), sizeof(PakPiece), sizeof(DetailPart), sizeof(DetailPiece), sizeof(PakLevelMesh), sizeof(PakScene),
         sizeof(PakWorld), sizeof(WorldCell), hlod_layout(),
         sizeof(ProjectSettings), sizeof(Render3DQuality), sizeof(Render3DLook), sizeof(Render2DSettings), sizeof(Scene), sizeof(SceneObject),
         sizeof(EnvironmentData), sizeof(MaterialAsset), sizeof(PhysicsMaterial), sizeof(struct TiledMap), sizeof(PbrMaterial), sizeof(ModelSubmesh),
@@ -175,9 +182,9 @@ static Texture* create_texture(const PakTexture* source)
 {
     GpuTextureDesc desc;
     SDL_zero(desc);
-    desc.width = source->width;
-    desc.height = source->height;
-    desc.mip_count = source->mip_count;
+    desc.width = SDL_max(1, source->width >> source->first_mip);
+    desc.height = SDL_max(1, source->height >> source->first_mip);
+    desc.mip_count = source->mip_count - source->first_mip;
     desc.format = (GpuFormat)source->format;
     desc.usage = GPU_USAGE_SAMPLED;
 
@@ -192,10 +199,33 @@ static Texture* create_texture(const PakTexture* source)
     for (int m = 0; m < desc.mip_count; m++)
     {
         desc.mips[m] = level;
-        level += gpu_format_level_size(desc.format, SDL_max(1, source->width >> m), SDL_max(1, source->height >> m));
+        level += gpu_format_level_size(desc.format, SDL_max(1, desc.width >> m), SDL_max(1, desc.height >> m));
     }
 
     return gpu_create_texture(&desc);
+}
+
+// The same, whose finer levels come when they're needed.
+static Texture* create_streamed_texture(uint64_t key, const PakTexture* source)
+{
+    AssetStreamingLevel levels[ASSET_STREAMING_MAX_LEVELS];
+    Texture* texture = create_texture(source);
+    int is_whole = texture && source->first_mip <= ASSET_STREAMING_MAX_LEVELS;
+    SDL_zeroa(levels);
+
+    for (int l = 0; is_whole && l < source->first_mip; l++)
+    {
+        levels[l].part = pak_find_entry(pak_level_key(key, 0, l));
+        levels[l].size = levels[l].part >= 0 ? (uint32_t)pak.entries[levels[l].part].size : 0;
+        is_whole = levels[l].part >= 0;
+    }
+
+    if (is_whole && source->first_mip > 0)
+    {
+        asset_streaming_add_texture(texture, (GpuFormat)source->format, source->width, source->height, source->first_mip, levels, pak_level_source());
+    }
+
+    return texture;
 }
 
 static Environment* create_environment(EnvironmentData* data)
@@ -224,14 +254,74 @@ static Texture* texture_by_key(uint64_t key)
     return key ? entry_value(pak_find_entry(key)) : NULL;
 }
 
-// Takes `blob`.
-static Model* create_model(PakModel* blob)
+static void relocate_detail(MeshDetail* detail, void* blob)
 {
-    Mesh* mesh = pak.is_headless ? NULL : create_mesh((const MeshVertex*)((uint8_t*)blob + blob->vertices), blob->asset.vertex_count,
-        (const uint32_t*)((uint8_t*)blob + blob->indices), blob->index_count);
+    RELOCATE(detail->parts, blob);
+    RELOCATE(detail->clusters, blob);
+    RELOCATE(detail->pieces, blob);
+}
 
-    if (!mesh && !pak.is_headless)
+static void destroy_pieces(const MeshDetail* detail)
+{
+    for (int i = 0; i < detail->piece_count; i++)
     {
+        asset_streaming_remove(detail->pieces[i].asset);
+
+        if (detail->pieces[i].mesh)
+        {
+            destroy_mesh(detail->pieces[i].mesh);
+        }
+    }
+}
+
+// A model's meshes, with the levels that are always there ; the others come when they're needed.
+static int create_pieces(uint64_t key, PakModel* blob)
+{
+    DetailPiece* pieces = (DetailPiece*)((uint8_t*)blob + (uintptr_t)blob->detail.pieces);
+    const PakPiece* stored = (const PakPiece*)((uint8_t*)blob + blob->pieces);
+
+    for (int i = 0; i < blob->detail.piece_count; i++)
+    {
+        const PakPiece* from = &stored[i];
+        AssetStreamingLevel levels[MESH_DETAIL_MAX_LEVELS];
+        int has_levels = from->base > 0;
+        pieces[i].mesh = create_mesh((const MeshVertex*)((uint8_t*)blob + from->vertices), from->vertex_counts[from->base],
+            (const uint32_t*)((uint8_t*)blob + from->indices), from->index_counts[from->base]);
+
+        if (!pieces[i].mesh)
+        {
+            return 0;
+        }
+
+        for (int l = 0; l < from->base; l++)
+        {
+            levels[l].part = pak_find_entry(pak_level_key(key, i, l));
+            levels[l].size = levels[l].part >= 0 ? (uint32_t)pak.entries[levels[l].part].size : 0;
+            levels[l].vertex_count = from->vertex_counts[l];
+            levels[l].index_count = from->index_counts[l];
+            has_levels &= levels[l].part >= 0;
+        }
+
+        pieces[i].asset = has_levels ? asset_streaming_add_mesh(pieces[i].mesh, from->vertex_counts[from->base], from->index_counts[from->base],
+            from->base, levels, pak_level_source()) : -1;
+
+        // Its finer levels are missing, and nothing would know.
+        if (from->base > 0 && pieces[i].asset < 0)
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+// Takes `blob`.
+static Model* create_model(uint64_t key, PakModel* blob)
+{
+    if (!pak.is_headless && !create_pieces(key, blob))
+    {
+        relocate_detail(&blob->detail, blob);
+        destroy_pieces(&blob->detail);
         SDL_free(blob);
         return NULL;
     }
@@ -244,7 +334,9 @@ static Model* create_model(PakModel* blob)
     ModelAsset* asset = &model->asset;
     model->model = blob;
     *asset = blob->asset;
-    asset->mesh = mesh;
+    relocate_detail(&blob->detail, blob);
+    asset->detail = &blob->detail;
+    asset->mesh = blob->detail.piece_count > 0 ? blob->detail.pieces[0].mesh : NULL;
     RELOCATE(asset->submeshes, blob);
     RELOCATE(asset->materials, blob);
 
@@ -279,7 +371,7 @@ static Model* create_model(PakModel* blob)
         asset->rig = rig;
         asset->vertices = (const MeshVertex*)((uint8_t*)blob + blob->vertices);
         asset->skins = (const VertexSkin*)((uint8_t*)blob + blob->skins);
-        asset->skins_buffer = mesh ? gpu_create_buffer(asset->skins, sizeof(VertexSkin) * (size_t)asset->vertex_count) : NULL;
+        asset->skins_buffer = asset->mesh ? gpu_create_buffer(asset->skins, sizeof(VertexSkin) * (size_t)asset->vertex_count) : NULL;
     }
 
     return model;
@@ -293,6 +385,14 @@ static PakLevelMesh* create_level_mesh(PakLevelMesh* blob)
     PakLevelMesh* kept = SDL_realloc(blob, blob->kept_size);
     blob = kept ? kept : blob;
     blob->level.mesh = mesh;
+    relocate_detail(&blob->detail, blob);
+
+    if (blob->detail.piece_count > 0)
+    {
+        blob->detail.pieces[0].mesh = mesh;
+        blob->level.detail = &blob->detail;
+    }
+
     RELOCATE(blob->level.parts, blob);
 
     for (int p = 0; p < blob->level.part_count; p++)
@@ -336,7 +436,7 @@ static void* create_value(const PakEntry* entry, void* data)
     {
     case PAK_TEXTURE:
     case PAK_TEXTURE_SRGB:
-        return create_texture(data);
+        return create_streamed_texture(entry->key, data);
 
     case PAK_SPRITE:
     {
@@ -351,7 +451,7 @@ static void* create_value(const PakEntry* entry, void* data)
         return create_environment(data);
 
     case PAK_MODEL:
-        return create_model(data);
+        return create_model(entry->key, data);
 
     case PAK_LEVEL_MESH:
         return create_level_mesh(data);
@@ -386,6 +486,7 @@ static void release_value(const PakEntry* entry, void* value)
     {
     case PAK_TEXTURE:
     case PAK_TEXTURE_SRGB:
+        asset_streaming_remove(asset_streaming_find_texture(value));
         destroy_texture(value);
         break;
 
@@ -409,7 +510,7 @@ static void release_value(const PakEntry* entry, void* value)
 
         if (model->asset.mesh)
         {
-            destroy_mesh(model->asset.mesh);
+            destroy_pieces(model->asset.detail);
             gpu_destroy_buffer(model->asset.skins_buffer);
         }
 
@@ -799,6 +900,7 @@ void pak_close(void)
         pak_group_free(scene_group);
         pak_unpin_all();
         pak_release_unused(1);
+        asset_streaming_shutdown();
     }
 
     pak_stream_close();

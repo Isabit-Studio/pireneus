@@ -25,6 +25,9 @@ extern "C" {
 // while it's played, with what they need : a thread of its own reads and decompresses it, and the GPU gets it a couple of
 // milliseconds at a time. What several cells use is only there once, for as long as one of them is.
 //
+// Of textures and models, only the coarse levels are loaded that way. The finer ones are entries of their own, read when
+// what shows them is seen from close enough (streaming/asset_streaming.h).
+//
 //     game = pak_open(path);         // before create_renderer() : it also provides the shaders
 //     ...
 //     pak_load_scene(game->startup_scene, &scene);
@@ -92,7 +95,8 @@ typedef enum
     PAK_WORLD,              // a PakWorld, by scene : the partitioned ones'
     PAK_CELL,               // the SceneObjects of one of its cells, by "<scene>@<index>"
     PAK_HLOD,               // an HlodHeader, by scene (scene/scene_hlod.h)
-    PAK_HLOD_PROXY          // an HlodMesh, by "<scene>%<node>"
+    PAK_HLOD_PROXY,         // an HlodMesh, by "<scene>%<node>"
+    PAK_STREAMED            // a level of a texture or of a model's mesh, by pak_level_key()
 } PakKind;
 
 typedef enum
@@ -129,19 +133,31 @@ typedef struct
     int32_t height;
     int32_t format;         // GpuFormat
     int32_t mip_count;
-    // The levels follow, one after the other (gpu_format_level_size()).
+    int32_t first_mip;      // the finer ones are PAK_STREAMED entries
+    int32_t reserved[3];
+    // The levels from there follow, one after the other (gpu_format_level_size()).
 } PakTexture;
 
 #define PAK_MATERIAL_TEXTURES 5 // base color, emissive, normal, metallic-roughness, occlusion
 
+// A piece of a model. Each of its finer levels is a PAK_STREAMED entry : the vertices it adds, then its indices.
 typedef struct
 {
-    ModelAsset asset;       // without its mesh, textures and skins buffer
-    AnimRig rig;            // node_count = 0 : none
-    int32_t index_count;
-    uint32_t kept_size;     // what's still needed once it's on the GPU : the geometry comes last (first, a rig's)
+    int32_t base;           // the finest of the levels that are in the model's entry
+    int32_t vertex_counts[MESH_DETAIL_MAX_LEVELS]; // with each level, and the coarser ones
+    int32_t index_counts[MESH_DETAIL_MAX_LEVELS];
     uint64_t vertices;      // offsets
     uint64_t indices;
+} PakPiece;
+
+typedef struct
+{
+    ModelAsset asset;       // without its mesh, textures, skins buffer and detail
+    MeshDetail detail;      // without its pieces' meshes
+    AnimRig rig;            // node_count = 0 : none
+    uint32_t kept_size;     // what's still needed once it's on the GPU : the geometry comes last (first, a rig's)
+    uint64_t pieces;        // offsets ; of the PakPieces
+    uint64_t vertices;      // a rig's
     uint64_t skins;
     uint64_t texture_keys;  // PAK_MATERIAL_TEXTURES per material ; 0 : none
 } PakModel;
@@ -149,6 +165,7 @@ typedef struct
 typedef struct
 {
     LevelMesh level;
+    MeshDetail detail;
     int32_t index_count;
     uint32_t kept_size;
     uint64_t vertices;
@@ -174,6 +191,7 @@ typedef struct
 } PakWorld;
 
 uint64_t pak_key(PakKind kind, const char* name);
+uint64_t pak_level_key(uint64_t key, int piece, int level); // of the entry `key` ; `piece` : of a model (streaming/mesh_detail.h), 0 for a texture
 uint32_t pak_layout(void);
 
 #ifdef __cplusplus

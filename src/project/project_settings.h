@@ -5,6 +5,7 @@
 
 #include "renderer/render2d/render2d.h"
 #include "renderer/render3d/render3d.h"
+#include "streaming/asset_streaming.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -71,6 +72,9 @@ typedef struct
     // Render quality
     int quality_preset;            // QualityPreset
     Render3DQuality quality;
+
+    // How much of its textures and meshes a game has in video memory
+    AssetStreamingSettings streaming;
 
     // Baked lighting (bake/bake_data.h) : whether to use it
     int use_baked_lighting;

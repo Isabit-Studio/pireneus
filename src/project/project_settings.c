@@ -92,6 +92,8 @@ void project_apply_quality_preset(ProjectSettings* settings, QualityPreset prese
     q->volumetrics_enabled = preset != QUALITY_LOW;
     q->volumetric_steps = preset == QUALITY_ULTRA ? 48 : preset == QUALITY_HIGH ? 24 : 16;
     q->volumetric_local_lights = preset == QUALITY_HIGH || preset == QUALITY_ULTRA;
+    settings->streaming.texture_detail = preset == QUALITY_LOW ? -1.0f : preset == QUALITY_MEDIUM ? -0.5f : 0.0f;
+    settings->streaming.mesh_error = preset == QUALITY_LOW ? 2.0f : preset == QUALITY_MEDIUM ? 1.5f : preset == QUALITY_HIGH ? 1.0f : 0.5f;
     q->lightmap_bicubic = 1; // three more texture reads : nothing next to what it does for the shadows
 
     // Realtime GI : Deferred+'s, from High up (where the GPU traces rays) ; Forward+ relies on the bake.

@@ -86,6 +86,7 @@ add_library(pireneus STATIC
     src/scene/scene_render.c
     src/scene/scene_lighting.c
     src/scene/scene_hlod.c
+    src/scene/scene_detail.c
     src/scene/scene_tilemap.c
     src/scene/scene_terrain.c
     src/scene/scene_runtime.c
@@ -95,6 +96,8 @@ add_library(pireneus STATIC
     src/script/script_runtime.c
     src/script/script_engine.c
     src/script/builtin/character_controller.c
+    src/streaming/asset_streaming.c
+    src/streaming/stream_plan.c
     src/terrain/terrain.c
     src/terrain/terrain_mesh.c
     src/world/world_partition.c
@@ -136,7 +139,7 @@ else()
 endif()
 
 if(WIN32)
-    target_sources(pireneus PRIVATE src/renderer/dx12/dx12_renderer.c)
+    target_sources(pireneus PRIVATE src/renderer/dx12/dx12_renderer.c src/renderer/dx12/dx12_pool.c)
     target_link_libraries(pireneus PUBLIC d3d12 dxgi dxguid)
 elseif(APPLE)
     # Metal (macOS only), in Objective-C without ARC : Metal objects are held in C structs and released

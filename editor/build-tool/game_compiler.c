@@ -11,6 +11,7 @@
 #include "assets/image_file.h"
 #include "bake/bake.h"
 #include "bake/bake_data_internal.h"
+#include "detail/mesh_detail_build.h"
 #include "hlod/hlod_file.h"
 #include "hlod/hlod_scene.h"
 #include "jobs/jobs.h"
@@ -50,6 +51,10 @@ typedef struct
     int loaded;
     int is_linked;       // its entry to those of its textures
     int* textures;       // per ModelData::textures : its index in `textures`, -1 : unused
+    int needs_rig;       // something moves, or might. Else it's as good as without one, and lighter
+    int has_lightmap;    // in one scene at least
+    int* sources;        // per vertex, as it's in the game : which of ModelData::vertices it is
+    int vertex_count;    // there
 } CompiledModel;
 
 // A material texture to compile.
@@ -71,6 +76,7 @@ typedef struct
     char path[ASSET_PATH_SIZE];
     Scene* scene;
     WorldBuild* world;      // with the scenes placed in it, and its cells
+    BakeResult* bake;       // its lighting ; NULL : none
     SceneObject* objects;   // those that are always there, as they are in the game
     int object_count;
     uint64_t owner;         // the entry that what's found now is needed by
@@ -563,6 +569,8 @@ static void need_environment(CompiledScene* compiled)
 }
 
 // Without the faces of tool materials (nodraw, clip...), that only collide.
+static void add_detail(Blob* blob, const MeshDetail* detail, MeshDetail* out_stored);
+
 static void add_level_mesh(CompiledScene* scene, const char* name, uint32_t handle)
 {
     const EditMesh* mesh = edit_mesh_store_get(handle);
@@ -619,6 +627,22 @@ static void add_level_mesh(CompiledScene* scene, const char* name, uint32_t hand
         ((LevelMeshPart*)(blob.data + parts))[p].material = (const char*)(uintptr_t)offset;
     }
 
+    MeshDetailBuild build;
+    DetailSource* sources = SDL_malloc(sizeof(DetailSource) * (size_t)SDL_max(1, part_count));
+
+    for (int p = 0; p < part_count; p++)
+    {
+        sources[p].first_index = geometry.parts[p].first_index;
+        sources[p].index_count = geometry.parts[p].index_count;
+    }
+
+    if (mesh_detail_build(geometry.vertices, geometry.vertex_count, indices, NULL, sources, part_count, 0, &build))
+    {
+        add_detail(&blob, &build.detail, &stored.detail);
+        mesh_detail_free(&build);
+    }
+
+    SDL_free(sources);
     stored.kept_size = (uint32_t)blob.size;
     stored.level.vertex_count = geometry.vertex_count;
     stored.level.parts = (const LevelMeshPart*)(uintptr_t)parts;
@@ -696,6 +720,7 @@ static void need_asset(CompiledScene* compiled, const char* path, AssetType type
         object.body_type = SCENE_BODY_DYNAMIC;
         need_model(compiled, path);
         need_collision(compiled, &object, "");
+        models[find_model(path)].needs_rig = 1;
         break;
     }
 
@@ -745,6 +770,7 @@ static void gather_object(CompiledScene* compiled, SceneObject* object)
     else if (object->model[0])
     {
         need_model(compiled, object->model);
+        models[find_model(object->model)].needs_rig |= !scene_object_is_static(object);
     }
     else if (object->terrain[0])
     {
@@ -982,19 +1008,110 @@ static void compile_textures(void* context, int begin, int end)
     }
 }
 
-static void add_model(const CompiledModel* model)
+// Its finer levels, the coarsest first : as they're read.
+static void split_texture(CompiledTexture* texture)
+{
+    void* levels[GPU_MAX_MIPS];
+    size_t sizes[GPU_MAX_MIPS];
+    uint64_t key = pak_key(texture->srgb ? PAK_TEXTURE_SRGB : PAK_TEXTURE, texture->name);
+
+    for (int l = texture_split(texture->compiled, &texture->compiled_size, levels, sizes) - 1; l >= 0; l--)
+    {
+        pak_writer_add_key(writer, PAK_STREAMED, pak_level_key(key, 0, l), levels[l], sizes[l], NULL);
+    }
+
+    texture->compiled = SDL_realloc(texture->compiled, texture->compiled_size);
+}
+
+static void add_detail(Blob* blob, const MeshDetail* detail, MeshDetail* out_stored)
+{
+    *out_stored = *detail;
+    out_stored->parts = (const DetailPart*)(uintptr_t)blob_add(blob, detail->parts, sizeof(DetailPart) * (size_t)detail->part_count);
+    out_stored->clusters = (const DetailCluster*)(uintptr_t)blob_add(blob, detail->clusters, sizeof(DetailCluster) * (size_t)detail->cluster_count);
+    out_stored->pieces = (DetailPiece*)(uintptr_t)blob_add(blob, detail->pieces, sizeof(DetailPiece) * (size_t)detail->piece_count);
+}
+
+// Per vertex of the game's model, what was per vertex of its file. SDL_free() it.
+static void* reorder(const CompiledModel* model, const void* data, size_t stride)
+{
+    uint8_t* out = SDL_malloc(stride * (size_t)SDL_max(1, model->vertex_count));
+
+    for (int v = 0; v < model->vertex_count; v++)
+    {
+        SDL_memcpy(out + stride * (size_t)v, (const uint8_t*)data + stride * (size_t)model->sources[v], stride);
+    }
+
+    return out;
+}
+
+// The levels of its pieces that are read when they're needed, the coarsest first.
+static void add_model_levels(const CompiledModel* model, const MeshDetailBuild* build, const MeshVertex* vertices)
+{
+    uint64_t key = pak_key(PAK_MODEL, model->path);
+
+    for (int p = 0; p < build->detail.piece_count; p++)
+    {
+        const DetailLayout* layout = &build->layouts[p];
+        const MeshVertex* piece_vertices = vertices + build->detail.pieces[p].first_vertex;
+        const uint32_t* piece_indices = build->indices + layout->first_index;
+
+        for (int l = layout->base - 1; l >= 0; l--)
+        {
+            int first_vertex = layout->vertex_counts[l + 1];
+            int first_index = layout->index_counts[l + 1];
+            size_t vertices_size = sizeof(MeshVertex) * (size_t)(layout->vertex_counts[l] - first_vertex);
+            size_t indices_size = sizeof(uint32_t) * (size_t)(layout->index_counts[l] - first_index);
+            uint8_t* level = SDL_malloc(SDL_max(1, vertices_size + indices_size));
+            SDL_memcpy(level, piece_vertices + first_vertex, vertices_size);
+            SDL_memcpy(level + vertices_size, piece_indices + first_index, indices_size);
+            pak_writer_add_key(writer, PAK_STREAMED, pak_level_key(key, p, l), level, vertices_size + indices_size, NULL);
+        }
+    }
+}
+
+static void add_model(CompiledModel* model)
 {
     const ModelData* data = &model->data;
+    const AnimRig* rig = model->needs_rig ? data->rig : NULL;
+    DetailSource* parts = SDL_malloc(sizeof(DetailSource) * (size_t)SDL_max(1, data->submesh_count));
+    MeshDetailBuild build;
+
+    for (int s = 0; s < data->submesh_count; s++)
+    {
+        parts[s].first_index = data->submeshes[s].first_index;
+        parts[s].index_count = data->submeshes[s].index_count;
+    }
+
+    // An animated one is deformed whole, in memory : it has levels to draw, but they're all there.
+    int is_built = mesh_detail_build(data->vertices, data->vertex_count, data->indices, model->has_lightmap ? data->vertex_charts : NULL, parts,
+        data->submesh_count, rig ? MESH_DETAIL_LEVELS : MESH_DETAIL_LEVELS | MESH_DETAIL_PIECES, &build);
+    SDL_free(parts);
+
+    if (!is_built)
+    {
+        warn("there isn't enough memory for the model '%s'.", model->path);
+        return;
+    }
+
+    model->vertex_count = build.vertex_count;
+    model->sources = build.sources;
+    build.sources = NULL;
+
     Blob blob = { 0 };
     PakModel stored;
     SDL_zero(stored);
     blob_add(&blob, &stored, sizeof(stored));
 
     ModelAsset* asset = &stored.asset;
-    asset->vertex_count = data->vertex_count;
+    asset->vertex_count = model->vertex_count;
     asset->submesh_count = data->submesh_count;
     asset->material_count = data->material_count;
     asset->submeshes = (const ModelSubmesh*)(uintptr_t)blob_add(&blob, data->submeshes, sizeof(ModelSubmesh) * (size_t)data->submesh_count);
+
+    add_detail(&blob, &build.detail, &stored.detail);
+    PakPiece* pieces = SDL_calloc((size_t)build.detail.piece_count, sizeof(PakPiece));
+    MeshVertex* vertices = reorder(model, data->vertices, sizeof(MeshVertex));
+    stored.pieces = blob_add(&blob, pieces, sizeof(PakPiece) * (size_t)build.detail.piece_count); // filled below
 
     for (int axis = 0; axis < 3; axis++)
     {
@@ -1035,9 +1152,8 @@ static void add_model(const CompiledModel* model)
     SDL_free(materials);
     SDL_free(keys);
 
-    if (data->rig)
+    if (rig)
     {
-        const AnimRig* rig = data->rig;
         AnimClip* clips = SDL_malloc(sizeof(AnimClip) * (size_t)SDL_max(1, rig->clip_count));
 
         for (int c = 0; c < rig->clip_count; c++)
@@ -1064,29 +1180,61 @@ static void add_model(const CompiledModel* model)
         SDL_free(clips);
 
         // What deforms it on the CPU stays there.
-        stored.skins = blob_add(&blob, data->skins, sizeof(VertexSkin) * (size_t)data->vertex_count);
-        stored.vertices = blob_add(&blob, data->vertices, sizeof(MeshVertex) * (size_t)data->vertex_count);
-        stored.kept_size = (uint32_t)blob.size;
-    }
-    else
-    {
-        stored.kept_size = (uint32_t)blob.size;
-        stored.vertices = blob_add(&blob, data->vertices, sizeof(MeshVertex) * (size_t)data->vertex_count);
+        VertexSkin* skins = reorder(model, data->skins, sizeof(VertexSkin));
+        stored.skins = blob_add(&blob, skins, sizeof(VertexSkin) * (size_t)model->vertex_count);
+        stored.vertices = blob_add(&blob, vertices, sizeof(MeshVertex) * (size_t)model->vertex_count);
+        SDL_free(skins);
     }
 
-    stored.index_count = data->index_count;
-    stored.indices = blob_add(&blob, data->indices, sizeof(uint32_t) * (size_t)data->index_count);
+    stored.kept_size = (uint32_t)blob.size;
+
+    for (int p = 0; p < build.detail.piece_count; p++)
+    {
+        const DetailLayout* layout = &build.layouts[p];
+        pieces[p].base = layout->base;
+        SDL_memcpy(pieces[p].vertex_counts, layout->vertex_counts, sizeof(pieces[p].vertex_counts));
+        SDL_memcpy(pieces[p].index_counts, layout->index_counts, sizeof(pieces[p].index_counts));
+        pieces[p].vertices = rig ? stored.vertices : blob_add(&blob, vertices + build.detail.pieces[p].first_vertex,
+            sizeof(MeshVertex) * (size_t)layout->vertex_counts[layout->base]);
+        pieces[p].indices = blob_add(&blob, build.indices + layout->first_index, sizeof(uint32_t) * (size_t)layout->index_counts[layout->base]);
+    }
+
+    SDL_memcpy(blob.data + stored.pieces, pieces, sizeof(PakPiece) * (size_t)build.detail.piece_count);
     SDL_memcpy(blob.data, &stored, sizeof(stored));
+    add_model_levels(model, &build, vertices);
     pak_writer_add(writer, PAK_MODEL, model->path, blob.data, blob.size, NULL);
+    SDL_free(pieces);
+    SDL_free(vertices);
+    mesh_detail_free(&build);
 }
 
 // --- Baked lighting ---------------------------------------------------------------------------------------------------
 
-static int add_lighting(const CompiledScene* scene)
+// The model that an object of the bake is, by its key. NULL : it's something else, whose vertices stay where they are.
+static CompiledModel* find_baked_model(const CompiledScene* scene, uint32_t key, int* out_is_model)
+{
+    const SceneObject* objects;
+    int count = 0;
+    world_build_scene(scene->world, 0, &objects, &count);
+    *out_is_model = 0;
+
+    for (int i = 0; i < count; i++)
+    {
+        if (!objects[i].mesh && objects[i].model[0] && bake_key(objects[i].name) == key)
+        {
+            int model = find_model(objects[i].model);
+            *out_is_model = 1;
+            return model >= 0 && models[model].loaded ? &models[model] : NULL;
+        }
+    }
+
+    return NULL;
+}
+
+static void load_lighting(CompiledScene* scene)
 {
     char relative[ASSET_PATH_SIZE];
     char path[PATH_SIZE];
-    char name[SCENE_PATH_SIZE + 32];
     SDL_snprintf(relative, sizeof(relative), "%s", scene->path);
     char* dot = SDL_strrchr(relative, '.');
 
@@ -1100,14 +1248,36 @@ static int add_lighting(const CompiledScene* scene)
 
     if (!project->settings.use_baked_lighting || !SDL_GetPathInfo(path, NULL))
     {
-        return 0;
+        return;
     }
 
-    BakeResult* bake = bake_load(path);
+    scene->bake = bake_load(path);
+
+    if (!scene->bake)
+    {
+        warn("the baked lighting of '%s' can't be read.", scene->path);
+    }
+
+    // Before the models are compiled : where they have lightmaps, all of their vertices matter.
+    for (int i = 0; scene->bake && i < scene->bake->object_count; i++)
+    {
+        int is_model = 0;
+        CompiledModel* model = scene->bake->objects[i].uvs ? find_baked_model(scene, scene->bake->objects[i].key, &is_model) : NULL;
+
+        if (model && model->data.vertex_count == scene->bake->objects[i].vertex_count)
+        {
+            model->has_lightmap = 1;
+        }
+    }
+}
+
+static int add_lighting(const CompiledScene* scene)
+{
+    char name[SCENE_PATH_SIZE + 32];
+    const BakeResult* bake = scene->bake;
 
     if (!bake)
     {
-        warn("the baked lighting of '%s' can't be read.", scene->path);
         return 0;
     }
 
@@ -1141,14 +1311,31 @@ static int add_lighting(const CompiledScene* scene)
 
         if (entry->uvs)
         {
+            int is_model = 0;
+            const CompiledModel* model = find_baked_model(scene, entry->key, &is_model);
+
+            // The model changed since : its lightmap no longer fits it.
+            if (is_model && (!model || !model->sources || model->data.vertex_count != entry->vertex_count))
+            {
+                continue;
+            }
+
+            // Its vertices were sorted by level of detail.
+            float* uvs = model ? reorder(model, entry->uvs, sizeof(float) * 2) : NULL;
+            uint16_t* rects = model && entry->rects ? reorder(model, entry->rects, sizeof(uint16_t) * 4) : NULL;
+            int vertex_count = model ? model->vertex_count : entry->vertex_count;
+            objects[i].vertex_count = vertex_count;
             objects[i].part_count = entry->part_count;
             objects[i].part_pages_offset = (uint32_t)blob_add(&blob, entry->part_pages, sizeof(int) * (size_t)entry->part_count);
-            objects[i].uvs_offset = (uint32_t)blob_add(&blob, entry->uvs, sizeof(float) * 2 * (size_t)entry->vertex_count);
+            objects[i].uvs_offset = (uint32_t)blob_add(&blob, uvs ? uvs : entry->uvs, sizeof(float) * 2 * (size_t)vertex_count);
 
             if (entry->rects)
             {
-                objects[i].rects_offset = (uint32_t)blob_add(&blob, entry->rects, sizeof(uint16_t) * 4 * (size_t)entry->vertex_count);
+                objects[i].rects_offset = (uint32_t)blob_add(&blob, rects ? rects : entry->rects, sizeof(uint16_t) * 4 * (size_t)vertex_count);
             }
+
+            SDL_free(uvs);
+            SDL_free(rects);
         }
     }
 
@@ -1201,6 +1388,7 @@ static int add_lighting(const CompiledScene* scene)
     for (int i = 0; i < bake->page_count; i++)
     {
         PakTexture* page = SDL_malloc(sizeof(PakTexture) + page_size);
+        SDL_zerop(page);
         page->width = page->height = bake->page_size;
         page->format = GPU_FORMAT_RGBA16F;
         page->mip_count = 1;
@@ -1216,7 +1404,6 @@ static int add_lighting(const CompiledScene* scene)
         pak_writer_add(writer, PAK_PROBES, scene->path, SDL_memcpy(SDL_malloc(volume.size), volume.data, volume.size), volume.size, NULL);
     }
 
-    bake_free(bake);
     return 1;
 }
 
@@ -1750,6 +1937,7 @@ static void compile_assets(void)
     {
         progress(8 + 12 * i / scene_count, "Scene %s", scenes[i].path);
         gather(&scenes[i]);
+        load_lighting(&scenes[i]);
     }
 
     // As many at a time as there are threads, twice over : enough to keep them busy, not to hold them all in memory.
@@ -1764,12 +1952,21 @@ static void compile_assets(void)
         {
             if (textures[t].compiled)
             {
-                pak_writer_add(writer, textures[t].srgb ? PAK_TEXTURE_SRGB : PAK_TEXTURE, textures[t].name, textures[t].compiled, textures[t].compiled_size, NULL);
+                split_texture(&textures[t]);
             }
             else
             {
                 warn("the texture '%s' can't be read.", textures[t].name);
             }
+        }
+    }
+
+    // What's left of them, which is loaded with the scenes : all together, after what isn't.
+    for (int t = 0; t < texture_count; t++)
+    {
+        if (textures[t].compiled)
+        {
+            pak_writer_add(writer, textures[t].srgb ? PAK_TEXTURE_SRGB : PAK_TEXTURE, textures[t].name, textures[t].compiled, textures[t].compiled_size, NULL);
         }
     }
 
@@ -1795,6 +1992,7 @@ static void release(void)
     for (int i = 0; i < model_count; i++)
     {
         SDL_free(models[i].textures);
+        SDL_free(models[i].sources);
 
         if (models[i].loaded)
         {
@@ -1805,6 +2003,7 @@ static void release(void)
     for (int i = 0; i < scene_count; i++)
     {
         world_build_free(scenes[i].world);
+        bake_free(scenes[i].bake);
         SDL_free(scenes[i].scene);
         SDL_free(scenes[i].objects);
         SDL_free(scenes[i].mesh_numbers);

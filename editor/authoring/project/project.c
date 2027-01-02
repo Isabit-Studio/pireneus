@@ -49,6 +49,7 @@ void project_default_settings(Project* project, ProjectTemplate template_kind)
     render2d_default_settings(&s->render_2d);
 
     render3d_default_quality(&s->quality);
+    asset_streaming_default_settings(&s->streaming);
     bake_default_settings(&project->bake);
     s->use_baked_lighting = 1;
     s->occlusion_culling = 1;
@@ -184,6 +185,10 @@ int project_save(const Project* project)
     write_text(&w, "\"gpu_driven\": %d, \"gpu_occlusion\": %d, \"skinning\": %d, ", q->gpu_driven, q->gpu_occlusion_culling, q->skinning);
     write_text(&w, "\"lightmap_bicubic\": %d, ", q->lightmap_bicubic);
     write_text(&w, "\"gi\": %d, \"gi_rays\": %d, \"gi_spacing\": %g, \"gi_lights\": %d },\n", q->gi_enabled, q->gi_rays, q->gi_spacing, q->gi_lights);
+
+    const AssetStreamingSettings* streaming = &s->streaming;
+    write_text(&w, "  \"streaming\": { \"enabled\": %d, \"budget\": %d, \"texture_detail\": %g, \"mesh_error\": %g },\n",
+        streaming->enabled, streaming->budget, streaming->texture_detail, streaming->mesh_error);
 
     const BakeSettings* b = &project->bake;
     write_text(&w, "  \"baking\": { \"use\": %d, \"culling\": %d, \"texels_per_meter\": %g, \"page_size\": %d, \"samples\": %d, \"bounces\": %d, ",
@@ -445,6 +450,13 @@ int project_open(const char* path, Project* out_project)
     q->gi_rays = SDL_clamp(read_int(quality, "gi_rays", q->gi_rays), 16, 256);
     q->gi_spacing = SDL_clamp(read_float(quality, "gi_spacing", q->gi_spacing), 0.25f, 16.0f);
     q->gi_lights = SDL_clamp(read_int(quality, "gi_lights", q->gi_lights), 0, 256);
+
+    const JsonValue* streaming = json_object_get(root, "streaming");
+    AssetStreamingSettings* a = &s->streaming;
+    a->enabled = read_int(streaming, "enabled", a->enabled);
+    a->budget = SDL_clamp(read_int(streaming, "budget", a->budget), 0, 65536);
+    a->texture_detail = SDL_clamp(read_float(streaming, "texture_detail", a->texture_detail), -4.0f, 2.0f);
+    a->mesh_error = SDL_clamp(read_float(streaming, "mesh_error", a->mesh_error), 0.0f, 16.0f);
 
     const JsonValue* baking = json_object_get(root, "baking");
     BakeSettings* b = &out_project->bake;

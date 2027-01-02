@@ -65,6 +65,8 @@ What it includes:
   same game runs as a server, without a window.
 - **[HLOD](docs/HLOD.md)**: static objects, terrains and their materials, baked together on their own for what's far, or by
   hand into a model.
+- **[Asset streaming](docs/Asset-Streaming.md)**: only the mips of textures and the levels of detail of meshes that show are
+  in video memory, within a budget; levels are made on their own.
 - **[Scripting](docs/Scripting.md)**: C or C++ in the project, for 2D and 3D alike: objects, physics, animation, camera,
   audio, input, and making the standalone game. Linked in a library or in the game's program, as the project chooses.
 - **Editor**: projects, asset browser, hierarchy, inspector, gizmos, play mode, tilemap painting.

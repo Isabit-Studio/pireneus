@@ -99,6 +99,8 @@ struct VisibleSurface
     float view_length;
     float3 shadow_position;
     float ao;
+    float2 uv_ddx;          // the texture coordinates' screen derivatives
+    float2 uv_ddy;
     float2 lightmap_uv;
     float lightmap_scale;   // how much of its lightmap page a meter covers
 };
@@ -189,6 +191,8 @@ VisibleSurface visible_surface(Frame frame, uint id, int2 pixel, float2 ndc)
     result.view_length = view_length;
     result.shadow_position = shadow_position;
     result.ao = min(surface.occlusion, screen_occlusion(frame, pixel));
+    result.uv_ddx = surface_input.uv_ddx;
+    result.uv_ddy = surface_input.uv_ddy;
     result.lightmap_uv = surface_input.lightmap_uv;
     result.lightmap_scale = lightmap_scale;
     return result;
@@ -256,8 +260,8 @@ float4 dpDebugPs(ScreenVaryings input) : SV_Target
     }
 
     VisibleSurface v = visible_surface(frame, id, pixel, pixel_ndc(frame, input.position.xy));
-    return float4(debug_view_color(frame, v.draw, v.instance, v.surface, v.lightmap_uv, v.lightmap_scale, v.ao, v.V, v.view_length,
-        v.shadow_position, input.position.xy), 1.0);
+    return float4(debug_view_color(frame, v.draw, v.instance, v.surface, v.uv_ddx, v.uv_ddy, v.lightmap_uv, v.lightmap_scale, v.ao, v.V,
+        v.view_length, v.shadow_position, input.position.xy), 1.0);
 }
 
 [shader("fragment")]

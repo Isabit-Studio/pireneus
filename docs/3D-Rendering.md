@@ -177,7 +177,7 @@ through the lights of its cluster.
 
 `render3d_set_debug()` takes a `Render3DDebug`:
 
-- `view`: what the image shows in place of the lit surfaces (`Render3DDebugView`: materials, light,
+- `view`: what the image shows in place of the lit surfaces (`Render3DDebugView`: materials, texel density, light,
   lightmaps, probe volume), in both pipelines. Their shading passes have a second entry point for it
   (`fpDebugPs`, `dpDebugPs`; `debug_view.slang`), so the normal ones don't change. Bloom, TAA, reflections
   traced on screen and fog are off meanwhile. Light goes through the usual exposure and tone mapper.

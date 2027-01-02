@@ -35,6 +35,7 @@ static const uint VIEW_PROBE_LIGHT = 19u;
 static const uint VIEW_PROBE_DENSITY = 20u;
 static const uint VIEW_PROBE_VALIDITY = 21u;
 static const uint VIEW_PROBE_SKY = 22u;
+static const uint VIEW_TEXEL_DENSITY = 23u;
 
 static const float3 DEBUG_BACKGROUND = float3(0.012, 0.012, 0.016);
 
@@ -73,9 +74,10 @@ float3 display_light(float3 light)
     return tone_map(light * params.x, int(params.y));
 }
 
-// `lightmap_scale` : how much of its page a meter of the surface covers (1 = all its width).
-float3 debug_view_color(Frame frame, uint draw, Instance instance, Surface s, float2 lightmap_uv, float lightmap_scale, float ao, float3 V,
-    float view_length, float3 shadow_position, float2 pixel)
+// `lightmap_scale` : how much of its page a meter of the surface covers (1 = all its width). `uv_ddx`, `uv_ddy` : the texture
+// coordinates' screen derivatives.
+float3 debug_view_color(Frame frame, uint draw, Instance instance, Surface s, float2 uv_ddx, float2 uv_ddy, float2 lightmap_uv,
+    float lightmap_scale, float ao, float3 V, float view_length, float3 shadow_position, float2 pixel)
 {
     uint view = inputs.w;
     float3 N = s.normal;
@@ -111,6 +113,32 @@ float3 debug_view_color(Frame frame, uint draw, Instance instance, Surface s, fl
     if (view == VIEW_OBJECTS)
     {
         return id_color(draw + 1u) * relief;
+    }
+
+    if (view == VIEW_TEXEL_DENSITY)
+    {
+        uint width = 0u;
+        uint height = 0u;
+
+        if ((instance.geometry.w & TERRAIN_FLAG) == 0u)
+        {
+            g_textures[NonUniformResourceIndex(instance.textures.x)].GetDimensions(width, height);
+        }
+
+        if (width <= 4u && height <= 4u)
+        {
+            return no_data(pixel); // a plain color
+        }
+
+        // Green : a texel per pixel, along the axis that has the fewest (anisotropic filtering reads the other's) ; red at
+        // four, which the mips leave out ; blue at a quarter : it's blurred.
+        float2 size = float2(float(width), float(height));
+        float2 along_x = uv_ddx * size;
+        float2 along_y = uv_ddy * size;
+        float longest = max(length(along_x), length(along_y));
+        float area = abs(along_x.x * along_y.y - along_x.y * along_y.x);
+        float texels = max(area / max(longest, 1e-6), longest / 16.0);
+        return heat_color(0.5 + 0.25 * log2(max(texels, 1e-6))) * relief;
     }
 
     // --- Light

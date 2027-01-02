@@ -14,6 +14,9 @@ int pak_writer_has(const PakWriter* writer, uint64_t key);
 // Takes `data` (SDL_free()d). `info` : PakEntry::info, NULL for zeros. An entry that's already there isn't added again.
 void pak_writer_add(PakWriter* writer, PakKind kind, const char* name, void* data, size_t size, const uint32_t info[3]);
 
+// The same, by its key.
+void pak_writer_add_key(PakWriter* writer, PakKind kind, uint64_t key, void* data, size_t size, const uint32_t info[3]);
+
 // An entry needs another to be used : it's loaded with it. In any order, whether they're added yet or not ; one that never
 // is doesn't count.
 void pak_writer_link(PakWriter* writer, uint64_t from, uint64_t to);

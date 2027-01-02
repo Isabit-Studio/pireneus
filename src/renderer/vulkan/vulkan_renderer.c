@@ -47,6 +47,8 @@ struct Texture
     VkFormat format;
     int is_depth;
     int samples;
+    uint32_t level_count;    // gpu_create_texture()'s, as GpuFormat : what gpu_resize_texture() starts from
+    GpuFormat gpu_format;
 };
 
 struct RenderTarget
@@ -737,6 +739,7 @@ static int create_allocator(void)
             (memory_budget_enabled ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0),
         .physicalDevice = physical_device,
         .device = device,
+        .preferredLargeHeapBlockSize = 64 * 1024 * 1024, // 256 MB by default : over 10 ms to take, while a game streams
         .instance = instance,
         .vulkanApiVersion = instance_api_version // must match create_instance()'s apiVersion
     };
@@ -3249,24 +3252,28 @@ static void destroy_device_buffer(DeviceBuffer* buffer)
     SDL_zerop(buffer);
 }
 
+static VkBufferUsageFlags mesh_buffer_usage(VkBufferUsageFlags usage)
+{
+    return usage | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+        (rt_available ? VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0);
+}
+
 Mesh* vulkan_create_mesh(const MeshVertex* vertices, int vertex_count, const uint32_t* indices, int index_count)
 {
     Mesh* mesh = SDL_calloc(1, sizeof(Mesh));
     VkDeviceSize vertices_size = sizeof(MeshVertex) * (VkDeviceSize)vertex_count;
     VkDeviceSize indices_size = sizeof(uint32_t) * (VkDeviceSize)index_count;
 
-    VkBufferUsageFlags ray_usage = rt_available ? VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0;
-
     mesh->vertex_count = (uint32_t)vertex_count;
 
-    if (!create_device_buffer(vertices, vertices_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | ray_usage, &mesh->vertices))
+    if (!create_device_buffer(vertices, vertices_size, mesh_buffer_usage(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT), &mesh->vertices))
     {
         printf("Could not create a Vulkan mesh vertex buffer.\n");
         SDL_free(mesh);
         return NULL;
     }
 
-    if (!create_device_buffer(indices, indices_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | ray_usage, &mesh->indices))
+    if (!create_device_buffer(indices, indices_size, mesh_buffer_usage(VK_BUFFER_USAGE_INDEX_BUFFER_BIT), &mesh->indices))
     {
         printf("Could not create a Vulkan mesh index buffer.\n");
         destroy_device_buffer(&mesh->vertices);
@@ -3366,8 +3373,15 @@ Texture* vulkan_gpu_create_texture(const GpuTextureDesc* desc)
     texture->format = to_vk_format(desc->format);
     texture->is_depth = desc->format == GPU_FORMAT_D32;
     texture->samples = SDL_max(1, desc->samples);
+    texture->level_count = (uint32_t)desc->mip_count;
+    texture->gpu_format = desc->format;
 
     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
+    if (desc->usage == GPU_USAGE_SAMPLED)
+    {
+        usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT; // gpu_resize_texture()
+    }
 
     if (desc->usage & GPU_USAGE_RENDER_TARGET)
     {
@@ -3489,6 +3503,204 @@ Texture* vulkan_gpu_create_texture(const GpuTextureDesc* desc)
 uint32_t vulkan_gpu_texture_index(Texture* texture)
 {
     return texture->bindless_index;
+}
+
+int vulkan_gpu_texture_level_count(Texture* texture)
+{
+    return (int)texture->level_count;
+}
+
+Texture* vulkan_gpu_resize_texture(Texture* source, int added)
+{
+    GpuTextureDesc desc;
+    SDL_zero(desc);
+    desc.width = (int)(added > 0 ? source->width << added : SDL_max(1u, source->width >> -added));
+    desc.height = (int)(added > 0 ? source->height << added : SDL_max(1u, source->height >> -added));
+    desc.mip_count = (int)source->level_count + added;
+    desc.format = source->gpu_format;
+    desc.usage = GPU_USAGE_SAMPLED;
+    Texture* texture = vulkan_gpu_create_texture(&desc);
+
+    if (!texture)
+    {
+        return NULL;
+    }
+
+    const VkImageLayout read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    const VkPipelineStageFlags all = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkCommandBuffer command_buffer = upload_commands();
+    image_barrier(command_buffer, source, source->level_count, read, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, all, VK_ACCESS_MEMORY_WRITE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    image_barrier(command_buffer, texture, texture->level_count, read, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, all, VK_ACCESS_MEMORY_WRITE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+
+    for (int level = SDL_max(0, added); level < (int)texture->level_count; level++)
+    {
+        VkImageCopy region = {
+            .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)(level - added), 0, 1 },
+            .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)level, 0, 1 },
+            .extent = { SDL_max(1u, texture->width >> level), SDL_max(1u, texture->height >> level), 1 }
+        };
+
+        vkCmdCopyImage(command_buffer, source->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    }
+
+    image_barrier(command_buffer, source, source->level_count, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, read, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+        all, VK_ACCESS_SHADER_READ_BIT);
+    image_barrier(command_buffer, texture, texture->level_count, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, read, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_ACCESS_TRANSFER_WRITE_BIT, all, VK_ACCESS_SHADER_READ_BIT);
+    return texture;
+}
+
+int vulkan_gpu_write_texture(Texture* texture, int level, int first_row, int row_count, const void* rows)
+{
+    int width = (int)SDL_max(1u, texture->width >> level);
+    int height = (int)SDL_max(1u, texture->height >> level);
+    int block = gpu_format_is_compressed(texture->gpu_format) ? 4 : 1;
+
+    if (first_row < 0 || first_row + row_count > (height + block - 1) / block)
+    {
+        return 0;
+    }
+
+    VkBuffer staging;
+    VkDeviceSize staging_offset;
+    size_t size = gpu_format_level_size(texture->gpu_format, width, block) * (size_t)row_count;
+    void* mapped = allocate_staging(size, &staging, &staging_offset);
+
+    if (!mapped)
+    {
+        return 0;
+    }
+
+    SDL_memcpy(mapped, rows, size);
+
+    VkImageMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = texture->image,
+        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)level, 1, 0, 1 }
+    };
+
+    VkBufferImageCopy region = {
+        .bufferOffset = staging_offset,
+        .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)level, 0, 1 },
+        .imageOffset = { 0, first_row * block, 0 },
+        .imageExtent = { (uint32_t)width, (uint32_t)SDL_min(row_count * block, height - first_row * block), 1 }
+    };
+
+    VkCommandBuffer command_buffer = upload_commands();
+    vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+    vkCmdCopyBufferToImage(command_buffer, staging, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+    return 1;
+}
+
+void vulkan_gpu_swap_textures(Texture* a, Texture* b)
+{
+    Texture held = *a;
+    *a = *b;
+    *b = held;
+}
+
+// The buffer, left for its contents to be copied.
+static int create_empty_buffer(VkDeviceSize size, VkBufferUsageFlags usage, DeviceBuffer* out_buffer)
+{
+    VkBufferCreateInfo buffer_create_info = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = size,
+        .usage = usage,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE
+    };
+
+    VmaAllocationCreateInfo allocation_create_info = { .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE };
+
+    if (vmaCreateBuffer(allocator, &buffer_create_info, &allocation_create_info, &out_buffer->buffer, &out_buffer->allocation, NULL) != VK_SUCCESS)
+    {
+        return 0;
+    }
+
+    out_buffer->bindless_index = register_bindless_buffer(out_buffer->buffer);
+    return 1;
+}
+
+Mesh* vulkan_gpu_resize_mesh(Mesh* source, int vertex_count, int index_count)
+{
+    Mesh* mesh = SDL_calloc(1, sizeof(Mesh));
+    mesh->vertex_count = (uint32_t)vertex_count;
+    mesh->index_count = (uint32_t)index_count;
+
+    if (!create_empty_buffer(sizeof(MeshVertex) * (VkDeviceSize)vertex_count, mesh_buffer_usage(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT), &mesh->vertices))
+    {
+        printf("Could not create a Vulkan mesh vertex buffer.\n");
+        SDL_free(mesh);
+        return NULL;
+    }
+
+    if (!create_empty_buffer(sizeof(uint32_t) * (VkDeviceSize)index_count, mesh_buffer_usage(VK_BUFFER_USAGE_INDEX_BUFFER_BIT), &mesh->indices))
+    {
+        printf("Could not create a Vulkan mesh index buffer.\n");
+        destroy_device_buffer(&mesh->vertices);
+        SDL_free(mesh);
+        return NULL;
+    }
+
+    // What fills the source may still be in this same command buffer.
+    VkMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT
+    };
+
+    VkBufferCopy vertices = { 0, 0, sizeof(MeshVertex) * (VkDeviceSize)SDL_min(source->vertex_count, mesh->vertex_count) };
+    VkBufferCopy indices = { 0, 0, sizeof(uint32_t) * (VkDeviceSize)SDL_min(source->index_count, mesh->index_count) };
+    VkCommandBuffer command_buffer = upload_commands();
+    vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
+    vkCmdCopyBuffer(command_buffer, source->vertices.buffer, mesh->vertices.buffer, 1, &vertices);
+    vkCmdCopyBuffer(command_buffer, source->indices.buffer, mesh->indices.buffer, 1, &indices);
+    unbuilt_copies = 1;
+    return mesh;
+}
+
+static int write_device_buffer(DeviceBuffer* buffer, VkDeviceSize offset, const void* data, VkDeviceSize size)
+{
+    VkBuffer staging;
+    VkDeviceSize staging_offset;
+    void* mapped = size > 0 ? allocate_staging(size, &staging, &staging_offset) : NULL;
+
+    if (!mapped)
+    {
+        return size == 0;
+    }
+
+    SDL_memcpy(mapped, data, (size_t)size);
+    VkBufferCopy region = { staging_offset, offset, size };
+    vkCmdCopyBuffer(upload_commands(), staging, buffer->buffer, 1, &region); // parts that nothing else writes : in any order
+    unbuilt_copies = 1;
+    return 1;
+}
+
+int vulkan_gpu_write_mesh(Mesh* mesh, int first_vertex, const MeshVertex* vertices, int vertex_count, int first_index, const uint32_t* indices,
+    int index_count)
+{
+    return write_device_buffer(&mesh->vertices, sizeof(MeshVertex) * (VkDeviceSize)first_vertex, vertices, sizeof(MeshVertex) * (VkDeviceSize)vertex_count) &&
+        write_device_buffer(&mesh->indices, sizeof(uint32_t) * (VkDeviceSize)first_index, indices, sizeof(uint32_t) * (VkDeviceSize)index_count);
+}
+
+void vulkan_gpu_swap_meshes(Mesh* a, Mesh* b)
+{
+    Mesh held = *a;
+    *a = *b;
+    *b = held;
 }
 
 static uint32_t vk_pixel_size(VkFormat format)
@@ -4605,6 +4817,13 @@ static const RendererBackend vulkan_backend = {
     .gpu_supported = vulkan_gpu_supported,
     .gpu_create_texture = vulkan_gpu_create_texture,
     .gpu_texture_index = vulkan_gpu_texture_index,
+    .gpu_resize_texture = vulkan_gpu_resize_texture,
+    .gpu_write_texture = vulkan_gpu_write_texture,
+    .gpu_texture_level_count = vulkan_gpu_texture_level_count,
+    .gpu_swap_textures = vulkan_gpu_swap_textures,
+    .gpu_resize_mesh = vulkan_gpu_resize_mesh,
+    .gpu_write_mesh = vulkan_gpu_write_mesh,
+    .gpu_swap_meshes = vulkan_gpu_swap_meshes,
     .gpu_read_texture = vulkan_gpu_read_texture,
     .gpu_create_buffer = vulkan_gpu_create_buffer,
     .gpu_create_dynamic_buffer = vulkan_gpu_create_dynamic_buffer,

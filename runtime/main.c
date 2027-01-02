@@ -34,6 +34,7 @@
 #include "scene/scene_runtime.h"
 #include "scene/scene_terrain.h"
 #include "script/script_registry.h"
+#include "streaming/asset_streaming.h"
 
 #define MAX_FRAME_TIME 0.1f // a slower frame slows the game down, rather than making it jump
 #define MAX_SERVER_DELAY 0.25 // seconds : a server that's later than that doesn't catch up with the clock anymore
@@ -231,6 +232,16 @@ static void print_frames(int count, Uint64 duration, Uint64 worst)
         scene_hlod_get_stats(&stats);
         printf("HLODs : %d proxies drawn, for %d parts of objects ; %d triangles, %d on their way, %.1f MB.\n", stats.proxies, stats.replaced,
             stats.triangles, stats.loading, (double)stats.memory / (1024.0 * 1024.0));
+    }
+
+    AssetStreamingStats assets;
+    asset_streaming_get_stats(&assets);
+
+    if (assets.textures + assets.meshes > 0)
+    {
+        printf("Streaming : %d textures and %d meshes, %.1f MB out of %.1f, budget %.0f MB, %d on their way ; it took %.3f ms at worst.\n", assets.textures,
+            assets.meshes, (double)assets.memory / (1024.0 * 1024.0), (double)assets.whole / (1024.0 * 1024.0),
+            (double)assets.budget / (1024.0 * 1024.0), assets.loading, assets.worst_ms);
     }
 }
 

@@ -367,6 +367,27 @@ void editor_draw_project_settings(bool* open)
                 quality_changed |= ImGui::SliderInt("Bouncing lights", &q->gi_lights, 0, 64);
             }
 
+            if (s->render_path != RENDER_PATH_2D)
+            {
+                ImGui::SeparatorText("Asset streaming");
+                AssetStreamingSettings* streaming = &s->streaming;
+                bool enabled = streaming->enabled != 0;
+
+                // Whether there's any and how much memory it may take aren't a matter of quality : presets leave them alone.
+                if (ImGui::Checkbox("Load textures and meshes as they're needed", &enabled)) { streaming->enabled = enabled; changed = true; }
+                ImGui::SetItemTooltip("In the built game : only the mips and the levels of detail that show are in video memory.\n"
+                    "The editor always has everything in full");
+                ImGui::BeginDisabled(!enabled);
+                changed |= ImGui::SliderInt("Memory budget", &streaming->budget, 0, 8192, streaming->budget > 0 ? "%d MB" : "Automatic");
+                ImGui::SetItemTooltip("Video memory for what's streamed ; automatic : what the rest of the game leaves of the graphics card's.\n"
+                    "When what shows doesn't fit, everything gets a little blurrier");
+                ImGui::EndDisabled();
+                quality_changed |= ImGui::SliderFloat("Texture detail", &streaming->texture_detail, -3.0f, 1.0f, "%+.2f mips");
+                ImGui::SetItemTooltip("0 : a texel per pixel ; -1 : one for two pixels, four times less memory");
+                quality_changed |= ImGui::SliderFloat("Mesh error", &streaming->mesh_error, 0.0f, 8.0f, "%.2f pixels");
+                ImGui::SetItemTooltip("How far simplified meshes may be from the real ones, in the image. 0 : never simplified");
+            }
+
             if (quality_changed)
             {
                 s->quality_preset = QUALITY_CUSTOM;

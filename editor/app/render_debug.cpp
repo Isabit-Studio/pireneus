@@ -22,7 +22,8 @@ enum
     LEGEND_LEVELS,
     LEGEND_VALIDITY,
     LEGEND_SOURCE,
-    LEGEND_CASCADES
+    LEGEND_CASCADES,
+    LEGEND_TEXELS
 };
 
 typedef struct
@@ -58,6 +59,8 @@ static const ViewInfo views[RENDER3D_VIEW_COUNT] = {
     { NULL, "Probe density", "How far apart the probes lighting each surface are ; stripes : outside the volume", LEGEND_LEVELS },
     { NULL, "Probe validity", "Red : among probes buried in geometry, where light may leak", LEGEND_VALIDITY },
     { NULL, "Probe sky share", "How much of the sky's light arrives ; white : all of it", LEGEND_BLACK_WHITE },
+    { "Textures", "Texel density", "The base color's texels per pixel : in red, finer than what shows, and left out of memory by a game's streaming ; "
+        "in blue, blurred ; stripes : a plain color, or a terrain", LEGEND_TEXELS },
 };
 
 static const char* const shading_names[RENDER3D_PROBES_COUNT] = { "Hidden", "Light", "Density", "Validity", "Sky share", "Sun visibility" };
@@ -708,6 +711,9 @@ static void draw_legend_colors(ImDrawList* draw_list, float x, float y, int lege
         legend_gradient(draw_list, x, y, heat, 5, names[0], names[1]);
         break;
     }
+    case LEGEND_TEXELS:
+        legend_gradient(draw_list, x, y, heat, 5, "1/4", "4 texels per pixel");
+        break;
     case LEGEND_LIGHT_COUNT:
         legend_gradient(draw_list, x, y, heat, 5, "1", "16 lights or more");
         break;

@@ -180,8 +180,11 @@ static void flush(PakWriter* writer)
 
 void pak_writer_add(PakWriter* writer, PakKind kind, const char* name, void* data, size_t size, const uint32_t info[3])
 {
-    uint64_t key = pak_key(kind, name);
+    pak_writer_add_key(writer, kind, pak_key(kind, name), data, size, info);
+}
 
+void pak_writer_add_key(PakWriter* writer, PakKind kind, uint64_t key, void* data, size_t size, const uint32_t info[3])
+{
     if (pak_writer_has(writer, key))
     {
         SDL_free(data);

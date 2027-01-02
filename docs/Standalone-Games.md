@@ -34,9 +34,9 @@ The output folder is the project's (`Build/` by default). Only assets the chosen
 
 | Source | In the pack |
 | --- | --- |
-| Textures (PNG, JPEG, TGA...) | BC1 (opaque), BC3 (with alpha) or BC5 (normal maps), with their mips. DDS files keep their blocks. Uncompressed RGBA8 with *Compress textures* off. |
+| Textures (PNG, JPEG, TGA...) | BC1 (opaque), BC3 (with alpha) or BC5 (normal maps), with their mips, the finer ones [read as they're needed](Asset-Streaming). DDS files keep their blocks. Uncompressed RGBA8 with *Compress textures* off. |
 | Sprites, tilesets | RGBA8: compression would show on pixel art. |
-| Models (FBX, glTF, OBJ) | Vertex and index buffers, submeshes, materials, skeletons and clips, as the renderer takes them. |
+| Models (FBX, glTF, OBJ) | Vertex and index buffers, submeshes, materials, skeletons and clips, as the renderer takes them. Simplified levels too, [streamed](Asset-Streaming). |
 | Editable meshes | Triangles, grouped by material. Faces with a tool material (`nodraw`, `clip`) only stay in the collision. |
 | Colliders | Hulls and triangle meshes already cooked for Box3D. |
 | Skies (HDR, EXR) | The prefiltered environment. |
@@ -69,7 +69,7 @@ Tests and measurements can use the runtime's options:
 | --- | --- |
 | `--scene <path>` | Starts from another scene of the pack |
 | `--pack <file>` | Plays another pack |
-| `--frames <n>` | Quits after n frames, and prints how long they took. With `--headless`, as fast as it can |
+| `--frames <n>` | Quits after n frames, and prints how long they took, and what was [streamed](Asset-Streaming). With `--headless`, as fast as it can |
 | `--headless` | A server: no window, no picture, no sound (see [World partition](World-Partition#servers-and-multiplayer)). Ctrl+C stops it |
 | `PIRENEUS_RENDERER=vulkan`, `dx12`, `metal` | Overrides the project's graphics API |
 
@@ -99,8 +99,8 @@ Release build, DirectX 12, on a Radeon RX 6900 XT:
 | Program start to first frame | about 0.5 s |
 | CPU work per frame, all threads | about 1 million cycles |
 
-The [Bistro](Demo-Scenes) (2.8 million triangles, 400 textures) is compiled in 14 seconds into a 724 MB pack. Its first
-frame comes after 1.9 s (Vulkan: 1.1 s), instead of about 5 s from the source files in the editor.
+The [Bistro](Demo-Scenes) (2.8 million triangles, 400 textures) is compiled in 19 seconds into a 764 MB pack. Its first
+frame comes after about 1 s, instead of about 5 s from the source files in the editor.
 
 **The very first start takes 3 to 4 seconds**: the graphics driver compiles the shaders for the GPU, then keeps the
 result. It happens again after a driver update.

@@ -40,6 +40,13 @@ typedef struct
     int (*gpu_supported)(void);
     Texture* (*gpu_create_texture)(const GpuTextureDesc*);
     uint32_t (*gpu_texture_index)(Texture*);
+    Texture* (*gpu_resize_texture)(Texture*, int);
+    int (*gpu_write_texture)(Texture*, int, int, int, const void*);
+    int (*gpu_texture_level_count)(Texture*);
+    void (*gpu_swap_textures)(Texture*, Texture*);
+    Mesh* (*gpu_resize_mesh)(Mesh*, int, int);
+    int (*gpu_write_mesh)(Mesh*, int, const MeshVertex*, int, int, const uint32_t*, int);
+    void (*gpu_swap_meshes)(Mesh*, Mesh*);
     int (*gpu_read_texture)(Texture*, void*, size_t);
     GpuBuffer* (*gpu_create_buffer)(const void*, size_t);
     GpuBuffer* (*gpu_create_dynamic_buffer)(size_t, void**);

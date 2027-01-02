@@ -16,6 +16,7 @@
 #include "renderer/render3d/environment.h"
 #include "renderer/render3d/render3d.h"
 #include "renderer/renderer.h"
+#include "streaming/mesh_detail.h"
 #include "terrain/terrain.h"
 #include "tiled/tiled_map.h"
 
@@ -36,8 +37,8 @@ typedef struct
 
 typedef struct
 {
-    Mesh* mesh;
-    int vertex_count;
+    Mesh* mesh;                // with a `detail` : its first piece
+    int vertex_count;          // all pieces together
     const ModelSubmesh* submeshes;
     int submesh_count;
     const PbrMaterial* materials;
@@ -49,6 +50,8 @@ typedef struct
     const MeshVertex* vertices;
     const VertexSkin* skins;
     GpuBuffer* skins_buffer;
+
+    const MeshDetail* detail;  // a compiled one's : its pieces and levels, a part per submesh. NULL : a single mesh, and it's all there
 } ModelAsset;
 
 // The level editor's geometry (SceneObject::mesh) : one part per material.
@@ -67,6 +70,7 @@ typedef struct
     const LevelMeshPart* parts;
     int part_count;
     float bounds[6];
+    const MeshDetail* detail;  // a compiled one's
 } LevelMesh;
 
 // Collision geometry cooked for Box3D.

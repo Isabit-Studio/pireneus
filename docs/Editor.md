@@ -148,6 +148,7 @@ this is saved.
 | Group | Views |
 | --- | --- |
 | Materials | Albedo, normals, roughness, metallic, emissive, objects (a color per object drawn) |
+| Textures | Texel density: the base color's texels per pixel (red: finer than what shows, left out of memory by a game's [streaming](Asset-Streaming); blue: blurred) |
 | Light | Lighting only (grey materials), indirect light, its source (realtime GI, lightmap, probes, environment), reflections, ambient occlusion, sun shadows, shadow cascades, light count |
 | Lightmaps | The baked light alone, texel density (green: the project's texels per meter; blue: coarser; red: finer; the squares are the texels), pages, baked sun shadows |
 | Probe volume | Its light on every surface, density, validity (red: among probes buried in geometry, where light may leak), sky share |

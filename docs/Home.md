@@ -28,6 +28,7 @@ them as they are to the project's wiki (see [Publishing this wiki](#publishing-t
 - [Projects, assets and scenes](Projects-Assets-and-Scenes)
 - [World partition](World-Partition): worlds of any size, 64-bit positions, servers.
 - [HLOD and mesh baking](HLOD): meshes, terrains and materials baked together, for what's far; static objects.
+- [Asset streaming](Asset-Streaming): only the mips and the levels of detail that show are in video memory.
 - [Physics and play mode](Physics-and-Play-Mode)
 - [Scripting](Scripting): a game's own code, in 2D and 3D, linked statically or dynamically.
 - [Audio](Audio)

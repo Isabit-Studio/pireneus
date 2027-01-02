@@ -18,6 +18,8 @@ add_library(pireneus_authoring STATIC
     authoring/assets/image_file.c
     authoring/assets/material_file.c
     authoring/assets/tinyexr_impl.cpp
+    authoring/detail/mesh_detail_build.c
+    authoring/detail/mesh_simplify.c
     authoring/model/model.c
     authoring/model/model_material.c
     authoring/model/model_rig.c

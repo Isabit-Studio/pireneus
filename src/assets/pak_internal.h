@@ -7,6 +7,7 @@
 #include <SDL3/SDL.h>
 
 #include "assets/pak.h"
+#include "streaming/asset_streaming.h"
 
 typedef enum
 {
@@ -85,6 +86,8 @@ void pak_group_free(PakGroup* group);
 void pak_demand(int index);      // one that no group asked for, now : it stays until pak_unpin_all()
 void pak_unpin_all(void);
 void pak_release_unused(int all); // those that had no use for a while ; `all` : or since just now
+
+const AssetStreamingSource* pak_level_source(void); // of PAK_STREAMED entries : their parts are entries' indices
 
 void pak_open_world(void);       // the current scene's, if it's partitioned
 void pak_close_world(void);

@@ -5,6 +5,7 @@
 #include "project/project_settings.h"
 #include "renderer/render3d/render3d.h"
 #include "scene/scene.h"
+#include "streaming/mesh_detail.h"
 #include "terrain/terrain_mesh.h"
 
 #ifdef __cplusplus
@@ -42,7 +43,8 @@ int scene_lighting_bakeable(const SceneObject* object);
 
 // How to draw a part of an object (a model's submesh, 0 for a level mesh). Returns what tells
 // scene_lighting_visible() about it, -1 : always visible.
-int scene_lighting_options(const SceneObject* object, int vertex_count, int part, int alpha_tested, Render3DDrawOptions* out_options);
+int scene_lighting_options(const SceneObject* object, int vertex_count, int part, const MeshDetail* detail, int alpha_tested,
+    Render3DDrawOptions* out_options);
 int scene_lighting_visible(int id); // from the last begin()'s eye
 
 // The same for a mesh baked under a key of its own : a terrain's chunk (terrain/terrain_mesh.h). Its first `vertex_count`

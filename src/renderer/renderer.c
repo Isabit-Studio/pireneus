@@ -250,6 +250,43 @@ uint32_t gpu_texture_index(Texture* texture)
     return backend->gpu_texture_index(texture);
 }
 
+Texture* gpu_resize_texture(Texture* texture, int added)
+{
+    int levels = texture ? backend->gpu_texture_level_count(texture) + added : 0;
+    return levels >= 1 && levels <= GPU_MAX_MIPS ? backend->gpu_resize_texture(texture, added) : NULL;
+}
+
+int gpu_write_texture(Texture* texture, int level, int first_row, int row_count, const void* rows)
+{
+    return texture && rows && level >= 0 && level < backend->gpu_texture_level_count(texture) && row_count > 0 &&
+        backend->gpu_write_texture(texture, level, first_row, row_count, rows);
+}
+
+int gpu_texture_level_count(Texture* texture)
+{
+    return backend->gpu_texture_level_count(texture);
+}
+
+void gpu_swap_textures(Texture* a, Texture* b)
+{
+    backend->gpu_swap_textures(a, b);
+}
+
+Mesh* gpu_resize_mesh(Mesh* mesh, int vertex_count, int index_count)
+{
+    return mesh && vertex_count > 0 && index_count > 0 ? backend->gpu_resize_mesh(mesh, vertex_count, index_count) : NULL;
+}
+
+int gpu_write_mesh(Mesh* mesh, int first_vertex, const MeshVertex* vertices, int vertex_count, int first_index, const uint32_t* indices, int index_count)
+{
+    return mesh && backend->gpu_write_mesh(mesh, first_vertex, vertices, vertex_count, first_index, indices, index_count);
+}
+
+void gpu_swap_meshes(Mesh* a, Mesh* b)
+{
+    backend->gpu_swap_meshes(a, b);
+}
+
 GpuBuffer* gpu_create_buffer(const void* data, size_t size)
 {
     return data && size > 0 ? backend->gpu_create_buffer(data, size) : NULL;

@@ -135,6 +135,6 @@ float4 fpDebugPs(ForwardVaryings input) : SV_Target
     float2 uv_y = ddy(input.lightmap_uv);
     float lightmap_scale = sqrt(abs(uv_x.x * uv_y.y - uv_x.y * uv_y.x) / max(length(cross(ddx(input.world), ddy(input.world))), 1e-12));
 
-    return float4(debug_view_color(frame, input.draw, instance, f.surface, input.lightmap_uv, lightmap_scale, f.ao, f.V, f.view_length,
-        f.surface.position, input.position.xy), 1.0);
+    return float4(debug_view_color(frame, input.draw, instance, f.surface, ddx(input.uv), ddy(input.uv), input.lightmap_uv, lightmap_scale, f.ao,
+        f.V, f.view_length, f.surface.position, input.position.xy), 1.0);
 }

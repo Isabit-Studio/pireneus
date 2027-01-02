@@ -1177,6 +1177,155 @@ uint32_t metal_gpu_texture_index(Texture* texture)
     return texture->index;
 }
 
+int metal_gpu_texture_level_count(Texture* texture)
+{
+    return (int)texture->texture.mipmapLevelCount;
+}
+
+Texture* metal_gpu_resize_texture(Texture* source, int added)
+{
+    GpuTextureDesc desc;
+    SDL_zero(desc);
+    desc.width = added > 0 ? source->width << added : SDL_max(1, source->width >> -added);
+    desc.height = added > 0 ? source->height << added : SDL_max(1, source->height >> -added);
+    desc.mip_count = metal_gpu_texture_level_count(source) + added;
+    desc.format = source->format;
+    desc.usage = GPU_USAGE_SAMPLED;
+    Texture* texture = metal_gpu_create_texture(&desc);
+
+    if (!texture)
+    {
+        return NULL;
+    }
+
+    @autoreleasepool
+    {
+        id<MTLCommandBuffer> buffer = new_command_buffer();
+        id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
+
+        for (int level = SDL_max(0, added); level < desc.mip_count; level++)
+        {
+            [blit copyFromTexture:source->texture
+                      sourceSlice:0
+                      sourceLevel:(NSUInteger)(level - added)
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake((NSUInteger)SDL_max(1, desc.width >> level), (NSUInteger)SDL_max(1, desc.height >> level), 1)
+                        toTexture:texture->texture
+                 destinationSlice:0
+                 destinationLevel:(NSUInteger)level
+                destinationOrigin:MTLOriginMake(0, 0, 0)];
+        }
+
+        [blit endEncoding];
+        submit_and_wait(buffer);
+    }
+
+    return texture;
+}
+
+int metal_gpu_write_texture(Texture* texture, int level, int first_row, int row_count, const void* rows)
+{
+    int width = SDL_max(1, texture->width >> level);
+    int height = SDL_max(1, texture->height >> level);
+    int block = gpu_format_is_compressed(texture->format) ? 4 : 1;
+    size_t row_size = gpu_format_level_size(texture->format, width, block);
+    int ok = 0;
+
+    if (first_row < 0 || first_row + row_count > (height + block - 1) / block)
+    {
+        return 0;
+    }
+
+    @autoreleasepool
+    {
+        id<MTLBuffer> staging = [device newBufferWithBytes:rows length:row_size * (size_t)row_count options:MTLResourceStorageModeShared];
+
+        if (staging)
+        {
+            id<MTLCommandBuffer> buffer = new_command_buffer();
+            id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
+
+            [blit copyFromBuffer:staging
+                    sourceOffset:0
+               sourceBytesPerRow:row_size
+             sourceBytesPerImage:row_size * (size_t)row_count
+                      sourceSize:MTLSizeMake((NSUInteger)width, (NSUInteger)SDL_min(row_count * block, height - first_row * block), 1)
+                       toTexture:texture->texture
+                destinationSlice:0
+                destinationLevel:(NSUInteger)level
+               destinationOrigin:MTLOriginMake(0, (NSUInteger)(first_row * block), 0)];
+
+            [blit endEncoding];
+            ok = submit_and_wait(buffer);
+            [staging release];
+        }
+    }
+
+    return ok;
+}
+
+void metal_gpu_swap_textures(Texture* a, Texture* b)
+{
+    Texture held = *a;
+    *a = *b;
+    *b = held;
+}
+
+// Shared memory : the CPU copies what's there, and writes the rest where it goes.
+static id<MTLBuffer> resize_table_buffer(id<MTLBuffer> source, size_t size, uint32_t* out_index)
+{
+    id<MTLBuffer> buffer = [device newBufferWithLength:size options:MTLResourceStorageModeShared];
+    *out_index = buffer ? allocate_index() : NO_INDEX;
+
+    if (*out_index == NO_INDEX)
+    {
+        [buffer release];
+        return nil;
+    }
+
+    SDL_memcpy(buffer.contents, source.contents, SDL_min(size, (size_t)source.length));
+    write_buffer_entry(*out_index, buffer);
+    make_resident(buffer);
+    return buffer;
+}
+
+Mesh* metal_gpu_resize_mesh(Mesh* source, int vertex_count, int index_count)
+{
+    Mesh* mesh = SDL_calloc(1, sizeof(Mesh));
+    mesh->vertex_buffer = resize_table_buffer(source->vertex_buffer, sizeof(MeshVertex) * (size_t)vertex_count, &mesh->vertices_index);
+    mesh->index_buffer = mesh->vertex_buffer ? resize_table_buffer(source->index_buffer, sizeof(uint32_t) * (size_t)index_count, &mesh->indices_index) : nil;
+
+    if (!mesh->index_buffer)
+    {
+        printf("Could not create the Metal mesh buffers.\n");
+
+        if (mesh->vertex_buffer)
+        {
+            release_later(mesh->vertex_buffer, mesh->vertices_index);
+        }
+
+        SDL_free(mesh);
+        return NULL;
+    }
+
+    return mesh;
+}
+
+int metal_gpu_write_mesh(Mesh* mesh, int first_vertex, const MeshVertex* vertices, int vertex_count, int first_index, const uint32_t* indices,
+    int index_count)
+{
+    SDL_memcpy((MeshVertex*)mesh->vertex_buffer.contents + first_vertex, vertices, sizeof(MeshVertex) * (size_t)vertex_count);
+    SDL_memcpy((uint32_t*)mesh->index_buffer.contents + first_index, indices, sizeof(uint32_t) * (size_t)index_count);
+    return 1;
+}
+
+void metal_gpu_swap_meshes(Mesh* a, Mesh* b)
+{
+    Mesh held = *a;
+    *a = *b;
+    *b = held;
+}
+
 int metal_gpu_read_texture(Texture* texture, void* out_pixels, size_t size)
 {
     if (texture->format == GPU_FORMAT_D32 || texture->samples > 1 || gpu_format_is_compressed(texture->format))
@@ -1967,6 +2116,13 @@ static const RendererBackend metal_backend = {
     .gpu_supported = metal_gpu_supported,
     .gpu_create_texture = metal_gpu_create_texture,
     .gpu_texture_index = metal_gpu_texture_index,
+    .gpu_resize_texture = metal_gpu_resize_texture,
+    .gpu_write_texture = metal_gpu_write_texture,
+    .gpu_texture_level_count = metal_gpu_texture_level_count,
+    .gpu_swap_textures = metal_gpu_swap_textures,
+    .gpu_resize_mesh = metal_gpu_resize_mesh,
+    .gpu_write_mesh = metal_gpu_write_mesh,
+    .gpu_swap_meshes = metal_gpu_swap_meshes,
     .gpu_read_texture = metal_gpu_read_texture,
     .gpu_create_buffer = metal_gpu_create_buffer,
     .gpu_create_dynamic_buffer = metal_gpu_create_dynamic_buffer,

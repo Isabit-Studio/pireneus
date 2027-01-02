@@ -43,6 +43,9 @@ typedef enum
     RENDER3D_VIEW_PROBE_VALIDITY,    // red : interpolated from probes buried in geometry
     RENDER3D_VIEW_PROBE_SKY,         // the share of the sky's light that arrives
 
+    // Textures
+    RENDER3D_VIEW_TEXEL_DENSITY,     // base color texels per pixel : what there is, against what shows
+
     RENDER3D_VIEW_COUNT
 } Render3DDebugView;
 

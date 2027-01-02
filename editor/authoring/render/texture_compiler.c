@@ -2,8 +2,6 @@
 
 #include <SDL3/SDL.h>
 
-#include "assets/pak.h"
-
 #define STB_DXT_IMPLEMENTATION
 #include <stb_dxt.h>
 
@@ -16,7 +14,7 @@ static void* store(int width, int height, int mip_count, GpuFormat format, const
         size += gpu_format_level_size(format, SDL_max(1, width >> m), SDL_max(1, height >> m));
     }
 
-    PakTexture* texture = SDL_malloc(size);
+    PakTexture* texture = SDL_calloc(1, size);
     texture->width = width;
     texture->height = height;
     texture->format = format;
@@ -114,6 +112,31 @@ void* texture_compile(const PbrImage* image, int is_normal_map, int compress, si
     }
 
     return texture;
+}
+
+int texture_split(PakTexture* texture, size_t* size, void** out_levels, size_t* out_sizes)
+{
+    const GpuFormat format = (GpuFormat)texture->format;
+    const int block = gpu_format_is_compressed(format) ? 4 : 1;
+    uint8_t* level = (uint8_t*)(texture + 1);
+    size_t rest = *size - sizeof(PakTexture);
+    int count = 0;
+
+    // Each level kept is exactly half the one before, and made of whole blocks : what the GPU wants of a texture's first.
+    while (rest > TEXTURE_BASE_SIZE && count + 1 < texture->mip_count && (texture->width >> count) % (2 * block) == 0 &&
+        (texture->height >> count) % (2 * block) == 0)
+    {
+        out_sizes[count] = gpu_format_level_size(format, texture->width >> count, texture->height >> count);
+        out_levels[count] = SDL_memcpy(SDL_malloc(out_sizes[count]), level, out_sizes[count]);
+        level += out_sizes[count];
+        rest -= out_sizes[count];
+        count++;
+    }
+
+    SDL_memmove(texture + 1, level, rest);
+    texture->first_mip = count;
+    *size = sizeof(PakTexture) + rest;
+    return count;
 }
 
 void* texture_compile_sprite(const uint8_t* rgba, int width, int height, size_t* out_size)

@@ -19,6 +19,7 @@
 - [Projects, assets, scenes](Projects-Assets-and-Scenes)
 - [World partition](World-Partition)
 - [HLOD and mesh baking](HLOD)
+- [Asset streaming](Asset-Streaming)
 - [Physics and play mode](Physics-and-Play-Mode)
 - [Scripting](Scripting)
 - [Audio](Audio)

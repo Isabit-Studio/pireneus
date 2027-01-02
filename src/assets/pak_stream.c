@@ -239,6 +239,81 @@ static int take_data(int index, void** out_data)
     return 1;
 }
 
+// --- Levels of textures and meshes ----------------------------------------------------------------------
+//
+// What a group asked for is read in its order, and so is this, one after the other : neither waits for long, as there's
+// never much of this on its way.
+
+static void request_level(void* context, int index)
+{
+    (void)context;
+    SDL_LockMutex(reader.lock);
+
+    if (pak.slots[index].read == READ_BUSY)
+    {
+        pak.slots[index].is_dropped = 0; // it was being read for nothing
+    }
+    else if (pak.slots[index].read == READ_NONE)
+    {
+        enqueue(index);
+    }
+
+    SDL_SignalCondition(reader.wanted);
+    SDL_UnlockMutex(reader.lock);
+}
+
+static int take_level(void* context, int index, int wait, void** out_data)
+{
+    PakSlot* slot = &pak.slots[index];
+    (void)context;
+    SDL_LockMutex(reader.lock);
+
+    while (wait && slot->read == READ_QUEUED)
+    {
+        reader.is_starving = 1;
+        SDL_SignalCondition(reader.wanted);
+        SDL_WaitCondition(reader.arrived, reader.lock);
+    }
+
+    int result = slot->read == READ_NONE ? -1 : wait || slot->read == READ_DONE ? take_data(index, out_data) : 0;
+    SDL_UnlockMutex(reader.lock);
+    return result == 1 && !*out_data ? -1 : result;
+}
+
+// Nobody wants what was read, or is going to be. SDL_free() what it returns, outside the lock.
+static void* forget_data(int index)
+{
+    PakSlot* slot = &pak.slots[index];
+    void* data = NULL;
+
+    if (slot->read == READ_BUSY)
+    {
+        slot->is_dropped = 1;
+    }
+    else if (slot->read == READ_DONE)
+    {
+        take_data(index, &data);
+    }
+
+    slot->read = slot->read == READ_QUEUED ? READ_NONE : slot->read;
+    return data;
+}
+
+static void cancel_level(void* context, int index)
+{
+    (void)context;
+    SDL_LockMutex(reader.lock);
+    void* data = forget_data(index);
+    SDL_UnlockMutex(reader.lock);
+    SDL_free(data);
+}
+
+const AssetStreamingSource* pak_level_source(void)
+{
+    static const AssetStreamingSource source = { NULL, request_level, take_level, cancel_level };
+    return &source;
+}
+
 // --- Groups -------------------------------------------------------------------------------------------
 
 static void use(int index)
@@ -264,19 +339,8 @@ static void stop_using(int index)
 
     if (slot->state == SLOT_EMPTY)
     {
-        void* data = NULL;
         SDL_LockMutex(reader.lock);
-
-        if (slot->read == READ_BUSY)
-        {
-            slot->is_dropped = 1;
-        }
-        else if (slot->read == READ_DONE)
-        {
-            take_data(index, &data);
-        }
-
-        slot->read = slot->read == READ_QUEUED ? READ_NONE : slot->read;
+        void* data = forget_data(index);
         SDL_UnlockMutex(reader.lock);
         SDL_free(data);
         return;

@@ -17,6 +17,7 @@
 
 #include "renderer/renderer.h"
 #include "renderer/ortho.h"
+#include "renderer/dx12/dx12_pool.h"
 #include "renderer/dx12/dx12_renderer.h"
 #include "debug.h"
 
@@ -100,6 +101,10 @@ struct Mesh
     Blas* blas;
     int blas_count;
     int blas_hint;          // where the next lookup looks first
+
+    // The upload command list (upload_serial) that left them in GENERIC_READ. In any other, they're back in COMMON.
+    UINT64 vertices_serial;
+    UINT64 indices_serial;
 };
 
 #ifdef PIRENEUS_UWP
@@ -155,6 +160,7 @@ static ID3D12GraphicsCommandList* upload_command_list; // the current batch's
 static UploadBatch upload_batches[UPLOAD_BATCH_COUNT];
 static int current_upload_batch;
 static int uploads_recording;
+static UINT64 upload_serial; // which command list is being recorded, or was last
 
 typedef struct
 {
@@ -1079,6 +1085,7 @@ static ID3D12GraphicsCommandList* upload_commands(void)
         ID3D12GraphicsCommandList_Reset(upload_command_list, batch->command_allocator, NULL);
         batch->staging_used = 0;
         uploads_recording = 1;
+        upload_serial++;
     }
 
     return upload_command_list;
@@ -1565,12 +1572,9 @@ static int create_gpu_frame_buffers(void)
     return 1;
 }
 
-// A buffer the GPU writes, in the default heap.
-static ID3D12Resource* create_uav_buffer(UINT64 size, D3D12_RESOURCE_STATES state)
+static D3D12_RESOURCE_DESC describe_uav_buffer(UINT64 size)
 {
-    D3D12_HEAP_PROPERTIES default_heap = { .Type = D3D12_HEAP_TYPE_DEFAULT };
-
-    D3D12_RESOURCE_DESC desc = {
+    return (D3D12_RESOURCE_DESC){
         .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
         .Width = size,
         .Height = 1,
@@ -1581,7 +1585,13 @@ static ID3D12Resource* create_uav_buffer(UINT64 size, D3D12_RESOURCE_STATES stat
         .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
     };
+}
 
+// A buffer the GPU writes, in the default heap : zeros at first.
+static ID3D12Resource* create_uav_buffer(UINT64 size, D3D12_RESOURCE_STATES state)
+{
+    D3D12_HEAP_PROPERTIES default_heap = { .Type = D3D12_HEAP_TYPE_DEFAULT };
+    D3D12_RESOURCE_DESC desc = describe_uav_buffer(size);
     ID3D12Resource* buffer = NULL;
 
     if (FAILED(ID3D12Device_CreateCommittedResource(device, &default_heap, D3D12_HEAP_FLAG_NONE, &desc, state, NULL, &IID_ID3D12Resource, (void**)&buffer)))
@@ -1622,7 +1632,7 @@ static void release_list(RetiredList* list)
         {
             if (item->objects[k])
             {
-                IUnknown_Release(item->objects[k]);
+                dx12_pool_release(item->objects[k]);
             }
         }
     }
@@ -1794,6 +1804,8 @@ int dx12_create_renderer(Window* target_window)
     {
         return 0;
     }
+
+    dx12_pool_open(device);
 
     if (!create_command_queue())
     {
@@ -2278,7 +2290,7 @@ void dx12_destroy_renderer(void)
 
     if (instance_indices)
     {
-        ID3D12Resource_Release(instance_indices);
+        dx12_pool_release((IUnknown*)instance_indices);
         instance_indices = NULL;
     }
 
@@ -2372,6 +2384,8 @@ void dx12_destroy_renderer(void)
         ID3D12CommandQueue_Release(command_queue);
     }
 
+    dx12_pool_close();
+
     if (device)
     {
         ID3D12Device_Release(device);
@@ -2394,8 +2408,6 @@ static ID3D12Resource* create_device_buffer(const void* data, UINT64 size)
 
     SDL_memcpy(mapped, data, (size_t)size);
 
-    D3D12_HEAP_PROPERTIES default_heap = { .Type = D3D12_HEAP_TYPE_DEFAULT };
-
     D3D12_RESOURCE_DESC desc = {
         .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
         .Width = size,
@@ -2407,11 +2419,10 @@ static ID3D12Resource* create_device_buffer(const void* data, UINT64 size)
         .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR
     };
 
-    ID3D12Resource* buffer = NULL;
-
     // Created in COMMON : buffers implicitly promote to COPY_DEST for the copy below.
-    if (FAILED(ID3D12Device_CreateCommittedResource(device, &default_heap, D3D12_HEAP_FLAG_NONE,
-        &desc, D3D12_RESOURCE_STATE_COMMON, NULL, &IID_ID3D12Resource, (void**)&buffer)))
+    ID3D12Resource* buffer = dx12_pool_create(&desc, D3D12_RESOURCE_STATE_COMMON);
+
+    if (!buffer)
     {
         return NULL;
     }
@@ -2430,23 +2441,14 @@ static ID3D12Resource* create_device_buffer(const void* data, UINT64 size)
     return buffer;
 }
 
-Mesh* dx12_create_mesh(const MeshVertex* vertices, int vertex_count, const uint32_t* indices, int index_count)
+// Takes the two buffers.
+static Mesh* make_mesh(ID3D12Resource* vertex_buffer, int vertex_count, ID3D12Resource* index_buffer, int index_count)
 {
     Mesh* mesh = SDL_calloc(1, sizeof(Mesh));
     UINT vertices_size = (UINT)(sizeof(MeshVertex) * (size_t)vertex_count);
     UINT indices_size = (UINT)(sizeof(uint32_t) * (size_t)index_count);
-
-    mesh->vertex_buffer = create_device_buffer(vertices, vertices_size);
-    mesh->index_buffer = create_device_buffer(indices, indices_size);
-
-    if (!mesh->vertex_buffer || !mesh->index_buffer)
-    {
-        printf("Could not create the Direct3D 12 mesh buffers.\n");
-
-        retire(mesh->vertex_buffer, mesh->index_buffer, MAX_TEXTURES, -1); // one of them may be being copied
-        SDL_free(mesh);
-        return NULL;
-    }
+    mesh->vertex_buffer = vertex_buffer;
+    mesh->index_buffer = index_buffer;
 
     mesh->vertex_view.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(mesh->vertex_buffer);
     mesh->vertex_view.SizeInBytes = vertices_size;
@@ -2464,6 +2466,21 @@ Mesh* dx12_create_mesh(const MeshVertex* vertices, int vertex_count, const uint3
     DEBUG_LOG("[dx12] mesh created: %d vertices, %d indices\n", vertex_count, index_count);
 
     return mesh;
+}
+
+Mesh* dx12_create_mesh(const MeshVertex* vertices, int vertex_count, const uint32_t* indices, int index_count)
+{
+    ID3D12Resource* vertex_buffer = create_device_buffer(vertices, sizeof(MeshVertex) * (UINT64)vertex_count);
+    ID3D12Resource* index_buffer = create_device_buffer(indices, sizeof(uint32_t) * (UINT64)index_count);
+
+    if (!vertex_buffer || !index_buffer)
+    {
+        printf("Could not create the Direct3D 12 mesh buffers.\n");
+        retire(vertex_buffer, index_buffer, MAX_TEXTURES, -1); // one of them may be being copied
+        return NULL;
+    }
+
+    return make_mesh(vertex_buffer, vertex_count, index_buffer, index_count);
 }
 
 void dx12_destroy_mesh(Mesh* mesh)
@@ -2559,9 +2576,18 @@ Texture* dx12_gpu_create_texture(const GpuTextureDesc* desc)
     D3D12_CLEAR_VALUE depth_clear = { .Format = DXGI_FORMAT_D32_FLOAT, .DepthStencil = { 1.0f, 0 } };
     int has_pixels = desc->mips[0] != NULL;
 
-    if (FAILED(ID3D12Device_CreateCommittedResource(device, &default_heap, D3D12_HEAP_FLAG_NONE, &resource_desc,
+    if (has_pixels && flags == D3D12_RESOURCE_FLAG_NONE)
+    {
+        texture->resource = dx12_pool_create(&resource_desc, D3D12_RESOURCE_STATE_COPY_DEST);
+    }
+    else if (FAILED(ID3D12Device_CreateCommittedResource(device, &default_heap, D3D12_HEAP_FLAG_NONE, &resource_desc,
         has_pixels ? D3D12_RESOURCE_STATE_COPY_DEST : SHADER_READ_STATE, texture->is_depth ? &depth_clear : NULL,
         &IID_ID3D12Resource, (void**)&texture->resource)))
+    {
+        texture->resource = NULL;
+    }
+
+    if (!texture->resource)
     {
         printf("Could not create a Direct3D 12 GPU texture (%dx%d).\n", desc->width, desc->height);
         SDL_free(texture);
@@ -2584,7 +2610,7 @@ Texture* dx12_gpu_create_texture(const GpuTextureDesc* desc)
         if (!mapped)
         {
             printf("Could not create a Direct3D 12 GPU texture upload buffer.\n");
-            ID3D12Resource_Release(texture->resource);
+            dx12_pool_release((IUnknown*)texture->resource);
             SDL_free(texture);
             return NULL;
         }
@@ -2677,6 +2703,208 @@ Texture* dx12_gpu_create_texture(const GpuTextureDesc* desc)
 uint32_t dx12_gpu_texture_index(Texture* texture)
 {
     return texture->srv_index;
+}
+
+int dx12_gpu_texture_level_count(Texture* texture)
+{
+    D3D12_RESOURCE_DESC desc;
+    ID3D12Resource_GetDesc(texture->resource, &desc);
+    return (int)desc.MipLevels;
+}
+
+static void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, UINT subresource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
+{
+    D3D12_RESOURCE_BARRIER barrier = { 0 };
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = resource;
+    barrier.Transition.StateBefore = before;
+    barrier.Transition.StateAfter = after;
+    barrier.Transition.Subresource = subresource;
+    ID3D12GraphicsCommandList_ResourceBarrier(list, 1, &barrier);
+}
+
+Texture* dx12_gpu_resize_texture(Texture* source, int added)
+{
+    D3D12_RESOURCE_DESC desc;
+    ID3D12Resource_GetDesc(source->resource, &desc);
+    int source_levels = (int)desc.MipLevels;
+
+    Texture* texture = SDL_calloc(1, sizeof(Texture));
+    texture->width = added > 0 ? source->width << added : SDL_max(1u, source->width >> -added);
+    texture->height = added > 0 ? source->height << added : SDL_max(1u, source->height >> -added);
+    texture->samples = 1;
+    desc.Width = texture->width;
+    desc.Height = texture->height;
+    desc.MipLevels = (UINT16)(source_levels + added);
+
+    texture->resource = dx12_pool_create(&desc, D3D12_RESOURCE_STATE_COPY_DEST);
+
+    if (!texture->resource)
+    {
+        printf("Could not create a Direct3D 12 GPU texture (%ux%u).\n", texture->width, texture->height);
+        SDL_free(texture);
+        return NULL;
+    }
+
+    ID3D12GraphicsCommandList* list = upload_commands();
+    transition(list, source->resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, SHADER_READ_STATE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+
+    for (int level = SDL_max(0, added); level < source_levels + added; level++)
+    {
+        D3D12_TEXTURE_COPY_LOCATION to = { .pResource = texture->resource, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = (UINT)level };
+        D3D12_TEXTURE_COPY_LOCATION from = { .pResource = source->resource, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            .SubresourceIndex = (UINT)(level - added) };
+        ID3D12GraphicsCommandList_CopyTextureRegion(list, &to, 0, 0, 0, &from, NULL);
+    }
+
+    transition(list, source->resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_SOURCE, SHADER_READ_STATE);
+    transition(list, texture->resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST, SHADER_READ_STATE);
+
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc = {
+        .Format = desc.Format,
+        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .Texture2D.MipLevels = desc.MipLevels
+    };
+
+    texture->srv_index = allocate_srv_index();
+    ID3D12Device_CreateShaderResourceView(device, texture->resource, &srv_desc, srv_cpu_handle(texture->srv_index));
+    return texture;
+}
+
+int dx12_gpu_write_texture(Texture* texture, int level, int first_row, int row_count, const void* rows)
+{
+    D3D12_RESOURCE_DESC desc;
+    ID3D12Resource_GetDesc(texture->resource, &desc);
+
+    // The level's layout, then only that many of its rows.
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout;
+    UINT level_rows = 0;
+    UINT64 row_size = 0;
+    ID3D12Device_GetCopyableFootprints(device, &desc, (UINT)level, 1, 0, &layout, &level_rows, &row_size, NULL);
+
+    if (first_row < 0 || (UINT)(first_row + row_count) > level_rows)
+    {
+        return 0;
+    }
+
+    ID3D12Resource* staging = NULL;
+    UINT64 staging_offset = 0;
+    uint8_t* mapped = allocate_staging((UINT64)layout.Footprint.RowPitch * (UINT64)row_count, &staging, &staging_offset);
+
+    if (!mapped)
+    {
+        return 0;
+    }
+
+    for (int row = 0; row < row_count; row++)
+    {
+        SDL_memcpy(mapped + (size_t)row * layout.Footprint.RowPitch, (const uint8_t*)rows + (size_t)row * (size_t)row_size, (size_t)row_size);
+    }
+
+    UINT block = layout.Footprint.Height / level_rows; // 4 for compressed formats
+    layout.Offset = staging_offset;
+    layout.Footprint.Height = (UINT)row_count * block;
+
+    ID3D12GraphicsCommandList* list = upload_commands();
+    D3D12_TEXTURE_COPY_LOCATION to = { .pResource = texture->resource, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = (UINT)level };
+    D3D12_TEXTURE_COPY_LOCATION from = { .pResource = staging, .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = layout };
+    transition(list, texture->resource, (UINT)level, SHADER_READ_STATE, D3D12_RESOURCE_STATE_COPY_DEST);
+    ID3D12GraphicsCommandList_CopyTextureRegion(list, &to, 0, (UINT)first_row * block, 0, &from, NULL);
+    transition(list, texture->resource, (UINT)level, D3D12_RESOURCE_STATE_COPY_DEST, SHADER_READ_STATE);
+    return 1;
+}
+
+void dx12_gpu_swap_textures(Texture* a, Texture* b)
+{
+    Texture held = *a;
+    *a = *b;
+    *b = held;
+}
+
+static ID3D12Resource* resize_device_buffer(ID3D12Resource* source, UINT64 kept, UINT64 size)
+{
+    D3D12_RESOURCE_DESC desc;
+    ID3D12Resource_GetDesc(source, &desc);
+    desc.Width = size;
+    ID3D12Resource* buffer = dx12_pool_create(&desc, D3D12_RESOURCE_STATE_COMMON);
+
+    if (!buffer)
+    {
+        return NULL;
+    }
+
+    // Both can be copied from or to as they are : in COMMON, which promotes by itself, or the source in GENERIC_READ.
+    ID3D12GraphicsCommandList* list = upload_commands();
+    ID3D12GraphicsCommandList_CopyBufferRegion(list, buffer, 0, source, 0, SDL_min(kept, size));
+    transition(list, buffer, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_GENERIC_READ);
+    return buffer;
+}
+
+Mesh* dx12_gpu_resize_mesh(Mesh* source, int vertex_count, int index_count)
+{
+    UINT64 vertices_size = sizeof(MeshVertex) * (UINT64)vertex_count;
+    UINT64 indices_size = sizeof(uint32_t) * (UINT64)index_count;
+    ID3D12Resource* vertices = resize_device_buffer(source->vertex_buffer, source->vertex_view.SizeInBytes, vertices_size);
+    UINT64 vertices_serial = upload_serial;
+    ID3D12Resource* indices = vertices ? resize_device_buffer(source->index_buffer, source->index_view.SizeInBytes, indices_size) : NULL;
+
+    if (!indices)
+    {
+        printf("Could not create the Direct3D 12 mesh buffers.\n");
+
+        if (vertices)
+        {
+            retire(vertices, NULL, MAX_TEXTURES, -1);
+        }
+
+        return NULL;
+    }
+
+    Mesh* mesh = make_mesh(vertices, vertex_count, indices, index_count);
+    mesh->vertices_serial = vertices_serial;
+    mesh->indices_serial = upload_serial;
+    return mesh;
+}
+
+static int write_device_buffer(ID3D12Resource* buffer, UINT64* serial, UINT64 offset, const void* data, UINT64 size)
+{
+    ID3D12Resource* staging = NULL;
+    UINT64 staging_offset = 0;
+    uint8_t* mapped = size > 0 ? allocate_staging(size, &staging, &staging_offset) : NULL;
+
+    if (!mapped)
+    {
+        return size == 0;
+    }
+
+    SDL_memcpy(mapped, data, (size_t)size);
+    ID3D12GraphicsCommandList* list = upload_commands();
+
+    if (*serial == upload_serial)
+    {
+        transition(list, buffer, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_STATE_COPY_DEST);
+    }
+
+    ID3D12GraphicsCommandList_CopyBufferRegion(list, buffer, offset, staging, staging_offset, size);
+    transition(list, buffer, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_GENERIC_READ);
+    *serial = upload_serial;
+    return 1;
+}
+
+int dx12_gpu_write_mesh(Mesh* mesh, int first_vertex, const MeshVertex* vertices, int vertex_count, int first_index, const uint32_t* indices, int index_count)
+{
+    return write_device_buffer(mesh->vertex_buffer, &mesh->vertices_serial, sizeof(MeshVertex) * (UINT64)first_vertex, vertices,
+            sizeof(MeshVertex) * (UINT64)vertex_count) &&
+        write_device_buffer(mesh->index_buffer, &mesh->indices_serial, sizeof(uint32_t) * (UINT64)first_index, indices,
+            sizeof(uint32_t) * (UINT64)index_count);
+}
+
+void dx12_gpu_swap_meshes(Mesh* a, Mesh* b)
+{
+    Mesh held = *a;
+    *a = *b;
+    *b = held;
 }
 
 int dx12_gpu_read_texture(Texture* texture, void* out_pixels, size_t size)
@@ -3284,8 +3512,11 @@ static ID3D12Resource* build_structure(const D3D12_BUILD_RAYTRACING_ACCELERATION
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = { 0 };
     ID3D12Device5_GetRaytracingAccelerationStructurePrebuildInfo(rt_device, inputs, &info);
 
-    ID3D12Resource* result = create_uav_buffer(info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-    ID3D12Resource* scratch = create_uav_buffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON);
+    // From the pool : streamed meshes have theirs built again each time they change.
+    D3D12_RESOURCE_DESC result_desc = describe_uav_buffer(info.ResultDataMaxSizeInBytes);
+    D3D12_RESOURCE_DESC scratch_desc = describe_uav_buffer(info.ScratchDataSizeInBytes);
+    ID3D12Resource* result = dx12_pool_create(&result_desc, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    ID3D12Resource* scratch = dx12_pool_create(&scratch_desc, D3D12_RESOURCE_STATE_COMMON);
 
     if (!result || !scratch)
     {
@@ -3293,12 +3524,12 @@ static ID3D12Resource* build_structure(const D3D12_BUILD_RAYTRACING_ACCELERATION
 
         if (result)
         {
-            ID3D12Resource_Release(result);
+            dx12_pool_release((IUnknown*)result);
         }
 
         if (scratch)
         {
-            ID3D12Resource_Release(scratch);
+            dx12_pool_release((IUnknown*)scratch);
         }
 
         return NULL;
@@ -3537,7 +3768,7 @@ void dx12_gpu_destroy_static_ray_scene(void)
     {
         if (static_structures[i])
         {
-            ID3D12Resource_Release(static_structures[i]);
+            dx12_pool_release((IUnknown*)static_structures[i]);
             static_structures[i] = NULL;
         }
     }
@@ -3592,7 +3823,7 @@ int dx12_gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int coun
 
         structures[i] = build_structure(&inputs);
         dx12_wait_renderer_idle(); // one at a time : it may be long
-        ID3D12Resource_Release(positions);
+        dx12_pool_release((IUnknown*)positions);
         built = structures[i] != NULL;
         instances[i].AccelerationStructure = built ? ID3D12Resource_GetGPUVirtualAddress(structures[i]) : 0;
     }
@@ -3623,7 +3854,7 @@ int dx12_gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int coun
         {
             if (structures[i])
             {
-                ID3D12Resource_Release(structures[i]);
+                dx12_pool_release((IUnknown*)structures[i]);
             }
         }
 
@@ -3659,6 +3890,13 @@ static const RendererBackend dx12_backend = {
     .gpu_supported = dx12_gpu_supported,
     .gpu_create_texture = dx12_gpu_create_texture,
     .gpu_texture_index = dx12_gpu_texture_index,
+    .gpu_resize_texture = dx12_gpu_resize_texture,
+    .gpu_write_texture = dx12_gpu_write_texture,
+    .gpu_texture_level_count = dx12_gpu_texture_level_count,
+    .gpu_swap_textures = dx12_gpu_swap_textures,
+    .gpu_resize_mesh = dx12_gpu_resize_mesh,
+    .gpu_write_mesh = dx12_gpu_write_mesh,
+    .gpu_swap_meshes = dx12_gpu_swap_meshes,
     .gpu_read_texture = dx12_gpu_read_texture,
     .gpu_create_buffer = dx12_gpu_create_buffer,
     .gpu_create_dynamic_buffer = dx12_gpu_create_dynamic_buffer,
