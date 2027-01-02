@@ -241,7 +241,7 @@ uint64_t scene_impostor_light(const SceneObject* object)
         for (int p = 0; p < part_count && !has; p++)
         {
             Render3DDrawOptions options;
-            scene_lighting_options(object, level ? level->vertex_count : model->vertex_count, p, 0, &options);
+            scene_lighting_options(object, level ? level->vertex_count : model->vertex_count, p, level ? level->detail : model->detail, 0, &options);
             has = options.lightmap != NULL;
         }
     }

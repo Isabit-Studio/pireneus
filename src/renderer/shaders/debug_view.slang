@@ -120,7 +120,7 @@ float3 debug_view_color(Frame frame, uint draw, Instance instance, Surface s, fl
         uint width = 0u;
         uint height = 0u;
 
-        if ((instance.geometry.w & TERRAIN_FLAG) == 0u)
+        if ((instance.geometry.w & (TERRAIN_FLAG | IMPOSTOR_FLAG)) == 0u)
         {
             g_textures[NonUniformResourceIndex(instance.textures.x)].GetDimensions(width, height);
         }

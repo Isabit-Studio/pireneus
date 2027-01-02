@@ -218,8 +218,8 @@ ImpostorOutput fpDebugImpostorPs(ImpostorVaryings input)
 
     ForwardSurface f = forward_impostor(frame, instance, hit, input.position.xy);
     ImpostorOutput output;
-    output.color = float4(debug_view_color(frame, input.draw, instance, f.surface, float2(0.0, 0.0), 0.0, f.ao, f.V, f.view_length, hit.world,
-        input.position.xy), 1.0);
+    output.color = float4(debug_view_color(frame, input.draw, instance, f.surface, float2(0.0, 0.0), float2(0.0, 0.0), float2(0.0, 0.0), 0.0,
+        f.ao, f.V, f.view_length, hit.world, input.position.xy), 1.0);
     output.depth = impostor_camera_depth(frame, hit.world) - IMPOSTOR_DEPTH_SLACK;
     return output;
 }

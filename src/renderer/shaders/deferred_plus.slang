@@ -157,6 +157,8 @@ VisibleSurface visible_impostor(Frame frame, uint draw, Instance instance, int2 
     result.V = view_vector / result.view_length;
     result.shadow_position = hit.world;
     result.ao = min(result.surface.occlusion, screen_occlusion(frame, pixel));
+    result.uv_ddx = float2(0.0, 0.0);
+    result.uv_ddy = float2(0.0, 0.0);
     result.lightmap_uv = float2(0.0, 0.0);
     result.lightmap_scale = 0.0;
     return result;
