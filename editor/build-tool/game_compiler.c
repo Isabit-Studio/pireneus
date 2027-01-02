@@ -647,6 +647,7 @@ static void add_level_mesh(CompiledScene* scene, const char* name, uint32_t hand
     stored.level.vertex_count = geometry.vertex_count;
     stored.level.parts = (const LevelMeshPart*)(uintptr_t)parts;
     stored.level.part_count = part_count;
+    stored.level.shape = edit_mesh_geometry_shape(&geometry);
     SDL_memcpy(stored.level.bounds, geometry.bounds, sizeof(stored.level.bounds));
     stored.index_count = index_count;
     stored.vertices = blob_add(&blob, geometry.vertices, index_count > 0 ? sizeof(MeshVertex) * (size_t)geometry.vertex_count : 0);
@@ -737,6 +738,28 @@ static void need_asset(CompiledScene* compiled, const char* path, AssetType type
     }
 }
 
+static void need_impostor(CompiledScene* scene, const char* path)
+{
+    if (!pak_writer_has(writer, pak_key(PAK_IMPOSTOR, path)))
+    {
+        char absolute[PROJECT_PATH_SIZE + ASSET_PATH_SIZE];
+        size_t size = 0;
+        asset_absolute_path(path, absolute, sizeof(absolute));
+        void* stored = SDL_LoadFile(absolute, &size);
+
+        if (!impostor_valid(stored, size))
+        {
+            warn("the impostor '%s' can't be read : it has to be baked again.", path);
+            SDL_free(stored);
+            return;
+        }
+
+        pak_writer_add(writer, PAK_IMPOSTOR, path, stored, size, NULL);
+    }
+
+    depend(scene, PAK_IMPOSTOR, path);
+}
+
 // A level mesh's number in the game : those that several placed scenes share are only there once.
 static uint32_t mesh_number(CompiledScene* compiled, uint32_t handle)
 {
@@ -783,6 +806,11 @@ static void gather_object(CompiledScene* compiled, SceneObject* object)
     else if (object->sprite[0])
     {
         need_sprite(compiled, object->sprite);
+    }
+
+    if (object->impostor[0] && project->settings.render_path != RENDER_PATH_2D)
+    {
+        need_impostor(compiled, object->impostor);
     }
 
     if (object->override_material && object->material[0])
@@ -1291,6 +1319,7 @@ static int add_lighting(const CompiledScene* scene)
     header.probes_cover = bake->probes_cover;
     header.page_size = bake->page_size;
     header.page_count = bake->page_count;
+    header.id = bake_id(bake);
     header.object_count = bake->object_count;
     header.has_sun = bake->has_sun;
     SDL_memcpy(header.sun_direction, bake->sun_direction, sizeof(header.sun_direction));

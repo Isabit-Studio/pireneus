@@ -8,6 +8,7 @@
 #include "model/model.h"
 #include "project/project.h"
 #include "assets/assets.h"
+#include "impostor/impostor.h"
 #include "renderer/render3d/render3d.h"
 #include "renderer/renderer.h"
 #include "terrain/terrain.h"
@@ -32,6 +33,7 @@ typedef enum
     ASSET_SCENE,
     ASSET_TILEMAP,
     ASSET_TERRAIN,
+    ASSET_IMPOSTOR,
     ASSET_MATERIAL,
     ASSET_PHYSICS_MATERIAL,
     ASSET_OTHER,
@@ -105,6 +107,9 @@ void asset_set_tilemap(const char* path, TiledMap* map);
 // that was there (NULL : none).
 Terrain* asset_get_terrain(const char* path);
 Terrain* asset_swap_terrain(const char* path, Terrain* terrain);
+
+// What stands for an object from afar (impostor/impostor.h) ; asset_forget() it once it was baked again.
+const Impostor* asset_get_impostor(const char* path);
 
 // The assets made in the editor (see material.h). What's set is what everything using them gets from then
 // on, whether it's saved or not. NULL if there's no such asset, or it can't be read.

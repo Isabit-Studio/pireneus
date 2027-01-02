@@ -135,6 +135,7 @@ void editor_new_scene(void)
     level_editor_reset();
     tilemap_editor_reset();
     terrain_editor_reset();
+    impostors_reset();
     lighting_scene_loaded();
     hlod_scene_loaded();
     scene_render_clear();
@@ -201,6 +202,7 @@ bool editor_load_scene(const char* relative_path)
     level_editor_reset();
     tilemap_editor_reset();
     terrain_editor_reset();
+    impostors_reset();
     lighting_scene_loaded();
     hlod_scene_loaded();
     scene_render_clear();

@@ -11,6 +11,7 @@
 #include <stdio.h>
 
 static GpuPipeline* visibility_pipeline;
+static GpuPipeline* visibility_impostor_pipeline;
 static GpuPipeline* shade_pipeline;
 static GpuPipeline* debug_pipeline;         // the debug views
 static GpuPipeline* shade_surface_pipeline; // with the reflections' targets
@@ -41,6 +42,11 @@ int deferred_plus_create(void)
     desc.depth_write = 1;
     visibility_pipeline = gpu_create_pipeline(&desc);
 
+    desc.vertex_shader = "r3_impostor_vs";
+    desc.fragment_shader = "dp_visibility_impostor_ps";
+    desc.cull_back = 1;
+    visibility_impostor_pipeline = gpu_create_pipeline(&desc);
+
     shade_pipeline = r3_screen_pipeline("dp_shade_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE);
     debug_pipeline = r3_debug_hooks ? r3_screen_pipeline("dp_debug_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE) : NULL;
 
@@ -56,7 +62,7 @@ int deferred_plus_create(void)
     reflections_pipeline = r3_screen_pipeline("dp_reflections_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE);
     composite_pipeline = r3_screen_pipeline("dp_composite_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE);
 
-    if (!visibility_pipeline || !shade_pipeline || (r3_debug_hooks && !debug_pipeline) || !shade_surface_pipeline || !reflections_pipeline ||
+    if (!visibility_pipeline || !visibility_impostor_pipeline || !shade_pipeline || (r3_debug_hooks && !debug_pipeline) || !shade_surface_pipeline || !reflections_pipeline ||
         !composite_pipeline)
     {
         printf("Could not create the Deferred+ pipeline's GPU objects.\n");
@@ -69,10 +75,10 @@ int deferred_plus_create(void)
 
 void deferred_plus_destroy(void)
 {
-    GpuPipeline** pipelines[6] = { &visibility_pipeline, &shade_pipeline, &debug_pipeline, &shade_surface_pipeline, &reflections_pipeline,
-        &composite_pipeline };
+    GpuPipeline** pipelines[7] = { &visibility_pipeline, &visibility_impostor_pipeline, &shade_pipeline, &debug_pipeline, &shade_surface_pipeline,
+        &reflections_pipeline, &composite_pipeline };
 
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < 7; i++)
     {
         if (*pipelines[i])
         {
@@ -115,18 +121,25 @@ static void draw_visible(R3PassConstants* constants, R3View view)
 
     if (r3.gpu_driven)
     {
-        r3_culling_draw(constants, view, 0);
-        r3_culling_draw(constants, view, 1);
+        r3_culling_draw(constants, view, R3_OPAQUE);
+        r3_culling_draw(constants, view, R3_MASKED);
+        gpu_bind_pipeline(visibility_impostor_pipeline);
+        r3_culling_draw(constants, view, R3_IMPOSTOR);
         return;
     }
 
-    for (int i = 0; i < r3.draw_count; i++)
+    for (int impostors = 0; impostors <= 1; impostors++)
     {
-        if (r3.in_view[i])
+        gpu_bind_pipeline(impostors ? visibility_impostor_pipeline : visibility_pipeline);
+
+        for (int i = 0; i < r3.draw_count; i++)
         {
-            constants->ids[3] = (uint32_t)i;
-            gpu_push_constants(constants, sizeof(*constants));
-            gpu_draw_indexed(r3.draws[i].mesh, r3.draws[i].first_index, r3.draws[i].index_count);
+            if (r3.in_view[i] && (r3_draw_kind(i) == R3_IMPOSTOR) == impostors)
+            {
+                constants->ids[3] = (uint32_t)i;
+                gpu_push_constants(constants, sizeof(*constants));
+                gpu_draw_indexed(r3.draws[i].mesh, r3.draws[i].first_index, r3.draws[i].index_count);
+            }
         }
     }
 }

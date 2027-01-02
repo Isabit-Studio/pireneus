@@ -31,6 +31,9 @@ typedef struct
 void edit_mesh_geometry_create(const EditMesh* mesh, EditMeshGeometry* out_geometry);
 void edit_mesh_geometry_free(EditMeshGeometry* geometry);
 
+// What tells its shape from another (LevelMesh::shape) : the same once it was saved and read again.
+uint32_t edit_mesh_geometry_shape(const EditMeshGeometry* geometry);
+
 #ifdef __cplusplus
 }
 #endif

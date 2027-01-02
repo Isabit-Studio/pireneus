@@ -44,6 +44,10 @@ void scene_render_draw(int width, int height);
 // reflection probes, and none of the quality settings that would need several frames. 0 : there's nothing to draw it with.
 int scene_render_capture(const Render3DCamera* camera, int size);
 
+// Gives render3d.h an object of the prepared scene, alone, as it is up close and where its own space is the world : to bake
+// what stands for it (scene/scene_impostor.h). After render3d_begin() ; 0 : there's nothing to see.
+int scene_render_add_object(int object);
+
 // What lights the scene, as last prepared. `out_direction` : toward the sun.
 const Environment* scene_render_environment(void); // NULL : none could be loaded
 void scene_render_sun(float out_direction[3], float out_color[3]);

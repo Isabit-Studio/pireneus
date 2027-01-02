@@ -19,6 +19,7 @@ Digging a hole costs the same in a small terrain and in a large one.
 - [Planets](#planets)
 - [In scripts](#in-scripts)
 - [Baked lighting](#baked-lighting)
+- [From afar](#from-afar)
 - [How it works](#how-it-works)
 - [Limits](#limits)
 
@@ -128,6 +129,14 @@ The lower levels' UVs are interpolated from the baked ones when the lightmap is 
 `src/scene/scene_lighting.c`, from `TerrainMesh::lightmap_sources`). **Anything else a baker stores per vertex has to be
 extended there too.** The three sources of a vertex are always in the same chart: what's constant over a chart can be
 copied from any of them.
+
+## From afar
+
+A whole terrain can be replaced by an [impostor](Impostors) when it's far away: an island on the horizon, a planet in the
+sky. Select its object, then **Impostors > Bake for the selection**. Once it's sculpted again, or dug by a script, it's drawn
+with its chunks until it's baked again.
+
+It's the whole terrain or nothing: what the player stands on is always drawn with its chunks and their levels of detail.
 
 ## How it works
 

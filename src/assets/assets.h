@@ -13,6 +13,7 @@
 #include "animation/animation.h"
 #include "assets/material.h"
 #include "audio/audio.h"
+#include "impostor/impostor.h"
 #include "renderer/render3d/environment.h"
 #include "renderer/render3d/render3d.h"
 #include "renderer/renderer.h"
@@ -71,6 +72,7 @@ typedef struct
     int part_count;
     float bounds[6];
     const MeshDetail* detail;  // a compiled one's
+    uint32_t shape;            // another one : its geometry isn't the same
 } LevelMesh;
 
 // Collision geometry cooked for Box3D.
@@ -92,6 +94,7 @@ typedef struct
     const PhysicsMaterial* (*physics_material)(const char* path);
     const TiledMap* (*tilemap)(const char* path);
     Terrain* (*terrain)(const char* path);
+    const Impostor* (*impostor)(const char* path);
     AudioClip* (*audio)(const char* path);
 
     // For a model, or a level mesh if `mesh` isn't 0. Released once no shape uses it.
@@ -111,6 +114,7 @@ const MaterialAsset* assets_material(const char* path);
 const PhysicsMaterial* assets_physics_material(const char* path);
 const TiledMap* assets_tilemap(const char* path);
 Terrain* assets_terrain(const char* path); // it can be changed in place (terrain_apply_brush()) : what's drawn follows
+const Impostor* assets_impostor(const char* path);
 AudioClip* assets_audio(const char* path);
 void* assets_collision(const char* model, uint32_t mesh, CollisionKind kind);
 void assets_release_collision(void* data, CollisionKind kind);

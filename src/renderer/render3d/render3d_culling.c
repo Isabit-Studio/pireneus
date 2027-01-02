@@ -66,7 +66,7 @@ SDL_COMPILE_TIME_ASSERT(indirect_draw_size, sizeof(GpuIndirectDraw) == 20);
 typedef struct
 {
     Mesh* mesh;
-    int masked;
+    R3DrawKind kind;
     int first;
     int count;
 } Bucket;
@@ -180,9 +180,9 @@ void r3_culling_destroy_targets(void)
     pyramid = NULL;
 }
 
-static int find_bucket(Mesh* mesh, int masked)
+static int find_bucket(Mesh* mesh, R3DrawKind kind)
 {
-    uint32_t slot = (uint32_t)((((uintptr_t)mesh >> 4) * 2654435761u) >> 7) + (uint32_t)masked;
+    uint32_t slot = (uint32_t)((((uintptr_t)mesh >> 4) * 2654435761u) >> 7) + (uint32_t)kind;
 
     for (;; slot++)
     {
@@ -192,12 +192,12 @@ static int find_bucket(Mesh* mesh, int masked)
         {
             Bucket* bucket = &buckets[bucket_count++];
             bucket->mesh = mesh;
-            bucket->masked = masked;
+            bucket->kind = kind;
             bucket->count = 0;
             *entry = bucket_count;
         }
 
-        if (buckets[*entry - 1].mesh == mesh && buckets[*entry - 1].masked == masked)
+        if (buckets[*entry - 1].mesh == mesh && buckets[*entry - 1].kind == kind)
         {
             return *entry - 1;
         }
@@ -233,7 +233,7 @@ int r3_culling_prepare(const Mat4* view_projection, const float cascade_planes[]
 
     for (int i = 0; i < r3.draw_count; i++)
     {
-        draw_buckets[i] = find_bucket(r3.draws[i].mesh, r3_is_masked(i));
+        draw_buckets[i] = find_bucket(r3.draws[i].mesh, r3_draw_kind(i));
         buckets[draw_buckets[i]].count++;
     }
 
@@ -381,7 +381,7 @@ int r3_culling_two_phases(void)
     return r3.gpu_driven && occlusion;
 }
 
-void r3_culling_draw(R3PassConstants* constants, R3View view, int masked)
+void r3_culling_draw(R3PassConstants* constants, R3View view, R3DrawKind kind)
 {
     // Each draw brings its own index, see GpuIndirectDraw.
     constants->ids[3] = 0;
@@ -389,7 +389,7 @@ void r3_culling_draw(R3PassConstants* constants, R3View view, int masked)
 
     for (int b = 0; b < bucket_count; b++)
     {
-        if (buckets[b].masked == masked)
+        if (buckets[b].kind == kind)
         {
             gpu_draw_indexed_indirect(buckets[b].mesh, commands, view_commands(view) + sizeof(GpuIndirectDraw) * (size_t)buckets[b].first, buckets[b].count);
         }

@@ -280,6 +280,12 @@ void editor_draw_main_menu(void)
             ImGui::EndMenu();
         }
 
+        if (ImGui::BeginMenu("Impostors", !playing))
+        {
+            impostors_draw_menu();
+            ImGui::EndMenu();
+        }
+
         if (ImGui::BeginMenu("Scripts"))
         {
             scripts_draw_menu();

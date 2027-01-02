@@ -28,6 +28,7 @@ struct BakeResult
 {
     int page_size;
     int page_count;
+    uint32_t id;        // bake_id() ; 0 : not asked for yet
     uint16_t* pages;    // page_count * page_size^2 * 4 halves ; NULL in a compiled game : they're textures of their own
 
     BakeObjectEntry* objects;

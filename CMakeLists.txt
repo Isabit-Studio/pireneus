@@ -74,6 +74,7 @@ add_library(pireneus STATIC
     src/renderer/render2d/render2d.c
     src/bake/bake_data.c
     src/hlod/hlod_data.c
+    src/impostor/impostor.c
     src/assets/assets.c
     src/assets/pak.c
     src/assets/pak_stream.c
@@ -89,6 +90,7 @@ add_library(pireneus STATIC
     src/scene/scene_detail.c
     src/scene/scene_tilemap.c
     src/scene/scene_terrain.c
+    src/scene/scene_impostor.c
     src/scene/scene_runtime.c
     src/scene/scene_streaming.c
     src/scene/scene_animation.c

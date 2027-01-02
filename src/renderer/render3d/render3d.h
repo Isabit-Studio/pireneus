@@ -236,6 +236,9 @@ typedef struct
     const Render3DSkin* skin; // NULL : the mesh as it is
     int has_skirts;          // some of its triangles only fill the cracks next to it, with the normals of the surface
                              // they go down from : seen from behind, they're still lit as that surface
+    int no_shadows;          // casts none : neither the sun's nor a light's
+    float fade;              // 0 : whole. To 1 : how many of its pixels are left to what's taking its place, an impostor drawn
+                             // with the same value
 } Render3DDrawOptions;
 
 // One object to draw this frame : `index_count` indices of `mesh` from `first_index`, `model` being its
@@ -243,6 +246,27 @@ typedef struct
 // `options` may be NULL.
 void render3d_add(Mesh* mesh, int first_index, int index_count, const float model[16], const float bounds[6], const PbrMaterial* material,
     const Render3DDrawOptions* options);
+
+// What's drawn in place of an object that's far away, from images of it taken all around (impostor/impostor.h).
+typedef struct
+{
+    Mesh* box;               // around the object : where to look for it
+    float bounds[6];         // the same : min xyz, max xyz
+    Texture* base_color;     // the views, in a grid ; alpha : their coverage
+    Texture* normal;
+    Texture* surface;        // occlusion, roughness, metallic ; alpha : depth
+    Texture* emissive;       // NULL : none
+    Texture* light;          // its lightmap's ; NULL : none, lit like what has no lightmap
+    int frames;              // the grid is frames * frames
+    int frame_size;          // texels
+    int from_above;          // no view from below
+    float center[3];         // the sphere they're around
+    float radius;
+    float emissive_scale;
+} Render3DImpostor;
+
+// `options` : its lightmap and its skin are ignored. Realtime GI lights it, but its rays don't see it.
+void render3d_add_impostor(const Render3DImpostor* impostor, const float model[16], const Render3DDrawOptions* options);
 
 // The baked probe volume (bake/bake.h's layout, in one GPU buffer) : the diffuse light of everything
 // that has no lightmap. NULL : none, the environment's light instead.
@@ -292,6 +316,7 @@ typedef struct
 {
     int gpu_driven;          // whether the last frame was
     int objects;             // added by render3d_add()
+    int impostors;           // and by render3d_add_impostor(), of them
     int drawn;               // from the camera
     int occluded;            // in the camera's view, but hidden : skipped by the GPU occlusion culling
     int triangles;           // of the drawn ones

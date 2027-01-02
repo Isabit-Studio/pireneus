@@ -341,6 +341,7 @@ static const char* type_icon(AssetType type)
     case ASSET_SCENE: return ICON_SHAPES;
     case ASSET_TILEMAP: return ICON_GRID;
     case ASSET_TERRAIN: return ICON_MOUNTAIN;
+    case ASSET_IMPOSTOR: return ICON_VIEWS;
     case ASSET_MATERIAL: return ICON_PAINT;
     case ASSET_PHYSICS_MATERIAL: return ICON_MAGNET;
     default: return ICON_FILE;

@@ -11,7 +11,7 @@ A project is a folder:
 My Game/
   project.pireneus     project settings (JSON)
   Assets/
-    Audio/  Materials/  Models/  Scenes/  Skyboxes/  Sprites/  Terrains/  Textures/  Tilemaps/
+    Audio/  Impostors/  Materials/  Models/  Scenes/  Skyboxes/  Sprites/  Terrains/  Textures/  Tilemaps/
 ```
 
 `Project` has three parts: `ProjectSettings` (`src/project/project_settings.h`), that the game keeps, and `BakeSettings`
@@ -68,6 +68,7 @@ Supported formats:
 | Sounds | WAV, AIFF, MP3, FLAC, Ogg Vorbis | SDL_mixer |
 | Maps | Tiled JSON (see [Tilemaps](Tilemaps)) | `editor/authoring/tiled`, miniz |
 | Terrains | `.terrain`, made in the editor (see [Terrain](Terrain)) | `editor/authoring/terrain`, miniz |
+| Impostors | `.impostor`, baked in the editor (see [Impostors](Impostors)) | `editor/authoring/impostor`, stb_dxt |
 
 ### Materials (`src/assets/material.h`, `editor/authoring/assets/material_file`)
 
@@ -108,6 +109,7 @@ A scene (`Scene`) is plain data, saved as JSON (`Assets/Scenes/*.scene`). Its ob
 - whether it's [static](HLOD#static): never moves, so that it can be baked;
 - another scene, placed there (see [World partition](World-Partition));
 - what is drawn: a model, an **editable mesh**, a sprite, a [tilemap](Tilemaps) or a [terrain](Terrain);
+- the [impostor](Impostors) that stands for it from afar, and from what distance;
 - the [animation](Animation) a model plays: clip, speed, start, loop;
 - a material that can override the model's: a material asset, or its own values;
 - a light: point or spot, color, intensity, range, cone, shadows, and its mode (realtime, mixed, baked);

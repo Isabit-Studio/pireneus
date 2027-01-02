@@ -43,6 +43,7 @@ typedef struct
 
 static GpuPipeline* shadow_pipeline;
 static GpuPipeline* shadow_masked_pipeline;
+static GpuPipeline* shadow_impostor_pipeline;
 static GpuPipeline* clear_pipeline;
 
 static Texture* atlas;
@@ -85,6 +86,11 @@ int r3_lights_create(void)
     desc.fragment_shader = "r3_shadow_masked_ps";
     shadow_masked_pipeline = gpu_create_pipeline(&desc);
 
+    desc.vertex_shader = "r3_impostor_local_shadow_vs";
+    desc.fragment_shader = "r3_impostor_local_shadow_ps";
+    desc.cull_back = 1;
+    shadow_impostor_pipeline = gpu_create_pipeline(&desc);
+
     SDL_zero(desc);
     desc.vertex_shader = "r3_clear_depth_vs";
     desc.depth_format = GPU_FORMAT_D32;
@@ -95,7 +101,7 @@ int r3_lights_create(void)
 
     boxes_valid = 0;
 
-    return shadow_pipeline && shadow_masked_pipeline && clear_pipeline;
+    return shadow_pipeline && shadow_masked_pipeline && shadow_impostor_pipeline && clear_pipeline;
 }
 
 void r3_lights_destroy(void)
@@ -103,9 +109,9 @@ void r3_lights_destroy(void)
     r3_destroy_target(&atlas);
     atlas_size = 0;
 
-    GpuPipeline** pipelines[3] = { &shadow_pipeline, &shadow_masked_pipeline, &clear_pipeline };
+    GpuPipeline** pipelines[4] = { &shadow_pipeline, &shadow_masked_pipeline, &shadow_impostor_pipeline, &clear_pipeline };
 
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
     {
         if (*pipelines[i])
         {
@@ -602,6 +608,7 @@ static void allocate_shadows(const Mat4* view_projection)
             data->rect[2] = (float)tile_size / (float)atlas_size;
             data->rect[3] = (float)tile_size / (float)atlas_size;
             data->params[0] = texel_at_1m;
+            SDL_memcpy(&data->params[1], r3.lights[i].position, sizeof(float) * 3);
 
             SDL_memcpy(tiles[t].reach, r3.lights[i].position, sizeof(float) * 3);
             tiles[t].reach[3] = r3.lights[i].range;
@@ -784,15 +791,17 @@ void r3_lights_render_shadows(R3PassConstants* constants)
 
         constants->inputs[0] = (uint32_t)t;
 
-        for (int masked = 0; masked <= 1; masked++)
+        GpuPipeline* pipelines[R3_KIND_COUNT] = { shadow_pipeline, shadow_masked_pipeline, shadow_impostor_pipeline };
+
+        for (int kind = 0; kind < R3_KIND_COUNT; kind++)
         {
-            gpu_bind_pipeline(masked ? shadow_masked_pipeline : shadow_pipeline);
+            gpu_bind_pipeline(pipelines[kind]);
 
             for (int i = 0; i < r3.draw_count; i++)
             {
                 const R3Draw* draw = &r3.draws[i];
 
-                if (r3_is_masked(i) == masked && draw_casts_into(draw, tiles[t].reach, planes))
+                if ((int)r3_draw_kind(i) == kind && draw_casts_into(draw, tiles[t].reach, planes))
                 {
                     constants->ids[3] = (uint32_t)i;
                     gpu_push_constants(constants, sizeof(*constants));

@@ -17,7 +17,15 @@ extern "C" {
 void scene_terrain_update(const Terrain* terrain);
 
 // Gives render3d.h the chunks, each at the level of detail that suits how far it is from `eye`. `index` : the object's.
-void scene_terrain_add(const SceneObject* object, int index, const Terrain* terrain, const Mat4* matrix, Vec3 eye);
+// `fade` : Render3DDrawOptions::fade.
+void scene_terrain_add(const SceneObject* object, int index, const Terrain* terrain, const Mat4* matrix, Vec3 eye, float fade);
+// The same with everything at its finest, wherever it's seen from : to bake images of it (scene/scene_impostor.h).
+void scene_terrain_add_whole(const SceneObject* object, int index, const Terrain* terrain, const Mat4* matrix);
+
+// What tells how it looks, once updated, from how it would after any change : to its ground, or to its layers. 0 : it isn't
+// there.
+uint64_t scene_terrain_look(const Terrain* terrain);
+int scene_terrain_lightmapped(const SceneObject* object, const Terrain* terrain); // whether some of it has a lightmap
 
 // Once all of the frame's terrains were updated : forgets those that no longer are, once the GPU is done with them.
 void scene_terrain_end_update(void);

@@ -120,7 +120,28 @@ typedef struct
     int hidden;       // occlusion culling : not from the camera
     const Render3DSkin* skin; // NULL : not animated
     int static_shadow; // its sun shadows are baked : not drawn into the cascades when they are in use
+    int no_shadows;
 } R3Draw;
+
+// What a draw goes through, in each pass : a pipeline of its own.
+typedef enum
+{
+    R3_OPAQUE,
+    R3_MASKED,         // alpha-tested, with a texture to cut holes with ; or fading away
+    R3_IMPOSTOR,       // shaders/impostor_common.slang
+    R3_KIND_COUNT
+} R3DrawKind;
+
+// R3Instance::geometry[3] (render3d_common.slang).
+#define R3_FLAG_MASKED 1u
+#define R3_FLAG_IGNORE_VERTEX_COLOR 2u
+#define R3_FLAG_NORMAL_Y_DOWN 4u
+#define R3_FLAG_TERRAIN 8u
+#define R3_FLAG_IMPOSTOR 16u
+#define R3_FLAG_FADE_SECOND 32u
+#define R3_FLAG_SKIRTS 64u
+#define R3_FLAG_FADE_SHIFT 8
+#define R3_FLAG_FADE_MASK (0xFFu << R3_FLAG_FADE_SHIFT)
 
 // The frame being rendered, as both pipelines see it.
 typedef struct
@@ -162,7 +183,7 @@ Texture* r3_create_target(int width, int height, GpuFormat format, unsigned usag
 void r3_destroy_target(Texture** texture);
 GpuPipeline* r3_screen_pipeline(const char* fragment_shader, GpuFormat format, GpuBlend blend);
 void r3_fullscreen_pass(Texture* target, GpuPipeline* pipeline, const R3PassConstants* constants);
-int r3_is_masked(int draw); // alpha-tested, with a texture to cut holes with
+R3DrawKind r3_draw_kind(int draw);
 int r3_sun_caster(const R3Draw* draw); // drawn into the sun's cascades : not when its shadows are baked and in use
 int r3_sphere_in_frustum(const float center[3], float radius, const Mat4* view_projection);
 // The same, for many spheres : the planes (left, right, bottom, top, near ; normalized) computed once.
@@ -232,7 +253,7 @@ void r3_culling_begin(const R3PassConstants* constants); // culls every view, th
 int r3_culling_occlusion(const R3PassConstants* constants, Texture* depth, int samples);
 int r3_culling_two_phases(void); // whether R3_VIEW_CAMERA_LATE holds draws this frame
 void r3_culling_end(void);       // after the last of them
-void r3_culling_draw(R3PassConstants* constants, R3View view, int masked); // inside a pass, its pipeline bound
+void r3_culling_draw(R3PassConstants* constants, R3View view, R3DrawKind kind); // inside a pass, its pipeline bound
 void r3_culling_stats(Render3DStats* out_stats);
 
 // Each pipeline : its GPU objects (create() does nothing once they exist), its own targets, then two stages of a frame. `geometry` writes

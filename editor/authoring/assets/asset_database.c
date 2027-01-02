@@ -37,6 +37,7 @@ typedef enum
     CACHE_AUDIO,
     CACHE_TILEMAP,
     CACHE_TERRAIN,
+    CACHE_IMPOSTOR,
     CACHE_MATERIAL_ASSET,
     CACHE_PHYSICS_MATERIAL
 } CacheKind;
@@ -66,7 +67,7 @@ static int has_sky;
 
 const char* asset_type_name(AssetType type)
 {
-    static const char* const names[ASSET_TYPE_COUNT] = { "Folder", "Texture", "Sprite", "3D Model", "Audio", "Skybox", "Scene", "Tilemap", "Terrain", "Material", "Physics Material", "File" };
+    static const char* const names[ASSET_TYPE_COUNT] = { "Folder", "Texture", "Sprite", "3D Model", "Audio", "Skybox", "Scene", "Tilemap", "Terrain", "Impostor", "Material", "Physics Material", "File" };
     return names[type];
 }
 
@@ -137,6 +138,11 @@ AssetType asset_type_for_file(const char* path)
         return ASSET_TERRAIN;
     }
 
+    if (SDL_strcasecmp(e, &IMPOSTOR_EXTENSION[1]) == 0)
+    {
+        return ASSET_IMPOSTOR;
+    }
+
     if (SDL_strcasecmp(e, "json") == 0 || SDL_strcasecmp(e, "tmj") == 0)
     {
         return ASSET_TILEMAP;
@@ -157,6 +163,7 @@ const char* asset_default_folder(AssetType type)
     case ASSET_SCENE: return "Assets/Scenes";
     case ASSET_TILEMAP: return "Assets/Tilemaps";
     case ASSET_TERRAIN: return "Assets/Terrains";
+    case ASSET_IMPOSTOR: return "Assets/Impostors";
     case ASSET_MATERIAL: return "Assets/Materials";
     case ASSET_PHYSICS_MATERIAL: return "Assets/Materials";
     default: return "Assets";
@@ -316,6 +323,10 @@ static void release(CacheEntry* entry)
 
     case CACHE_TERRAIN:
         terrain_destroy(entry->data);
+        break;
+
+    case CACHE_IMPOSTOR:
+        impostor_destroy(entry->data);
         break;
 
     case CACHE_MATERIAL_ASSET:
@@ -999,6 +1010,25 @@ Terrain* asset_get_terrain(const char* path)
     return cached->data;
 }
 
+const Impostor* asset_get_impostor(const char* path)
+{
+    CacheEntry* cached = find_cached(path, CACHE_IMPOSTOR);
+
+    if (!cached)
+    {
+        char absolute[PROJECT_PATH_SIZE + ASSET_PATH_SIZE];
+        size_t size = 0;
+        asset_absolute_path(path, absolute, sizeof(absolute));
+        void* stored = SDL_LoadFile(absolute, &size);
+        Impostor* impostor = stored ? impostor_create(stored, size) : NULL;
+        SDL_free(stored);
+        cached = add_cached(path, CACHE_IMPOSTOR);
+        cached->data = impostor;
+    }
+
+    return cached->data;
+}
+
 Terrain* asset_swap_terrain(const char* path, Terrain* terrain)
 {
     CacheEntry* cached = find_cached(path, CACHE_TERRAIN);
@@ -1055,6 +1085,7 @@ static const AssetSource source = {
     asset_get_physics_material,
     source_tilemap,
     asset_get_terrain,
+    asset_get_impostor,
     asset_get_audio,
     source_collision,
     collision_free

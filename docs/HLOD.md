@@ -89,6 +89,11 @@ changes when one shows. Bake the lighting first; the HLODs follow on their own.
 A [terrain](Terrain) goes in chunk by chunk, from its full detail, with its layers baked. Where cells meet, a *skirt* going
 down along the border hides the cracks. Sculpting a chunk draws it itself again, until the next build.
 
+### With impostors
+
+An object that has an [impostor](Impostors) is merged in the proxies as any other is. Its impostor only shows where no proxy
+replaces the object.
+
 ## How it works
 
 | | |

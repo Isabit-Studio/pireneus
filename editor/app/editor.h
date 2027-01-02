@@ -14,6 +14,7 @@
 //     level_editor.cpp            meshes : Hammer-style level editing
 //     tilemap_editor.cpp          tilemaps
 //     terrain_editor.cpp          terrains : plains, planets, floating islands
+//     impostors.cpp               what stands for objects from afar : baking them
 //     lighting.cpp                baking the lighting
 //     hlod.cpp                    baking what's drawn from afar ; the panel of that name
 //     bake_selection.cpp          baking objects into a single model
@@ -319,6 +320,20 @@ bool terrain_modified(void);                   // some aren't saved
 bool terrain_save_all(void);
 void terrain_editor_reset(void);               // another scene : forgets what wasn't saved
 bool terrain_component(SceneObject* object);   // the inspector's
+
+// --- Impostors (impostors.cpp) : what stands for objects from afar ---
+void impostors_update(void);                   // every frame : those being baked
+void impostors_render(void);                   // the same, between begin_frame() and the scene's drawing
+bool impostors_baking(void);
+void impostors_lighting_baked(void);           // those that hold some light are baked again
+void impostors_draw_menu(void);                // the items of the "Impostors" menu
+void impostors_reset(void);                    // another scene
+void impostors_shutdown(void);
+bool impostor_component(SceneObject* object);  // the inspector's
+bool impostor_has_component(const SceneObject* object);
+bool impostor_cannot_add(const SceneObject* object);
+void impostor_add_component(SceneObject* object);
+void impostor_remove_component(SceneObject* object);
 
 // --- Building the game (build_game.cpp) ---
 void build_game_update(void);

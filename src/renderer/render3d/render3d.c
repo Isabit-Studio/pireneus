@@ -29,6 +29,7 @@ static Render3DPipeline targets_pipeline; // whose targets exist
 
 static GpuPipeline* shadow_pipeline;
 static GpuPipeline* shadow_masked_pipeline; // alpha-masked casters
+static GpuPipeline* shadow_impostor_pipeline;
 static GpuPipeline* ao_pipeline;
 static GpuPipeline* ao_blur_pipeline;
 static GpuPipeline* bloom_down_pipeline;
@@ -269,6 +270,11 @@ int render3d_create(void)
     desc.fragment_shader = "r3_shadow_masked_ps";
     shadow_masked_pipeline = gpu_create_pipeline(&desc);
 
+    desc.vertex_shader = "r3_impostor_shadow_vs";
+    desc.fragment_shader = "r3_impostor_shadow_ps";
+    desc.cull_back = 1;
+    shadow_impostor_pipeline = gpu_create_pipeline(&desc);
+
     ao_pipeline = r3_screen_pipeline("r3_ao_ps", GPU_FORMAT_R8, GPU_BLEND_NONE);
     ao_blur_pipeline = r3_screen_pipeline("r3_ao_blur_ps", GPU_FORMAT_R8, GPU_BLEND_NONE);
     bloom_down_pipeline = r3_screen_pipeline("r3_bloom_down_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE);
@@ -285,7 +291,7 @@ int render3d_create(void)
 
     created = 1; // from here, render3d_destroy() releases whatever exists
 
-    if (!shadow_pipeline || !shadow_masked_pipeline || !ao_pipeline || !ao_blur_pipeline || !bloom_down_pipeline ||
+    if (!shadow_pipeline || !shadow_masked_pipeline || !shadow_impostor_pipeline || !ao_pipeline || !ao_blur_pipeline || !bloom_down_pipeline ||
         !bloom_up_pipeline || !tonemap_pipeline || !fxaa_pipeline || !taa_pipeline || !sharpen_pipeline || !volumetrics_pipeline ||
         !volumetrics_composite_pipeline || !brdf_lut ||
         !r3_lights_create() || !r3_gi_create() || !r3_culling_create() || !r3_skinning_create() ||
@@ -406,6 +412,7 @@ void render3d_destroy(void)
 
     destroy_pipeline(&shadow_pipeline);
     destroy_pipeline(&shadow_masked_pipeline);
+    destroy_pipeline(&shadow_impostor_pipeline);
     destroy_pipeline(&ao_pipeline);
     destroy_pipeline(&ao_blur_pipeline);
     destroy_pipeline(&bloom_down_pipeline);
@@ -560,8 +567,10 @@ void render3d_add(Mesh* mesh, int first_index, int index_count, const float mode
     instance->geometry[0] = gpu_mesh_vertices_index(mesh);
     instance->geometry[1] = gpu_mesh_indices_index(mesh);
     instance->geometry[2] = (uint32_t)first_index;
-    instance->geometry[3] = (material->alpha_cutoff > 0.0f ? 1u : 0u) | (material->ignore_vertex_color ? 2u : 0u) | (material->normal_y_down ? 4u : 0u) |
-        (material->terrain_layers ? 8u : 0u) | (options && options->has_skirts ? 64u : 0u);
+    instance->geometry[3] = (material->alpha_cutoff > 0.0f ? R3_FLAG_MASKED : 0u) | (material->ignore_vertex_color ? R3_FLAG_IGNORE_VERTEX_COLOR : 0u) |
+        (material->normal_y_down ? R3_FLAG_NORMAL_Y_DOWN : 0u) | (material->terrain_layers ? R3_FLAG_TERRAIN : 0u) |
+        (options && options->has_skirts ? R3_FLAG_SKIRTS : 0u) |
+        ((uint32_t)(SDL_clamp(options ? options->fade : 0.0f, 0.0f, 1.0f) * 255.0f) << R3_FLAG_FADE_SHIFT);
 
     SDL_memcpy(instance->base_color, material->base_color, sizeof(instance->base_color));
     SDL_memcpy(instance->emissive, material->emissive, sizeof(float) * 3);
@@ -599,6 +608,7 @@ void render3d_add(Mesh* mesh, int first_index, int index_count, const float mode
     draw->hidden = options ? options->hidden_from_view : 0;
     draw->skin = options && options->skin && options->skin->joint_count > 0 ? options->skin : NULL;
     draw->static_shadow = options ? options->static_shadows : 0;
+    draw->no_shadows = options ? options->no_shadows : 0;
     draw->first_index = first_index;
     draw->index_count = index_count;
     draw->radius = -1.0f;
@@ -630,9 +640,55 @@ void render3d_add(Mesh* mesh, int first_index, int index_count, const float mode
     r3.draw_count++;
 }
 
-int r3_is_masked(int draw)
+void render3d_add_impostor(const Render3DImpostor* impostor, const float model[16], const Render3DDrawOptions* options)
 {
-    return (r3.instances[draw].geometry[3] & 1u) != 0 && r3.instances[draw].textures[0] != R3_NO_TEXTURE;
+    PbrMaterial material;
+    render3d_default_material(&material);
+    material.alpha_cutoff = 0.5f;
+    material.base_color_texture = impostor->base_color;
+    material.normal_texture = impostor->normal;
+    material.metallic_roughness_texture = impostor->surface;
+    material.emissive_texture = impostor->emissive;
+
+    for (int c = 0; c < 3; c++)
+    {
+        material.emissive[c] = impostor->emissive_scale;
+    }
+
+    Render3DDrawOptions own;
+    SDL_zero(own);
+    own = options ? *options : own;
+    own.lightmap = NULL;
+    own.skin = NULL;
+
+    int index = r3.draw_count;
+    render3d_add(impostor->box, 0, 36, model, impostor->bounds, &material, &own);
+
+    if (r3.draw_count == index)
+    {
+        return;
+    }
+
+    // Mirrored by load_impostor() in impostor_common.slang.
+    R3Instance* instance = &r3.instances[index];
+    instance->geometry[3] |= R3_FLAG_IMPOSTOR | R3_FLAG_FADE_SECOND;
+    instance->textures2[2] = (uint32_t)impostor->frames | ((uint32_t)impostor->frame_size << 8) | (impostor->from_above ? 1u << 31 : 0u);
+    instance->textures2[3] = texture_index(impostor->light);
+    SDL_memcpy(instance->uv_transform, impostor->center, sizeof(float) * 3);
+    instance->uv_transform[3] = impostor->radius;
+    instance->lightmap[3] = own.static_shadows ? 1u : 0u;
+}
+
+R3DrawKind r3_draw_kind(int draw)
+{
+    uint32_t flags = r3.instances[draw].geometry[3];
+
+    if (flags & R3_FLAG_IMPOSTOR)
+    {
+        return R3_IMPOSTOR;
+    }
+
+    return ((flags & R3_FLAG_MASKED) && r3.instances[draw].textures[0] != R3_NO_TEXTURE) || (flags & R3_FLAG_FADE_MASK) ? R3_MASKED : R3_OPAQUE;
 }
 
 static int ensure_targets(int width, int height, int window_width, int window_height)
@@ -1097,7 +1153,7 @@ static float halton(uint32_t index, uint32_t base)
 
 int r3_sun_caster(const R3Draw* draw)
 {
-    return !(draw->static_shadow && has_probe_volume && probe_volume.sun_shadows);
+    return !draw->no_shadows && !(draw->static_shadow && has_probe_volume && probe_volume.sun_shadows);
 }
 
 static void render_shadows(R3PassConstants* constants, const Cascade* cascades, int cascade_count)
@@ -1114,20 +1170,22 @@ static void render_shadows(R3PassConstants* constants, const Cascade* cascades, 
 
         constants->inputs[0] = (uint32_t)c;
 
-        // Opaque casters, then alpha-masked ones : each pipeline is bound once.
-        for (int masked = 0; masked <= 1; masked++)
+        // Opaque casters, then alpha-masked ones, then impostors : each pipeline is bound once.
+        GpuPipeline* pipelines[R3_KIND_COUNT] = { shadow_pipeline, shadow_masked_pipeline, shadow_impostor_pipeline };
+
+        for (int kind = 0; kind < R3_KIND_COUNT; kind++)
         {
-            gpu_bind_pipeline(masked ? shadow_masked_pipeline : shadow_pipeline);
+            gpu_bind_pipeline(pipelines[kind]);
 
             if (r3.gpu_driven)
             {
-                r3_culling_draw(constants, (R3View)(R3_VIEW_CASCADE_0 + c), masked);
+                r3_culling_draw(constants, (R3View)(R3_VIEW_CASCADE_0 + c), (R3DrawKind)kind);
                 continue;
             }
 
             for (int i = 0; i < r3.draw_count; i++)
             {
-                if (r3_is_masked(i) == masked && r3_sun_caster(&r3.draws[i]) && draw_in_cascade(&r3.draws[i], &cascades[c]))
+                if ((int)r3_draw_kind(i) == kind && r3_sun_caster(&r3.draws[i]) && draw_in_cascade(&r3.draws[i], &cascades[c]))
                 {
                     constants->ids[3] = (uint32_t)i;
                     gpu_push_constants(constants, sizeof(*constants));
@@ -1458,6 +1516,12 @@ static void render_frame(int width, int height)
     SDL_zero(stats);
     stats.gpu_driven = r3.gpu_driven;
     stats.objects = r3.draw_count;
+    stats.impostors = 0;
+
+    for (int i = 0; i < r3.draw_count; i++)
+    {
+        stats.impostors += r3_draw_kind(i) == R3_IMPOSTOR;
+    }
 
     for (int i = 0; i < r3.draw_count && !r3.gpu_driven; i++)
     {

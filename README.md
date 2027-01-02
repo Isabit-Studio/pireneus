@@ -71,6 +71,8 @@ What it includes:
   audio, input, and making the standalone game. Linked in a library or in the game's program, as the project chooses.
 - **Editor**: projects, asset browser, hierarchy, inspector, gizmos, play mode, tilemap painting.
   - **[Terrain](docs/Terrain.md)**: plains, planets and floating islands, sculpted and painted in the scene, as 3D chunks.
+  - **[Impostors](docs/Impostors.md)**: distant objects and whole terrains replaced by baked views of them, still lit and
+    casting shadows.
   - **Level design tools (whiteboxing / greyboxing) inspired by Valve's Hammer (Source 2)**: editable
     polygon meshes, block tool, clipping tool, 2D views, "dev" textures.
 

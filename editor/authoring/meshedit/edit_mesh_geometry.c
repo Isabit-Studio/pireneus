@@ -130,3 +130,26 @@ void edit_mesh_geometry_free(EditMeshGeometry* geometry)
     SDL_free(geometry->vertex_faces);
     SDL_zerop(geometry);
 }
+
+uint32_t edit_mesh_geometry_shape(const EditMeshGeometry* geometry)
+{
+    // As edit_mesh_to_json() writes them. Writing that many numbers takes time, and this is done at each change : some of
+    // a large mesh's are skipped.
+    enum { MAX_VERTICES = 2000 };
+    int step = (geometry->vertex_count + MAX_VERTICES - 1) / MAX_VERTICES;
+    uint32_t hash = 2166136261u ^ (uint32_t)geometry->vertex_count;
+
+    for (int v = 0; v < geometry->vertex_count; v += step)
+    {
+        const MeshVertex* vertex = &geometry->vertices[v];
+        char text[64];
+        SDL_snprintf(text, sizeof(text), "%.7g %.7g %.7g", vertex->x, vertex->y, vertex->z);
+
+        for (const char* c = text; *c; c++)
+        {
+            hash = (hash ^ (uint8_t)*c) * 16777619u;
+        }
+    }
+
+    return hash;
+}

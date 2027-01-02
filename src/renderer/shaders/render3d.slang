@@ -45,6 +45,13 @@ ShadowVaryings r3ShadowMaskedVs(uint vertex_id : SV_VertexID, uint instance_id :
 void r3ShadowMaskedPs(ShadowVaryings input)
 {
     Instance instance = load_instance(input.draw);
+
+    // Something that's fading away : its shadow stays whole until the end.
+    if ((instance.geometry.w & 1u) == 0u || instance.textures.x == NO_TEXTURE)
+    {
+        return;
+    }
+
     float alpha = g_textures[NonUniformResourceIndex(instance.textures.x)].SampleLevel(g_sampler_anisotropic, input.uv, 0.0).a * instance.base_color.a;
 
     if (alpha < instance.surface.w)

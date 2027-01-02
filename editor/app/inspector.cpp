@@ -828,6 +828,7 @@ static const Component components[] = {
     { "Sprite", has_sprite, draw_sprite, NULL, NULL },
     { "Tilemap", has_tilemap, tilemap_component, NULL, NULL },
     { "Terrain", has_terrain, terrain_component, NULL, NULL },
+    { "Impostor", impostor_has_component, impostor_component, NULL, impostor_remove_component },
     { "Material", has_material, draw_material, add_material, remove_material },
     { "Rigid Body", has_own_body, draw_body, NULL, remove_body },
     { "Rigid Body", has_body, NULL, add_body, NULL }, // not with a script that makes one
@@ -837,7 +838,8 @@ static const Component components[] = {
     { "Reflection Probe", has_reflection_probe, draw_reflection_probe, add_reflection_probe, remove_reflection_probe },
     { "Adaptive Probe Volume", has_probe_volume, draw_probe_volume, add_probe_volume, remove_probe_volume },
     { "Audio Source", has_audio, draw_audio, add_audio, remove_audio },
-    { "Placed Scene", has_placed_scene, draw_placed_scene, add_placed_scene, remove_placed_scene }
+    { "Placed Scene", has_placed_scene, draw_placed_scene, add_placed_scene, remove_placed_scene },
+    { "Impostor", impostor_cannot_add, NULL, impostor_add_component, NULL } // only to what can have one
 };
 
 #define COMPONENT_COUNT ((int)(sizeof(components) / sizeof(components[0])))

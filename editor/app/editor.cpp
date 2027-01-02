@@ -198,6 +198,7 @@ void editor_update(void)
     lighting_update();
     bake_selection_draw();
     hlod_update();
+    impostors_update();
     render_debug_draw();
     handle_shortcuts();
 
@@ -215,6 +216,8 @@ void editor_render(void)
     int width = 0;
     int height = 0;
     get_window_size(&width, &height);
+
+    impostors_render();
 
     // While reflection probes are captured, the frame is theirs.
     if (!lighting_capture_render())
@@ -291,6 +294,7 @@ void editor_close(void)
     bake_selection_shutdown();
     hlod_shutdown();
     lighting_shutdown();
+    impostors_shutdown();
     render3d_destroy();
     render3d_ready = false;
     render2d_shutdown();

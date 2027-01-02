@@ -15,7 +15,7 @@
 #include "tiled/tiled_map_internal.h"
 #include "debug.h"
 
-#define PAK_VERSION 4
+#define PAK_VERSION 5
 #define BATCH_SIZE (64ull << 20) // read at once
 #define MAX_GAP (1ull << 20)     // of the file, read for nothing rather than skipped
 
@@ -62,7 +62,7 @@ uint32_t pak_layout(void)
         sizeof(ProjectSettings), sizeof(Render3DQuality), sizeof(Render3DLook), sizeof(Render2DSettings), sizeof(Scene), sizeof(SceneObject),
         sizeof(EnvironmentData), sizeof(MaterialAsset), sizeof(PhysicsMaterial), sizeof(struct TiledMap), sizeof(PbrMaterial), sizeof(ModelSubmesh),
         sizeof(LevelMeshPart), sizeof(MeshVertex), sizeof(VertexSkin), sizeof(AnimNode), sizeof(AnimJoint), sizeof(AnimClip), sizeof(AnimTrack),
-        sizeof(BakeCompiledHeader), sizeof(BakeCompiledObject), sizeof(BakeReflectionProbe), GPU_FORMAT_BC5
+        sizeof(BakeCompiledHeader), sizeof(BakeCompiledObject), sizeof(BakeReflectionProbe), impostor_layout(), GPU_FORMAT_BC5
     };
     uint32_t hash = 2166136261u;
 
@@ -421,7 +421,7 @@ static TiledMap* create_tilemap(TiledMap* blob)
 // Kinds whose data is only needed until they're on the GPU.
 int pak_is_transient(uint32_t kind)
 {
-    return kind == PAK_TEXTURE || kind == PAK_TEXTURE_SRGB || kind == PAK_SPRITE || kind == PAK_ENVIRONMENT;
+    return kind == PAK_TEXTURE || kind == PAK_TEXTURE_SRGB || kind == PAK_SPRITE || kind == PAK_ENVIRONMENT || kind == PAK_IMPOSTOR;
 }
 
 int pak_is_skipped(uint32_t kind)
@@ -449,6 +449,9 @@ static void* create_value(const PakEntry* entry, void* data)
 
     case PAK_ENVIRONMENT:
         return create_environment(data);
+
+    case PAK_IMPOSTOR:
+        return impostor_create(data, (size_t)entry->size);
 
     case PAK_MODEL:
         return create_model(entry->key, data);
@@ -502,6 +505,10 @@ static void release_value(const PakEntry* entry, void* value)
     case PAK_ENVIRONMENT:
         environment_destroy(value);
         SDL_free(value);
+        break;
+
+    case PAK_IMPOSTOR:
+        impostor_destroy(value);
         break;
 
     case PAK_MODEL:
@@ -797,6 +804,11 @@ static Terrain* pak_terrain(const char* path)
     return find(PAK_TERRAIN, path);
 }
 
+static const Impostor* pak_impostor(const char* path)
+{
+    return find(PAK_IMPOSTOR, path);
+}
+
 static AudioClip* pak_audio(const char* path)
 {
     return find(PAK_AUDIO, path);
@@ -834,6 +846,7 @@ static const AssetSource source = {
     pak_physics_material,
     pak_tilemap,
     pak_terrain,
+    pak_impostor,
     pak_audio,
     pak_collision,
     pak_release_collision

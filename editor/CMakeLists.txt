@@ -30,7 +30,10 @@ add_library(pireneus_authoring STATIC
     authoring/bake/bake.c
     authoring/bake/bake_gpu.c
     authoring/bake/bake_file.c
+    authoring/impostor/impostor_build.c
+    authoring/impostor/impostor_capture.c
     authoring/render/backend_choice.c
+    authoring/render/block_compression.c
     authoring/render/environment_build.c
     authoring/render/pbr_texture.c
     authoring/render/render3d_debug.c
@@ -80,6 +83,7 @@ add_executable(pireneus-editor
     app/level_editor.cpp
     app/tilemap_editor.cpp
     app/terrain_editor.cpp
+    app/impostors.cpp
     app/lighting.cpp
     app/hlod.cpp
     app/bake_selection.cpp

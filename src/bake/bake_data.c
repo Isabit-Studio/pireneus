@@ -55,6 +55,27 @@ void bake_free(BakeResult* result)
     SDL_free(result);
 }
 
+uint32_t bake_id(const BakeResult* result)
+{
+    if (result->id != 0 || !result->pages)
+    {
+        return result->id | 1u;
+    }
+
+    // A part of the texels is enough : light that changes does it everywhere.
+    size_t count = (size_t)result->page_count * (size_t)result->page_size * (size_t)result->page_size * 4;
+    size_t step = SDL_max((size_t)1, count / 1000003) | 1;
+    uint32_t hash = 2166136261u;
+
+    for (size_t i = 0; i < count; i += step)
+    {
+        hash = (hash ^ result->pages[i]) * 16777619u;
+    }
+
+    ((BakeResult*)result)->id = hash | 1u;
+    return result->id;
+}
+
 int bake_page_count(const BakeResult* result)
 {
     return result->page_count;
@@ -225,6 +246,7 @@ BakeResult* bake_from_compiled(void* blob, size_t size)
     result->storage = blob;
     result->page_size = header->page_size;
     result->page_count = header->page_count;
+    result->id = header->id;
     result->object_count = header->object_count;
     result->has_sun = header->has_sun;
     SDL_memcpy(result->sun_direction, header->sun_direction, sizeof(result->sun_direction));

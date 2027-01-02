@@ -575,6 +575,7 @@ static void finish_bake(void)
         editor_set_status("Baked '%s' : %d lightmap page%s.", job_scene, bake_page_count(result), bake_page_count(result) == 1 ? "" : "s");
         start_capture(); // the reflection probes, now that the rest of the lighting is there to be seen
         hlod_scene_changed();
+        impostors_lighting_baked();
     }
     else
     {

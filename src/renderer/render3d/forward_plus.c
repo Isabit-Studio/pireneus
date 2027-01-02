@@ -15,8 +15,11 @@ typedef struct
 {
     GpuPipeline* depth;        // opaque surfaces
     GpuPipeline* depth_masked; // alpha-masked ones
+    GpuPipeline* depth_impostor;
     GpuPipeline* forward;
+    GpuPipeline* forward_impostor;
     GpuPipeline* debug;        // `forward`, showing a debug view
+    GpuPipeline* debug_impostor;
     GpuPipeline* sky;
 } Pipelines;
 
@@ -43,6 +46,11 @@ static int create_pipelines(Pipelines* out, int samples)
     desc.fragment_shader = "fp_depth_masked_ps";
     out->depth_masked = gpu_create_pipeline(&desc);
 
+    desc.vertex_shader = "r3_impostor_vs";
+    desc.fragment_shader = "fp_depth_impostor_ps";
+    desc.cull_back = 1;
+    out->depth_impostor = gpu_create_pipeline(&desc);
+
     // The prepass already wrote the depth : this one only tests against it.
     SDL_zero(desc);
     desc.vertex_shader = "fp_forward_vs";
@@ -64,14 +72,27 @@ static int create_pipelines(Pipelines* out, int samples)
     desc.fragment_shader = "r3_sky_ps";
     out->sky = gpu_create_pipeline(&desc);
 
-    return out->depth && out->depth_masked && out->forward && (out->debug || !r3_debug_hooks) && out->sky;
+    desc.vertex_shader = "r3_impostor_vs";
+    desc.fragment_shader = "fp_forward_impostor_ps";
+    desc.cull_back = 1;
+    out->forward_impostor = gpu_create_pipeline(&desc);
+
+    if (r3_debug_hooks)
+    {
+        desc.fragment_shader = "fp_debug_impostor_ps";
+        out->debug_impostor = gpu_create_pipeline(&desc);
+    }
+
+    return out->depth && out->depth_masked && out->depth_impostor && out->forward && out->forward_impostor &&
+        ((out->debug && out->debug_impostor) || !r3_debug_hooks) && out->sky;
 }
 
 static void destroy_pipelines(Pipelines* pipelines)
 {
-    GpuPipeline** all[5] = { &pipelines->depth, &pipelines->depth_masked, &pipelines->forward, &pipelines->debug, &pipelines->sky };
+    GpuPipeline** all[8] = { &pipelines->depth, &pipelines->depth_masked, &pipelines->depth_impostor, &pipelines->forward,
+        &pipelines->forward_impostor, &pipelines->debug, &pipelines->debug_impostor, &pipelines->sky };
 
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 8; i++)
     {
         if (*all[i])
         {
@@ -155,23 +176,25 @@ void forward_plus_destroy_targets(void)
     destroy_pipelines(&multisampled);
 }
 
-// Opaque surfaces first, then alpha-masked ones : each pipeline is bound once. `view` : which part of the
+// Opaque surfaces first, then alpha-masked ones, then impostors : each pipeline is bound once. `view` : which part of the
 // camera's, for the GPU-driven path.
-static void draw_visible(R3PassConstants* constants, R3View view, GpuPipeline* opaque, GpuPipeline* masked)
+static void draw_visible(R3PassConstants* constants, R3View view, GpuPipeline* opaque, GpuPipeline* masked, GpuPipeline* impostor)
 {
-    for (int pass = 0; pass < 2; pass++)
+    GpuPipeline* pipelines[R3_KIND_COUNT] = { opaque, masked, impostor };
+
+    for (int kind = 0; kind < R3_KIND_COUNT; kind++)
     {
-        gpu_bind_pipeline(pass == 0 ? opaque : masked);
+        gpu_bind_pipeline(pipelines[kind]);
 
         if (r3.gpu_driven)
         {
-            r3_culling_draw(constants, view, pass);
+            r3_culling_draw(constants, view, (R3DrawKind)kind);
             continue;
         }
 
         for (int i = 0; i < r3.draw_count; i++)
         {
-            if (r3.in_view[i] && r3_is_masked(i) == pass)
+            if (r3.in_view[i] && (int)r3_draw_kind(i) == kind)
             {
                 constants->ids[3] = (uint32_t)i;
                 gpu_push_constants(constants, sizeof(*constants));
@@ -193,7 +216,7 @@ void forward_plus_geometry(R3PassConstants* constants)
     pass.depth_clear = 1.0f;
 
     gpu_begin_pass(&pass);
-    draw_visible(constants, R3_VIEW_CAMERA, pipelines->depth, pipelines->depth_masked);
+    draw_visible(constants, R3_VIEW_CAMERA, pipelines->depth, pipelines->depth_masked, pipelines->depth_impostor);
     gpu_end_pass();
 
     // Then what that depth doesn't hide, of what wasn't visible last frame.
@@ -202,7 +225,7 @@ void forward_plus_geometry(R3PassConstants* constants)
         pass.depth_load = GPU_LOAD_KEEP;
 
         gpu_begin_pass(&pass);
-        draw_visible(constants, R3_VIEW_CAMERA_LATE, pipelines->depth, pipelines->depth_masked);
+        draw_visible(constants, R3_VIEW_CAMERA_LATE, pipelines->depth, pipelines->depth_masked, pipelines->depth_impostor);
         gpu_end_pass();
     }
 
@@ -222,6 +245,7 @@ void forward_plus_lighting(R3PassConstants* constants)
 
     int debug = r3.debug.view != RENDER3D_VIEW_LIT;
     GpuPipeline* shading = debug ? pipelines->debug : pipelines->forward;
+    GpuPipeline* impostors = debug ? pipelines->debug_impostor : pipelines->forward_impostor;
 
     // Every pixel is either covered by a surface or left at the far plane for the sky : nothing to clear. The
     // debug views have no sky (its color : DEBUG_BACKGROUND in debug_view.slang).
@@ -237,11 +261,11 @@ void forward_plus_lighting(R3PassConstants* constants)
     pass.depth_load = GPU_LOAD_KEEP;
 
     gpu_begin_pass(&pass);
-    draw_visible(constants, R3_VIEW_CAMERA, shading, shading);
+    draw_visible(constants, R3_VIEW_CAMERA, shading, shading, impostors);
 
     if (r3_culling_two_phases())
     {
-        draw_visible(constants, R3_VIEW_CAMERA_LATE, shading, shading);
+        draw_visible(constants, R3_VIEW_CAMERA_LATE, shading, shading, impostors);
     }
 
     if (!debug)

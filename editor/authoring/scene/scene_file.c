@@ -271,6 +271,13 @@ int scene_save(const Scene* scene, const char* path)
             write_string(&w, "terrain", o->terrain);
         }
 
+        if (o->impostor[0])
+        {
+            write_text(&w, ", \"impostor\": { ");
+            write_string(&w, "asset", o->impostor);
+            write_text(&w, ", \"distance\": %g }", o->impostor_distance);
+        }
+
         if (o->animation[0])
         {
             write_text(&w, ", \"animation\": { ");
@@ -548,6 +555,14 @@ int scene_load(Scene* scene, const char* path)
             read_string(tilemap, "map", o->tilemap, sizeof(o->tilemap));
             o->tile_size = SDL_max(1e-3f, (float)json_number(json_object_get(tilemap, "tile_size"), o->tile_size));
             o->tilemap_depth = (float)json_number(json_object_get(tilemap, "depth"), o->tilemap_depth);
+        }
+
+        const JsonValue* impostor = json_object_get(entry, "impostor");
+
+        if (impostor)
+        {
+            read_string(impostor, "asset", o->impostor, sizeof(o->impostor));
+            o->impostor_distance = SDL_max(0.0f, (float)json_number(json_object_get(impostor, "distance"), 0.0));
         }
 
         const JsonValue* mesh = json_object_get(entry, "mesh");

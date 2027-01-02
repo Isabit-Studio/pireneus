@@ -21,6 +21,7 @@ It is written in simple C++, on Dear ImGui and ImGuizmo, in `editor/app/`. Each 
 | `world.cpp` | The World panel, placed scenes (see [World partition](World-Partition)) |
 | `terrain_editor.cpp` | [Terrain](Terrain) |
 | `hlod.cpp`, `bake_selection.cpp` | The HLOD panel; baking objects into one model (see [HLOD](HLOD)) |
+| `impostors.cpp` | [Impostors](Impostors) |
 | `lighting.cpp` | Bakes, reflection probe captures (see [Baked lighting](Baked-Lighting)) |
 | `scripts.cpp`, `script_component.cpp` | [Scripts](Scripting): compiling and loading them; their properties in the inspector |
 | `build_game.cpp`, `tool_process.cpp` | Making a [standalone game](Standalone-Games); running `pireneus-build` |
@@ -42,7 +43,7 @@ What a scene looks like and how it plays isn't in the editor: it's the engine's 
 
 ## Layout
 
-- **Menu bar**: File, Edit, View, Assets, Object, Tilemap, Terrain, Scripts, Lighting, Window, with Play, Pause and Step in the middle
+- **Menu bar**: File, Edit, View, Assets, Object, Tilemap, Terrain, Impostors, Scripts, Lighting, Window, with Play, Pause and Step in the middle
   (Ctrl+P). Object adds empties, point and spot lights, reflection probes, [adaptive probe
   volumes](Baked-Lighting#volumes), [placed scenes](World-Partition), meshes and the
   built-in primitives, flat or smooth shaded. Window opens and closes every panel; its Profiler submenu has the
@@ -53,7 +54,7 @@ What a scene looks like and how it plays isn't in the editor: it's the engine's 
   - Level and Materials: level editing;
   - 2D Views;
   - Hierarchy: Ctrl for multiple selection, eye icon to hide;
-  - Inspector: [Static](HLOD#static), Transform, Placed Scene, Model or Mesh, Animation, Sprite, Tilemap, Terrain, Material,
+  - Inspector: [Static](HLOD#static), Transform, Placed Scene, Model or Mesh, Animation, Sprite, Tilemap, Terrain, Impostor, Material,
     Light, Reflection Probe, Adaptive Probe Volume, Rigid Body,
     Audio Source, Character Controller and the project's [scripts](Scripting), Add Component;
   - Assets;

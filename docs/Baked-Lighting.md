@@ -67,6 +67,7 @@ What gets baked:
 
 - Editable meshes and models that are [static](HLOD#static), unless hidden, 2D, or left out with their **Lightmaps** box.
 - [Terrains](Terrain#baked-lighting), a mesh per chunk.
+- [Impostors](Impostors#with-baked-lighting) hold their object's light: they're baked again after the lighting.
 - Tool materials (nodraw, clip) neither block nor bounce light.
 - Material assets bounce their base color; bake again after changing one. On a mesh's faces, what they emit isn't
   baked, and their cutouts block light as if they were solid: put the material on the whole object for both.

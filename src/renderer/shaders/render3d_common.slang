@@ -136,13 +136,14 @@ struct Instance
     float4 model[3];
     float4 normal_matrix[3];
     uint4 geometry;      // x : vertices ; y : indices ; z : first index ; w : flags (1 = alpha masked, 2 = no vertex colors,
-                         // 4 = normal Y down, 8 = a terrain : its vertex colors are its layers' weights)
+                         // 4 = normal Y down, 8 = a terrain : its vertex colors are its layers' weights, 16 = an impostor :
+                         // see impostor_common.slang for its fields, 32 and bits 8 to 15 : see faded_out())
     float4 base_color;
     float4 emissive;     // w : metallic
     float4 surface;      // x : roughness ; y : normal scale ; z : occlusion strength ; w : alpha cutoff
     uint4 textures;      // x : base color ; y : normal ; z : metallic-roughness ; w : emissive
     uint4 textures2;     // x : occlusion ; not textures : y where its vertices start in their buffer (bytes) ;
-                         // z a terrain's layers (TerrainLayer), a buffer
+                         // z a terrain's layers (TerrainLayer), a buffer ; an impostor's : z its views, w its light
     float4 uv_transform; // xy : scale ; zw : offset
     uint4 lightmap;      // x : its UVs (a float2 per vertex) ; y : its texture ; z : 0 if it has none, 1 : bilinear,
                          // 2 : bicubic, from 3 : bicubic within its charts, whose rectangles are in the buffer z - 3 ;
@@ -290,6 +291,25 @@ float interleaved_gradient_noise(float2 pixel)
 float frame_noise(Frame frame, float2 pixel)
 {
     return interleaved_gradient_noise(pixel + frame.jitter.z * 5.588238);
+}
+
+// Two things that stand for each other share the pixels while one fades into the other : some are left out of the first
+// (bits 8 to 15 : how many, of 255), and only those are drawn of the second (flag 32).
+static const uint IMPOSTOR_FLAG = 16u;
+static const uint FADE_SECOND_FLAG = 32u;
+
+bool faded_out(Instance instance, float2 pixel)
+{
+    uint fade = (instance.geometry.w >> 8) & 0xFFu;
+
+    if (fade == 0u)
+    {
+        return false;
+    }
+
+    Frame frame = load_frame();
+    bool left_out = frame_noise(frame, pixel) * 255.0 < float(fade);
+    return left_out != ((instance.geometry.w & FADE_SECOND_FLAG) != 0u);
 }
 
 float3 view_position(Frame frame, float2 uv, float depth)
@@ -642,7 +662,7 @@ struct ShadowTile
 {
     float4 view_projection[4];
     float4 rect;            // the tile in the atlas, in UV : offset xy, size zw
-    float4 params;          // x : world size of a texel at 1 m from the light
+    float4 params;          // x : world size of a texel at 1 m from the light ; yzw : where the light is
 };
 
 static const uint LIGHT_SIZE = 64u;

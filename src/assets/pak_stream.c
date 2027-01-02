@@ -700,6 +700,8 @@ static void* world_hold(void* context, const SceneObject* object)
     add_model(&roots, object->model);
     add_root(&roots, PAK_SPRITE, object->sprite);
     add_root(&roots, PAK_TILEMAP, object->tilemap);
+    add_root(&roots, PAK_TERRAIN, object->terrain);
+    add_root(&roots, PAK_IMPOSTOR, object->impostor);
     add_root(&roots, PAK_AUDIO, object->audio);
     add_root(&roots, PAK_PHYSICS_MATERIAL, object->physics_material);
 

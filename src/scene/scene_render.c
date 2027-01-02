@@ -8,6 +8,7 @@
 #include "scene/scene_animation.h"
 #include "scene/scene_detail.h"
 #include "scene/scene_hlod.h"
+#include "scene/scene_impostor.h"
 #include "scene/scene_lighting.h"
 #include "scene/scene_terrain.h"
 #include "scene/scene_tilemap.h"
@@ -22,6 +23,7 @@ typedef struct
     int index_count;
     int object;
     int animated;
+    int tool;                // a level mesh's part that games don't have
     int visibility;          // scene_lighting_visible()'s ; -1 : always visible
     int member;              // scene_hlod_enter()'s ; -1 : no proxy stands for it
     int left_out;            // of this frame
@@ -51,6 +53,18 @@ typedef struct
     uint32_t revision;       // the terrain's, when they were
 } TerrainDraw;
 
+// An object that has an impostor.
+typedef struct
+{
+    int object;
+    const Impostor* impostor;
+    int is_terrain;          // whose look and light are asked at each frame : it can be changed in place
+    uint64_t look;
+    int lit;                 // with its own baked light
+    int static_shadows;
+    int visibility;          // as Draw's
+} ImpostorDraw;
+
 static const Scene* scene;
 static const ProjectSettings* settings;
 static SceneView view;
@@ -63,6 +77,10 @@ static Draw2D draws_2d[SCENE_MAX_OBJECTS];
 static int draw_2d_count;
 static TerrainDraw terrains[SCENE_MAX_OBJECTS];
 static int terrain_count;
+static ImpostorDraw impostors[SCENE_MAX_OBJECTS];
+static int impostor_count;
+static float fades[SCENE_MAX_OBJECTS]; // per object, this frame : how much of it its impostor replaces
+static uint8_t has_proxy[SCENE_MAX_OBJECTS]; // the same : a proxy stands for some of it, at least
 static Render3DLight lights[SCENE_MAX_OBJECTS];
 static int light_objects[SCENE_MAX_OBJECTS];
 static int light_count;
@@ -221,6 +239,7 @@ static Draw* add_draw(int object, Mesh* mesh, int first_index, int index_count, 
     draw->detail = NULL;
     draw->part = 0;
     draw->animated = scene->objects[object].animation[0] != '\0';
+    draw->tool = 0;
     SDL_memcpy(draw->bounds, bounds, sizeof(draw->bounds));
     return draw;
 }
@@ -247,6 +266,7 @@ static void add_level_mesh(int index, int with_tools)
 
         if (draw)
         {
+            draw->tool = part->tool;
             level_material(object, part, &draw->material);
             draw->visibility = scene_lighting_options(object, level->vertex_count, 0, level->detail, draw->material.alpha_cutoff > 0.0f, &draw->options);
             add_detail(draw, level->detail, p);
@@ -377,6 +397,33 @@ static void enter_hlod(TerrainDraw* draw)
     }
 }
 
+static void add_impostor(int index, int first_draw)
+{
+    const SceneObject* object = &scene->objects[index];
+    const Impostor* impostor = scene_impostor_possible(object) ? assets_impostor(object->impostor) : NULL;
+
+    if (!impostor)
+    {
+        return;
+    }
+
+    ImpostorDraw* added = &impostors[impostor_count++];
+    added->object = index;
+    added->impostor = impostor;
+    added->is_terrain = !object->mesh && !object->model[0];
+    added->look = added->is_terrain ? 0 : scene_impostor_look(object);
+    added->lit = !added->is_terrain && impostor->header.light != 0 && impostor->header.light == scene_impostor_light(object);
+    added->static_shadows = draw_count > first_draw;
+
+    // It casts a single shadow : if some of the object's isn't baked (foliage), all of it is cast.
+    for (int d = first_draw; d < draw_count; d++)
+    {
+        added->static_shadows &= draws[d].options.static_shadows != 0;
+    }
+
+    added->visibility = draw_count > first_draw ? draws[first_draw].visibility : -1;
+}
+
 static void add_object(int index, unsigned flags)
 {
     const SceneObject* object = &scene->objects[index];
@@ -389,6 +436,7 @@ static void add_object(int index, unsigned flags)
 
     matrices[index] = scene_object_matrix(object, view.origin);
     is_drawn[index] = 1;
+    int first_draw = draw_count;
 
     if (!scene_object_is_static(object))
     {
@@ -420,6 +468,11 @@ static void add_object(int index, unsigned flags)
     {
         add_sprite(index);
     }
+
+    if (object->impostor[0])
+    {
+        add_impostor(index, first_draw);
+    }
 }
 
 static void forget_touched(void)
@@ -447,6 +500,7 @@ static void build(unsigned flags)
     scene_hlod_leave_all();
     forget_terrains();
     draw_count = 0;
+    impostor_count = 0;
     draw_2d_count = 0;
     light_count = 0;
     moving_count = 0;
@@ -528,6 +582,17 @@ static void update(unsigned flags)
     }
 
     terrain_count = kept;
+    kept = 0;
+
+    for (int i = 0; i < impostor_count; i++)
+    {
+        if (!is_touched[impostors[i].object])
+        {
+            impostors[kept++] = impostors[i];
+        }
+    }
+
+    impostor_count = kept;
     kept = 0;
 
     for (int i = 0; i < moving_count; i++)
@@ -624,7 +689,55 @@ static void find_camera(Render3DCamera* out_camera)
     out_camera->gi_distance = scene->partition.grid != SCENE_GRID_NONE ? GI_DISTANCE : 0.0f;
 }
 
-// How close everything is seen from, behind the camera included : it may turn around. What a proxy stands for isn't seen.
+// Which objects are far enough for their impostor to replace them, and how much. Proxies come first : what one of them stands
+// for, even in part, is already drawn from afar.
+static void find_fades(void)
+{
+    SDL_memset(fades, 0, sizeof(float) * (size_t)drawn_end);
+
+    if (impostor_count == 0)
+    {
+        return;
+    }
+
+    SDL_memset(has_proxy, 0, (size_t)drawn_end);
+
+    for (int i = 0; scene_hlod_active() && i < draw_count; i++)
+    {
+        has_proxy[draws[i].object] |= (uint8_t)scene_hlod_replaced(draws[i].member);
+    }
+
+    for (int i = 0; scene_hlod_active() && i < terrain_count; i++)
+    {
+        for (int c = 0; terrains[i].members && c < terrain_chunk_count(terrains[i].terrain); c++)
+        {
+            has_proxy[terrains[i].object] |= (uint8_t)scene_hlod_replaced(terrains[i].members[c]);
+        }
+    }
+
+    for (int i = 0; i < impostor_count; i++)
+    {
+        const ImpostorDraw* added = &impostors[i];
+        const SceneObject* object = &scene->objects[added->object];
+        const ImpostorHeader* header = &added->impostor->header;
+
+        if (has_proxy[added->object])
+        {
+            continue;
+        }
+
+        float fade = scene_impostor_previewed() == added->object ? 1.0f : scene_impostor_fade(object, header, &matrices[added->object], &view);
+
+        // No longer the same : it's drawn as it is.
+        if (fade > 0.0f && (added->is_terrain ? scene_impostor_look(object) : added->look) == header->look)
+        {
+            fades[added->object] = fade;
+        }
+    }
+}
+
+// How close everything is seen from, behind the camera included : it may turn around. What a proxy or an impostor stands
+// for isn't seen.
 static void want_details(void)
 {
     Render3DCamera camera;
@@ -636,7 +749,7 @@ static void want_details(void)
         const Draw* draw = &draws[i];
         const Render3DSkin* skin = draw->animated ? scene_animation_skin(draw->object) : NULL;
 
-        if (!scene_hlod_replaced(draw->member))
+        if (!scene_hlod_replaced(draw->member) && fades[draw->object] < 1.0f)
         {
             SceneDetailUse use = { draw->detail, draw->part, draw->options.hidden_from_view, matrices[draw->object].m,
                 skin ? skin->bounds : draw->bounds, draw->material.uv_scale, draw->textures };
@@ -646,7 +759,10 @@ static void want_details(void)
 
     for (int i = 0; i < terrain_count; i++)
     {
-        scene_detail_want_terrain(terrains[i].terrain, matrices[terrains[i].object].m);
+        if (fades[terrains[i].object] < 1.0f)
+        {
+            scene_detail_want_terrain(terrains[i].terrain, matrices[terrains[i].object].m);
+        }
     }
 }
 
@@ -712,6 +828,7 @@ void scene_render_prepare(const Scene* new_scene, const ProjectSettings* new_set
     {
         int is_starting = rebuild && !(flags & SCENE_RENDER_LIVE);
         scene_hlod_update(&view, is_starting);
+        find_fades();
         asset_streaming_set(&settings->streaming);
 
         if (is_starting || asset_streaming_is_due())
@@ -813,6 +930,40 @@ static int add_proxies(const Render3DCamera* camera, const float planes[6][4], f
     return added;
 }
 
+// What stands for a single object.
+static int add_impostors(const Render3DCamera* camera, const float planes[6][4], float shadow_distance, int whole)
+{
+    int count = 0;
+
+    for (int i = 0; i < impostor_count; i++)
+    {
+        const ImpostorDraw* added = &impostors[i];
+        const ImpostorHeader* header = &added->impostor->header;
+        const float* matrix = matrices[added->object].m;
+        float fade = fades[added->object];
+
+        if (fade <= 0.0f || (!whole && is_out_of_reach(matrix, header->bounds, camera, planes, shadow_distance, 0)))
+        {
+            continue;
+        }
+
+        int lit = added->is_terrain ? header->light != 0 && header->light == scene_impostor_light(&scene->objects[added->object]) : added->lit;
+        Render3DImpostor draw = added->impostor->draw;
+        draw.light = lit ? draw.light : NULL;
+
+        Render3DDrawOptions options;
+        SDL_zero(options);
+        options.static_shadows = added->static_shadows || (added->is_terrain && lit);
+        options.hidden_from_view = added->visibility >= 0 && !scene_lighting_visible(added->visibility);
+        options.no_shadows = fade < 1.0f; // the object still casts its own
+        options.fade = fade < 1.0f ? fade : 0.0f;
+        render3d_add_impostor(&draw, matrix, &options);
+        count++;
+    }
+
+    return count;
+}
+
 static int chunk_is_replaced(int object, int chunk)
 {
     for (int i = 0; i < terrain_count; i++)
@@ -826,12 +977,13 @@ static int chunk_is_replaced(int object, int chunk)
     return 0;
 }
 
-static void add_draws(const Render3DCamera* camera, float shadow_distance, int whole, int with_proxies)
+// `from_afar` : with what stands for the objects that are far away.
+static void add_draws(const Render3DCamera* camera, float shadow_distance, int whole, int from_afar)
 {
     float planes[6][4];
     view_planes(camera, planes);
 
-    int added = with_proxies ? add_proxies(camera, planes, shadow_distance, whole) : 0;
+    int added = from_afar ? add_proxies(camera, planes, shadow_distance, whole) + add_impostors(camera, planes, shadow_distance, whole) : 0;
     int wanted = added;
 
     for (int i = 0; i < draw_count; i++)
@@ -839,7 +991,8 @@ static void add_draws(const Render3DCamera* camera, float shadow_distance, int w
         Draw* draw = &draws[i];
         draw->options.hidden_from_view = draw->visibility >= 0 && !scene_lighting_visible(draw->visibility);
         draw->options.skin = draw->animated ? scene_animation_skin(draw->object) : NULL;
-        draw->left_out = (with_proxies && scene_hlod_replaced(draw->member)) ||
+        draw->options.fade = from_afar ? fades[draw->object] : 0.0f;
+        draw->left_out = (from_afar && (scene_hlod_replaced(draw->member) || fades[draw->object] >= 1.0f)) ||
             (!whole && is_out_of_reach(matrices[draw->object].m, draw_bounds(draw), camera, planes, shadow_distance, 0));
         wanted += !draw->left_out;
     }
@@ -913,7 +1066,12 @@ static int draw_3d(const Render3DCamera* camera, int width, int height, int capt
     for (int i = 0; i < terrain_count; i++)
     {
         int object = terrains[i].object;
-        scene_terrain_add(&scene->objects[object], object, terrains[i].terrain, &matrices[object], camera->eye);
+        float fade = capture ? 0.0f : fades[object];
+
+        if (fade < 1.0f)
+        {
+            scene_terrain_add(&scene->objects[object], object, terrains[i].terrain, &matrices[object], camera->eye, fade);
+        }
     }
 
     for (int i = 0; i < light_count; i++)
@@ -956,6 +1114,34 @@ void scene_render_draw(int width, int height)
     render2d_present();
 }
 
+int scene_render_add_object(int object)
+{
+    Mat4 identity = mat4_identity();
+    int added = 0;
+
+    for (int i = 0; built && i < draw_count; i++)
+    {
+        const Draw* draw = &draws[i];
+
+        if (draw->object == object && !draw->tool)
+        {
+            render3d_add(draw->mesh, draw->first_index, draw->index_count, identity.m, draw->bounds, &draw->material, &draw->options);
+            added = 1;
+        }
+    }
+
+    for (int i = 0; built && i < terrain_count; i++)
+    {
+        if (terrains[i].object == object)
+        {
+            scene_terrain_add_whole(&scene->objects[object], object, terrains[i].terrain, &identity);
+            added = 1;
+        }
+    }
+
+    return added;
+}
+
 int scene_render_capture(const Render3DCamera* camera, int size)
 {
     return built && draw_3d(camera, size, size, 1);
@@ -985,7 +1171,7 @@ void scene_render_clear(void)
     environment = NULL;
     scene_hlod_leave_all();
     forget_terrains();
-    draw_count = draw_2d_count = light_count = moving_count = 0;
+    draw_count = draw_2d_count = light_count = impostor_count = moving_count = 0;
     SDL_memset(is_drawn, 0, (size_t)drawn_end);
     drawn_end = 0;
     forget_touched();

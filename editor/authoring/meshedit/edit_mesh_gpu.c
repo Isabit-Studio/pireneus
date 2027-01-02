@@ -58,6 +58,7 @@ static void build(Entry* entry, const EditMesh* mesh)
     gpu->level.vertex_count = geometry->vertex_count;
     gpu->level.parts = geometry->parts;
     gpu->level.part_count = geometry->part_count;
+    gpu->level.shape = edit_mesh_geometry_shape(geometry);
     SDL_memcpy(gpu->level.bounds, geometry->bounds, sizeof(gpu->level.bounds));
 }
 

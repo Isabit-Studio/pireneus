@@ -23,6 +23,9 @@ uint32_t bake_key(const char* name); // FNV-1a
 int bake_find_object(const BakeResult* result, uint32_t key);
 int bake_object_count(const BakeResult* result);
 
+// What tells its lightmaps from another bake's, or from the same scene's baked again. Never 0.
+uint32_t bake_id(const BakeResult* result);
+
 // Lightmaps : RGBA16F pages. Alpha : the sun's static shadows (1 : lit), with bake_sun_shadows() ; a little below 0 or
 // above 1 along their edges, sharpened for filtering : to be clamped once filtered.
 int bake_page_count(const BakeResult* result);
@@ -122,6 +125,7 @@ typedef struct
     int32_t culling_cells[3];
     int32_t culling_objects;
     int32_t reflection_probe_count;
+    uint32_t id;                       // bake_id()
     uint32_t objects_offset;           // BakeCompiledObject
     uint32_t culling_offset;
     uint32_t reflection_probes_offset; // BakeReflectionProbe

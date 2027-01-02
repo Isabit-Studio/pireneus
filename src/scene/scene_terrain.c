@@ -43,6 +43,7 @@ typedef struct
     GpuLayer layers[TERRAIN_LAYERS];
     GpuBuffer* layers_buffer;
     SceneTerrainStats stats;
+    uint64_t look;          // scene_terrain_look()'s ; 0 : not known yet
     int last_used;
 } Entry;
 
@@ -226,6 +227,7 @@ static void update_layers(Entry* entry, const Terrain* terrain)
     {
         retire(NULL, entry->layers_buffer);
         SDL_memcpy(entry->layers, layers, sizeof(layers));
+        entry->look = 0;
         entry->layers_buffer = gpu_create_buffer(layers, sizeof(layers));
     }
 }
@@ -376,6 +378,7 @@ void scene_terrain_update(const Terrain* terrain)
         return;
     }
 
+    entry->look = 0;
     int* changed = SDL_malloc(sizeof(int) * (size_t)entry->chunk_count);
     int changed_count = 0;
 
@@ -516,7 +519,84 @@ static int needs_skirts(const Terrain* terrain, const Entry* entry, int object, 
     return 0;
 }
 
-void scene_terrain_add(const SceneObject* object, int index, const Terrain* terrain, const Mat4* matrix, Vec3 eye)
+static uint64_t hash_text(uint64_t hash, const char* text)
+{
+    do
+    {
+        hash = (hash ^ (uint8_t)*text) * 1099511628211ull;
+    } while (*text++);
+
+    return hash;
+}
+
+uint64_t scene_terrain_look(const Terrain* terrain)
+{
+    Entry* entry = find_entry(terrain);
+
+    if (!entry)
+    {
+        return 0;
+    }
+
+    if (entry->look != 0)
+    {
+        return entry->look;
+    }
+
+    uint64_t hash = 14695981039346656037ull;
+
+    for (int i = 0; i < entry->chunk_count; i++)
+    {
+        if (entry->chunks[i].mesh)
+        {
+            hash = (hash ^ (uint64_t)i) * 1099511628211ull;
+            hash = (hash ^ entry->chunks[i].hash) * 1099511628211ull;
+        }
+    }
+
+    // As text : the same numbers once they were saved in a file, and read again.
+    for (int l = 0; l < TERRAIN_LAYERS; l++)
+    {
+        const TerrainLayer* layer = &terrain->layers[l];
+        PbrMaterial material;
+        char text[192];
+        render3d_default_material(&material);
+
+        if (layer->material[0])
+        {
+            assets_surface(layer->material, &material);
+        }
+
+        SDL_snprintf(text, sizeof(text), "%g %g %g %g %g %g", layer->color[0], layer->color[1], layer->color[2], layer->roughness, layer->size,
+            layer->variation);
+        hash = hash_text(hash, text);
+        SDL_snprintf(text, sizeof(text), "%g %g %g %g %g %g %d", material.base_color[0], material.base_color[1], material.base_color[2],
+            material.roughness, material.metallic, material.normal_scale, material.normal_y_down);
+        hash = hash_text(hash, text);
+        hash = hash_text(hash, layer->material);
+    }
+
+    entry->look = hash | 1u;
+    return entry->look;
+}
+
+int scene_terrain_lightmapped(const SceneObject* object, const Terrain* terrain)
+{
+    const Entry* entry = scene_lighting_active() ? find_entry(terrain) : NULL;
+
+    for (int i = 0; entry && i < entry->chunk_count; i++)
+    {
+        if (entry->chunks[i].mesh && scene_lighting_has_mesh(object, terrain_chunk_bake_key(object->name, i, entry->chunks[i].hash)))
+        {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+// `eye` : NULL for all of it, at its finest.
+static void add_chunks(const SceneObject* object, int index, const Terrain* terrain, const Mat4* matrix, const Vec3* eye, float fade)
 {
     Entry* entry = find_entry(terrain);
 
@@ -534,15 +614,19 @@ void scene_terrain_add(const SceneObject* object, int index, const Terrain* terr
     render3d_default_material(&material);
     material.terrain_layers = entry->layers_buffer;
 
-    float local[4];
-    mat4_transform(mat4_inverse(*matrix), eye.x, eye.y, eye.z, 1.0f, local);
+    float local[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
     SDL_zero(entry->stats);
+
+    if (eye)
+    {
+        mat4_transform(mat4_inverse(*matrix), eye->x, eye->y, eye->z, 1.0f, local);
+    }
 
     for (int i = 0; i < entry->chunk_count; i++)
     {
         if (entry->chunks[i].mesh)
         {
-            entry->levels[i] = (uint8_t)choose_level(terrain, i, vec3(local[0], local[1], local[2]));
+            entry->levels[i] = eye ? (uint8_t)choose_level(terrain, i, vec3(local[0], local[1], local[2])) : 0;
         }
     }
 
@@ -551,7 +635,7 @@ void scene_terrain_add(const SceneObject* object, int index, const Terrain* terr
         const ChunkMesh* chunk = &entry->chunks[i];
         const TerrainLod* lod = &chunk->lods[entry->levels[i]];
 
-        if (!chunk->mesh || (filter && filter(index, i)))
+        if (!chunk->mesh || (eye && filter && filter(index, i)))
         {
             continue;
         }
@@ -570,10 +654,21 @@ void scene_terrain_add(const SceneObject* object, int index, const Terrain* terr
         int id = scene_lighting_mesh_options(object, terrain_chunk_bake_key(object->name, i, chunk->hash), own, chunk->lightmap_sources,
             chunk->lightmap_sources ? chunk->vertex_count - own : 0, &options);
 
-        options.hidden_from_view = id >= 0 && !scene_lighting_visible(id);
+        options.hidden_from_view = eye && id >= 0 && !scene_lighting_visible(id);
+        options.fade = fade;
         render3d_add(chunk->mesh, lod->first_index, index_count, matrix->m, chunk->bounds, &material, &options);
         entry->stats.triangles += index_count / 3;
     }
+}
+
+void scene_terrain_add(const SceneObject* object, int index, const Terrain* terrain, const Mat4* matrix, Vec3 eye, float fade)
+{
+    add_chunks(object, index, terrain, matrix, &eye, fade);
+}
+
+void scene_terrain_add_whole(const SceneObject* object, int index, const Terrain* terrain, const Mat4* matrix)
+{
+    add_chunks(object, index, terrain, matrix, NULL, 0.0f);
 }
 
 float scene_terrain_view_distance(const Scene* scene, WorldPos eye)

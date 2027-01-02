@@ -138,6 +138,10 @@ typedef struct
     float tilemap_depth;    // meters between its layers, toward the camera : sprites can go in between
     char terrain[SCENE_PATH_SIZE]; // a plain, a planet or a floating island (terrain/terrain.h)
 
+    // What stands for it from afar, whether it's a model, a level mesh or a terrain (scene/scene_impostor.h) ; "" : nothing.
+    char impostor[SCENE_PATH_SIZE];
+    float impostor_distance; // meters : from where it does ; 0 : as soon as its images are as sharp as the screen
+
     // The clip a model with a skeleton plays (scene/scene_animation.h) ; "" : none, the model as it is in its file.
     char animation[64];     // by its name in the file
     float animation_speed;  // 1 : as authored

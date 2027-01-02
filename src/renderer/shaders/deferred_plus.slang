@@ -5,6 +5,7 @@
 
 #include "render3d_common.slang"
 #include "debug_view.slang"
+#include "impostor_common.slang"
 
 static const uint EMPTY_PIXEL = 0xFFFFFFFFu;
 static const uint PRIMITIVE_BITS = 20u; // the visibility buffer's ID : 12 bits of draw, 20 bits of triangle
@@ -16,6 +17,13 @@ struct GeometryVaryings
     float2 uv : TEXCOORD0;
     nointerpolation uint draw : TEXCOORD1;
 };
+
+// An RGBA8 target holds the 32 bits exactly, as in The Forge.
+float4 pack_visibility(uint draw, uint primitive)
+{
+    uint id = (draw << PRIMITIVE_BITS) | (primitive & ((1u << PRIMITIVE_BITS) - 1u));
+    return float4(float(id & 255u), float((id >> 8u) & 255u), float((id >> 16u) & 255u), float((id >> 24u) & 255u)) / 255.0;
+}
 
 [shader("fragment")]
 float4 dpVisibilityPs(GeometryVaryings input, uint primitive : SV_PrimitiveID) : SV_Target
@@ -32,9 +40,39 @@ float4 dpVisibilityPs(GeometryVaryings input, uint primitive : SV_PrimitiveID) :
         }
     }
 
-    // An RGBA8 target holds the 32 bits exactly, as in The Forge.
-    uint id = (input.draw << PRIMITIVE_BITS) | (primitive & ((1u << PRIMITIVE_BITS) - 1u));
-    return float4(float(id & 255u), float((id >> 8u) & 255u), float((id >> 16u) & 255u), float((id >> 24u) & 255u)) / 255.0;
+    if (faded_out(instance, input.position.xy))
+    {
+        discard;
+    }
+
+    return pack_visibility(input.draw, primitive);
+}
+
+// An impostor : the box around it is only where to look. What's found there has its own depth ; the shading pass finds it
+// again, from the pixel alone.
+struct ImpostorVisibility
+{
+    float4 id : SV_Target;
+    float depth : SV_Depth;
+};
+
+[shader("fragment")]
+ImpostorVisibility dpVisibilityImpostorPs(ImpostorVaryings input)
+{
+    Frame frame = load_frame();
+    Instance instance = load_instance(input.draw);
+    ImpostorHit hit;
+    bool found = impostor_from_camera(frame, instance, input.position.xy, hit);
+
+    if (!found || faded_out(instance, input.position.xy))
+    {
+        discard;
+    }
+
+    ImpostorVisibility output;
+    output.id = pack_visibility(input.draw, 0u);
+    output.depth = impostor_camera_depth(frame, hit.world);
+    return output;
 }
 
 // --- Visibility buffer shading ---------------------------------------------------------------------
@@ -105,11 +143,35 @@ struct VisibleSurface
     float lightmap_scale;   // how much of its lightmap page a meter covers
 };
 
+VisibleSurface visible_impostor(Frame frame, uint draw, Instance instance, int2 pixel)
+{
+    ImpostorHit hit;
+    impostor_from_camera(frame, instance, float2(pixel) + 0.5, hit);
+    float3 view_vector = frame.camera_position.xyz - hit.world;
+
+    VisibleSurface result;
+    result.draw = draw;
+    result.instance = instance;
+    result.surface = impostor_surface(instance, hit, float2(pixel) + 0.5);
+    result.view_length = length(view_vector);
+    result.V = view_vector / result.view_length;
+    result.shadow_position = hit.world;
+    result.ao = min(result.surface.occlusion, screen_occlusion(frame, pixel));
+    result.lightmap_uv = float2(0.0, 0.0);
+    result.lightmap_scale = 0.0;
+    return result;
+}
+
 VisibleSurface visible_surface(Frame frame, uint id, int2 pixel, float2 ndc)
 {
     float3 eye = frame.camera_position.xyz;
     uint primitive = id & ((1u << PRIMITIVE_BITS) - 1u);
     Instance instance = load_instance(id >> PRIMITIVE_BITS);
+
+    if ((instance.geometry.w & IMPOSTOR_FLAG) != 0u)
+    {
+        return visible_impostor(frame, id >> PRIMITIVE_BITS, instance, pixel);
+    }
 
     uint first = instance.geometry.z + primitive * 3u;
     uint index_buffer = instance.geometry.y;

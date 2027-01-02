@@ -31,7 +31,7 @@ never exceeded, except by what's always there (below).
 | Textures of materials | Mip by mip. Their last 64 KB or so are always there: nothing is ever missing, only blurry for a moment |
 | Models | By pieces of about 3 MB, and by level of detail. Pieces under 192 KB are always there |
 | Models with a skeleton or parts that move, on an object that isn't [static](HLOD#static) | Their textures are; their meshes are loaded in full, and still drawn with fewer triangles from afar |
-| Level meshes, terrains, [HLODs](HLOD), lightmaps, skies, sprites | No: they're small, or come and go on their own |
+| Level meshes, terrains, [HLODs](HLOD), [impostors](Impostors), lightmaps, skies, sprites | No: they're small, or come and go on their own |
 | Sounds | Long ones are decoded as they play (see [Audio](Audio)) |
 
 Simplified levels are made when the game is built, by merging vertices along edges. They only use vertices the model

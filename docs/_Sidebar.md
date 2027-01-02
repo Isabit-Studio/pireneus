@@ -30,6 +30,7 @@
 - [Level editing](Level-Editing)
 - [Tilemaps](Tilemaps)
 - [Terrain](Terrain)
+- [Impostors](Impostors)
 - [Standalone games](Standalone-Games)
 
 **Contributing**
