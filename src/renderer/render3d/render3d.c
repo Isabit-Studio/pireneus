@@ -792,7 +792,7 @@ static int ensure_shadow_maps(void)
 {
     if (shadow_map_size == r3.quality.shadow_resolution)
     {
-        return shadow_maps[0] != NULL;
+        return shadow_maps[R3_MAX_CASCADES - 1] != NULL;
     }
 
     wait_renderer_idle();
@@ -805,7 +805,16 @@ static int ensure_shadow_maps(void)
 
     shadow_map_size = r3.quality.shadow_resolution;
 
-    return shadow_maps[0] != NULL;
+    // All or none : the last one stands for the others.
+    for (int i = 0; i < R3_MAX_CASCADES; i++)
+    {
+        if (!shadow_maps[i])
+        {
+            r3_destroy_target(&shadow_maps[R3_MAX_CASCADES - 1]);
+        }
+    }
+
+    return shadow_maps[R3_MAX_CASCADES - 1] != NULL;
 }
 
 typedef struct

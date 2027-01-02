@@ -244,6 +244,9 @@ It's the whole terrain or nothing: what the player stands on is always drawn wit
 ## Limits
 
 - 8192 chunks at most, empty ones included, and 64 along an axis: with 1 m voxels, 2 km wide. Larger voxels go further.
+- On the graphics card, a chunk the ground goes through takes two entries of the
+  [table of GPU resources](Rendering#bindless-gpu-layer-gpuh), four with baked lightmaps, and up to six while it's made
+  again. The table's 65536 entries are enough for the largest terrain.
 - A terrain is entirely in memory: up to 192 KB per chunk the ground goes through. There's no streaming.
 - Details smaller than a voxel can't be sculpted, and a thin wall needs at least two voxels.
 - 16 types of vegetation, and 1,048,576 plants, all types together.

@@ -36,7 +36,7 @@
 #define FRAME_COUNT GPU_MAX_FRAMES_IN_FLIGHT
 #define VERTEX_BUFFER_SIZE (8 * 1024 * 1024) // per frame in flight : 262144 vertices
 #define GPU_FRAME_BUFFER_SIZE (32 * 1024 * 1024)
-#define METAL_BINDLESS_CAPACITY 8192         // the tables' size : METAL_BINDLESS_CAPACITY in render3d_common.slang
+#define METAL_BINDLESS_CAPACITY 65536        // the tables' size : METAL_BINDLESS_CAPACITY in render3d_common.slang
 #define MAX_RAY_INSTANCES 4096
 #define MAX_CACHED_FUNCTIONS 64
 #define NO_INDEX UINT32_MAX
@@ -138,6 +138,7 @@ static id<MTLBuffer> tlas_table;
 static uint32_t next_index;
 static uint32_t free_indices[METAL_BINDLESS_CAPACITY];
 static uint32_t free_index_count;
+static int tables_full_reported; // since an index was last freed
 
 // Residency of everything the tables reference : a residency set where the OS has them (macOS 15), else
 // the list of every resource, declared to each render encoder.
@@ -229,7 +230,12 @@ static uint32_t allocate_index(void)
 
     if (next_index >= METAL_BINDLESS_CAPACITY)
     {
-        printf("The Metal bindless tables are full (%d entries).\n", METAL_BINDLESS_CAPACITY);
+        if (!tables_full_reported)
+        {
+            printf("The Metal bindless tables are full (%d entries) : textures and buffers can't be created.\n", METAL_BINDLESS_CAPACITY);
+            tables_full_reported = 1;
+        }
+
         return NO_INDEX;
     }
 
@@ -354,6 +360,7 @@ static void collect_releases(int everything)
         if (release.index != NO_INDEX)
         {
             free_indices[free_index_count++] = release.index;
+            tables_full_reported = 0;
         }
     }
 

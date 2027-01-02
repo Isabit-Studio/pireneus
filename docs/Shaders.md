@@ -56,7 +56,7 @@ configuring warns that no shader gets compiled.
 - **Metal** (`PIRENEUS_METAL`): the bindless tables are argument buffers. Slang lays an array out in an
   argument buffer only inside a `ParameterBlock`, and the Metal compiler refuses unsized arrays there:
   so each table is a `ParameterBlock` of its own, holding a fixed-size array (`METAL_BINDLESS_CAPACITY`,
-  8192), and `g_textures`, `g_buffers`, `g_textures_ms` and `g_tlas` are macros to them. Slang gives them
+  65536), and `g_textures`, `g_buffers`, `g_textures_ms` and `g_tlas` are macros to them. Slang gives them
   buffer indices 0, 1, 2 and 4, the push constants 3; `metal_renderer.m` binds them there.
   `NonUniformResourceIndex()` doesn't exist on Metal and becomes nothing. Two Slang shortcomings are
   worked around: `Texture2DMS.Load()` passes signed coordinates to MSL's `read()`, which only takes

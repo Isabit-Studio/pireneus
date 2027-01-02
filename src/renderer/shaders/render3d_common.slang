@@ -17,7 +17,7 @@
 // argument buffer inside a ParameterBlock, hence one block per table ; and the Metal compiler refuses
 // unsized arrays there, hence a fixed capacity (METAL_BINDLESS_CAPACITY in metal_renderer.m). Bound at
 // buffer indices 0, 1 and 2, the push constants at 3 (Slang assigns them in declaration order).
-#define METAL_BINDLESS_CAPACITY 8192
+#define METAL_BINDLESS_CAPACITY 65536
 struct MetalTextureTable { Texture2D<float4> table[METAL_BINDLESS_CAPACITY]; };
 struct MetalBufferTable { ByteAddressBuffer table[METAL_BINDLESS_CAPACITY]; };
 struct MetalTextureMsTable { Texture2DMS<float4> table[METAL_BINDLESS_CAPACITY]; };

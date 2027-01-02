@@ -108,6 +108,8 @@ The 3D renderer (`render3d`, see [3D rendering](3D-Rendering)) doesn't use `draw
 
 - **Resources**: textures and buffers live in a global table, and shaders refer to them by index.
   Multisampled textures have their own table (`g_textures_ms`, `Texture2DMS`).
+- **Limit**: 65536 textures and buffers at once (a mesh is two buffers), or fewer if a Vulkan device allows less. Once the
+  table is full, a message says so, and creating another one fails (`NULL`), as when memory runs out.
 - **Passes**: `gpu_begin_pass`, `gpu_bind_pipeline`, `gpu_push_constants`, `gpu_set_viewport` (one tile
   of an atlas) and `gpu_draw` are recorded into the frame's command list.
 - **Pipelines**: depth test (or `depth_always`), blending (`GPU_BLEND_ALPHA`, `ADD`, `ATTENUATE`),

@@ -30,7 +30,7 @@ static int memory_budget_enabled;
 
 #define VERTEX_BUFFER_SIZE (8 * 1024 * 1024) // per frame in flight : 262144 vertices
 #define MAX_TEXTURES 4096
-#define BINDLESS_CAPACITY 8192
+#define BINDLESS_CAPACITY 65536 // at most : see choose_bindless_capacity()
 #define BINDLESS_MS_BINDING 7 // g_textures_ms
 #define BINDLESS_RW_BINDING 8 // g_rw_buffers (gpu_culling.slang)
 #define GPU_FRAME_BUFFER_SIZE (32 * 1024 * 1024)
@@ -234,9 +234,11 @@ static VkDescriptorPool bindless_pool;
 static VkDescriptorSet bindless_set;
 static VkPipelineLayout gpu_pipeline_layout;
 static VkSampler gpu_samplers[GPU_SAMPLER_COUNT];
+static uint32_t bindless_capacity;
 static uint32_t next_bindless_index;
 static uint32_t free_bindless_indices[BINDLESS_CAPACITY];
 static uint32_t free_bindless_count;
+static int bindless_full_reported; // since an entry was last freed
 
 static MappedBuffer gpu_frame_buffers[MAX_FRAMES_IN_FLIGHT];
 static uint32_t gpu_frame_buffer_indices[MAX_FRAMES_IN_FLIGHT];
@@ -1176,11 +1178,36 @@ static int create_descriptor_pool(void)
     return 1;
 }
 
+// What the device allows, for a layout with two arrays of images and one of buffers, all visible to every stage.
+static uint32_t choose_bindless_capacity(void)
+{
+    VkPhysicalDeviceVulkan12Properties limits = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES };
+    VkPhysicalDeviceProperties2 properties = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &limits };
+    vkGetPhysicalDeviceProperties2(physical_device, &properties);
+
+    const uint32_t others = GPU_MAX_STORAGE_BUFFERS + GPU_SAMPLER_COUNT + MAX_FRAMES_IN_FLIGHT + 1 + GPU_MAX_COLOR_TARGETS;
+    uint32_t images = SDL_min(limits.maxPerStageDescriptorUpdateAfterBindSampledImages, limits.maxDescriptorSetUpdateAfterBindSampledImages);
+    uint32_t buffers = SDL_min(limits.maxPerStageDescriptorUpdateAfterBindStorageBuffers, limits.maxDescriptorSetUpdateAfterBindStorageBuffers);
+    uint32_t all = SDL_min(limits.maxPerStageUpdateAfterBindResources, limits.maxUpdateAfterBindDescriptorsInAllPools);
+
+    uint32_t capacity = SDL_min(BINDLESS_CAPACITY, images / 2);
+    capacity = SDL_min(capacity, buffers > others ? buffers - others : 0);
+    return SDL_min(capacity, all > others ? (all - others) / 3 : 0);
+}
+
 static int create_bindless(void)
 {
     if (!gpu_available)
     {
         return 1;
+    }
+
+    bindless_capacity = choose_bindless_capacity();
+
+    if (bindless_capacity == 0)
+    {
+        printf("This GPU or driver has no room for the Vulkan bindless table.\n");
+        return 0;
     }
 
     // The fixed samplers, g_sampler_* in render3d_common.slang (bindings 2 to 5).
@@ -1223,8 +1250,8 @@ static int create_bindless(void)
     // The table's two arrays, then one immutable sampler per binding (shaders declare them as separate
     // variables, see render3d_common.slang).
     VkDescriptorSetLayoutBinding bindings[5 + GPU_SAMPLER_COUNT] = {
-        { .binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .descriptorCount = BINDLESS_CAPACITY, .stageFlags = VK_SHADER_STAGE_ALL },
-        { .binding = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = BINDLESS_CAPACITY, .stageFlags = VK_SHADER_STAGE_ALL }
+        { .binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .descriptorCount = bindless_capacity, .stageFlags = VK_SHADER_STAGE_ALL },
+        { .binding = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = bindless_capacity, .stageFlags = VK_SHADER_STAGE_ALL }
     };
 
     VkDescriptorBindingFlags binding_flags[5 + GPU_SAMPLER_COUNT] = {
@@ -1264,7 +1291,7 @@ static int create_bindless(void)
     VkDescriptorSetLayoutBinding ms_binding = {
         .binding = BINDLESS_MS_BINDING,
         .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-        .descriptorCount = BINDLESS_CAPACITY,
+        .descriptorCount = bindless_capacity,
         .stageFlags = VK_SHADER_STAGE_ALL
     };
 
@@ -1304,8 +1331,8 @@ static int create_bindless(void)
     }
 
     VkDescriptorPoolSize pool_sizes[4] = {
-        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, BINDLESS_CAPACITY * 2 },
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, BINDLESS_CAPACITY + GPU_MAX_STORAGE_BUFFERS },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, bindless_capacity * 2 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bindless_capacity + GPU_MAX_STORAGE_BUFFERS },
         { VK_DESCRIPTOR_TYPE_SAMPLER, GPU_SAMPLER_COUNT },
         { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, MAX_FRAMES_IN_FLIGHT + 1 }
     };
@@ -1363,9 +1390,14 @@ static uint32_t allocate_bindless_index(void)
         return free_bindless_indices[--free_bindless_count];
     }
 
-    if (next_bindless_index >= BINDLESS_CAPACITY)
+    if (next_bindless_index >= bindless_capacity)
     {
-        printf("The Vulkan bindless table is full (%u entries).\n", BINDLESS_CAPACITY);
+        if (!bindless_full_reported)
+        {
+            printf("The Vulkan bindless table is full (%u entries) : textures and buffers can't be created.\n", bindless_capacity);
+            bindless_full_reported = 1;
+        }
+
         return NO_BINDLESS_INDEX;
     }
 
@@ -1377,23 +1409,25 @@ static void release_bindless_index(uint32_t index)
     if (index != NO_BINDLESS_INDEX)
     {
         free_bindless_indices[free_bindless_count++] = index;
+        bindless_full_reported = 0;
     }
 }
 
-static void register_bindless_texture(Texture* texture)
+// 0 if the table is full : the texture can't be used then. Without the GPU layer, there's no table and nothing to do.
+static int register_bindless_texture(Texture* texture)
 {
     texture->bindless_index = NO_BINDLESS_INDEX;
 
     if (!gpu_available)
     {
-        return;
+        return 1;
     }
 
     texture->bindless_index = allocate_bindless_index();
 
     if (texture->bindless_index == NO_BINDLESS_INDEX)
     {
-        return;
+        return 0;
     }
 
     VkDescriptorImageInfo image_info = {
@@ -1413,20 +1447,24 @@ static void register_bindless_texture(Texture* texture)
     };
 
     vkUpdateDescriptorSets(device, 1, &write, 0, NULL);
+    return 1;
 }
 
-static uint32_t register_bindless_buffer(VkBuffer buffer)
+// The same for a buffer.
+static int register_bindless_buffer(VkBuffer buffer, uint32_t* out_index)
 {
+    *out_index = NO_BINDLESS_INDEX;
+
     if (!gpu_available)
     {
-        return NO_BINDLESS_INDEX;
+        return 1;
     }
 
     uint32_t index = allocate_bindless_index();
 
     if (index == NO_BINDLESS_INDEX)
     {
-        return index;
+        return 0;
     }
 
     VkDescriptorBufferInfo buffer_info = { buffer, 0, VK_WHOLE_SIZE };
@@ -1442,8 +1480,8 @@ static uint32_t register_bindless_buffer(VkBuffer buffer)
     };
 
     vkUpdateDescriptorSets(device, 1, &write, 0, NULL);
-
-    return index;
+    *out_index = index;
+    return 1;
 }
 
 static VkShaderModule create_shader_module(const uint8_t* code, size_t size)
@@ -2214,6 +2252,18 @@ static void end_one_time_commands(VkCommandBuffer command_buffer)
     vkFreeCommandBuffers(device, command_pool, 1, &command_buffer);
 }
 
+// What's in it, not the structure.
+static void retire_texture(const Texture* texture)
+{
+    Retired item = nothing_retired();
+    item.bindless_index = texture->bindless_index;
+    item.descriptor_set = texture->descriptor_set;
+    item.view = texture->view;
+    item.image = texture->image;
+    item.allocation = texture->allocation;
+    retire(&item);
+}
+
 static int upload_texture_pixels(Texture* texture, const void* pixels, uint32_t width, uint32_t height)
 {
     VkDeviceSize image_size = (VkDeviceSize)width * height * 4;
@@ -2327,7 +2377,13 @@ static int upload_texture_pixels(Texture* texture, const void* pixels, uint32_t 
     texture->height = height;
     texture->format = VK_FORMAT_R8G8B8A8_UNORM;
     texture->is_depth = 0;
-    register_bindless_texture(texture);
+    texture->samples = 1;
+
+    if (!register_bindless_texture(texture))
+    {
+        retire_texture(texture); // its upload is recorded
+        return 0;
+    }
 
     return 1;
 }
@@ -2634,7 +2690,10 @@ int vulkan_create_renderer(Window* target_window)
                 return 0;
             }
 
-            gpu_frame_buffer_indices[i] = register_bindless_buffer(gpu_frame_buffers[i].buffer);
+            if (!register_bindless_buffer(gpu_frame_buffers[i].buffer, &gpu_frame_buffer_indices[i]))
+            {
+                return 0;
+            }
         }
     }
 
@@ -2662,13 +2721,7 @@ void vulkan_destroy_texture(Texture* texture)
         return;
     }
 
-    Retired item = nothing_retired();
-    item.bindless_index = texture->bindless_index;
-    item.descriptor_set = texture->descriptor_set;
-    item.view = texture->view;
-    item.image = texture->image;
-    item.allocation = texture->allocation;
-    retire(&item);
+    retire_texture(texture);
     SDL_free(texture);
 
     DEBUG_LOG("[vulkan] texture destroyed\n");
@@ -2699,6 +2752,8 @@ Texture* vulkan_create_texture_from_pixels(const void* rgba_pixels, int width, i
 
     return texture;
 }
+
+void vulkan_destroy_render_target(RenderTarget* target);
 
 RenderTarget* vulkan_create_render_target(int width, int height)
 {
@@ -2783,7 +2838,11 @@ RenderTarget* vulkan_create_render_target(int width, int height)
 
     vkUpdateDescriptorSets(device, 1, &write, 0, NULL);
 
-    register_bindless_texture(&target->texture);
+    if (!register_bindless_texture(&target->texture))
+    {
+        vulkan_destroy_render_target(target);
+        return NULL;
+    }
 
     DEBUG_LOG("[vulkan] render target created: %dx%d\n", width, height);
 
@@ -3242,6 +3301,17 @@ void vulkan_destroy_renderer(void)
 
 // --- 3D ---------------------------------------------------------------------------------------
 
+static void destroy_device_buffer(DeviceBuffer* buffer)
+{
+    Retired item = nothing_retired();
+    item.bindless_index = buffer->bindless_index;
+    item.buffer = buffer->buffer;
+    item.allocation = buffer->allocation;
+    retire(&item);
+    SDL_zerop(buffer);
+}
+
+// 0 on failure : nothing is left of it.
 static int create_device_buffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage, DeviceBuffer* out_buffer)
 {
     VkBuffer staging;
@@ -3273,19 +3343,15 @@ static int create_device_buffer(const void* data, VkDeviceSize size, VkBufferUsa
     vkCmdCopyBuffer(upload_commands(), staging, out_buffer->buffer, 1, &region);
     unbuilt_copies = 1;
 
-    out_buffer->bindless_index = (usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ? register_bindless_buffer(out_buffer->buffer) : NO_BINDLESS_INDEX;
+    out_buffer->bindless_index = NO_BINDLESS_INDEX;
+
+    if ((usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) && !register_bindless_buffer(out_buffer->buffer, &out_buffer->bindless_index))
+    {
+        destroy_device_buffer(out_buffer);
+        return 0;
+    }
 
     return 1;
-}
-
-static void destroy_device_buffer(DeviceBuffer* buffer)
-{
-    Retired item = nothing_retired();
-    item.bindless_index = buffer->bindless_index;
-    item.buffer = buffer->buffer;
-    item.allocation = buffer->allocation;
-    retire(&item);
-    SDL_zerop(buffer);
 }
 
 static VkBufferUsageFlags mesh_buffer_usage(VkBufferUsageFlags usage)
@@ -3537,7 +3603,11 @@ Texture* vulkan_gpu_create_texture(const GpuTextureDesc* desc)
             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     }
 
-    register_bindless_texture(texture);
+    if (!register_bindless_texture(texture))
+    {
+        vulkan_destroy_texture(texture);
+        return NULL;
+    }
 
     return texture;
 }
@@ -3671,7 +3741,12 @@ static int create_empty_buffer(VkDeviceSize size, VkBufferUsageFlags usage, Devi
         return 0;
     }
 
-    out_buffer->bindless_index = register_bindless_buffer(out_buffer->buffer);
+    if (!register_bindless_buffer(out_buffer->buffer, &out_buffer->bindless_index))
+    {
+        destroy_device_buffer(out_buffer);
+        return 0;
+    }
+
     return 1;
 }
 
@@ -3832,10 +3907,18 @@ GpuBuffer* vulkan_gpu_create_dynamic_buffer(size_t size, void** out_mapped)
         return NULL;
     }
 
+    uint32_t index;
+
+    if (!register_bindless_buffer(mapped.buffer, &index))
+    {
+        destroy_mapped_buffer(&mapped);
+        return NULL;
+    }
+
     GpuBuffer* buffer = SDL_calloc(1, sizeof(GpuBuffer));
     buffer->device.buffer = mapped.buffer;
     buffer->device.allocation = mapped.allocation;
-    buffer->device.bindless_index = register_bindless_buffer(mapped.buffer);
+    buffer->device.bindless_index = index;
     *out_mapped = mapped.mapped;
 
     return buffer;

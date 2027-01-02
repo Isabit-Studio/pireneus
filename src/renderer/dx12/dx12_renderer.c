@@ -29,7 +29,7 @@ void dx12_wait_renderer_idle(void);
 static int vertex_buffer_full_reported; // the overflow message was printed this frame
 
 #define VERTEX_BUFFER_SIZE (8 * 1024 * 1024) // per frame in flight : 262144 vertices
-#define MAX_TEXTURES 8192 // the shader-visible heap : textures and buffers alike (the bindless table, see gpu.h)
+#define MAX_TEXTURES 65536 // the shader-visible heap : textures and buffers alike (the bindless table, see gpu.h)
 #define GPU_FRAME_BUFFER_SIZE (32 * 1024 * 1024)
 #define SHADER_READ_STATE (D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
 
@@ -132,6 +132,7 @@ static UINT next_srv_index;
 // would permanently burn through the srv_heap's MAX_TEXTURES slots within a single resize drag.
 static UINT free_srv_indices[MAX_TEXTURES];
 static UINT free_srv_index_count;
+static int srv_heap_full_reported; // since an index was last freed
 
 static ID3D12CommandAllocator* command_allocators[FRAME_COUNT];
 static ID3D12GraphicsCommandList* command_list;
@@ -532,6 +533,7 @@ static D3D12_GPU_DESCRIPTOR_HANDLE srv_gpu_handle(UINT index)
     return handle;
 }
 
+// MAX_TEXTURES if the heap is full : what it was for can't be used then, and its creation must fail.
 static UINT allocate_srv_index(void)
 {
     if (free_srv_index_count > 0)
@@ -541,8 +543,13 @@ static UINT allocate_srv_index(void)
 
     if (next_srv_index >= MAX_TEXTURES)
     {
-        printf("Direct3D 12 SRV heap is full (%u textures/render targets already live).\n", MAX_TEXTURES);
-        return next_srv_index; // still returns an (invalid) index rather than crash-checking every caller
+        if (!srv_heap_full_reported)
+        {
+            printf("The Direct3D 12 SRV heap is full (%u entries) : textures and buffers can't be created.\n", MAX_TEXTURES);
+            srv_heap_full_reported = 1;
+        }
+
+        return MAX_TEXTURES;
     }
 
     return next_srv_index++;
@@ -553,7 +560,22 @@ static void release_srv_index(UINT index)
     if (index < MAX_TEXTURES)
     {
         free_srv_indices[free_srv_index_count++] = index;
+        srv_heap_full_reported = 0;
     }
+}
+
+// The view of a resource in the heap. 0 if it's full.
+static int create_srv(ID3D12Resource* resource, const D3D12_SHADER_RESOURCE_VIEW_DESC* desc, UINT* out_index)
+{
+    *out_index = allocate_srv_index();
+
+    if (*out_index == MAX_TEXTURES)
+    {
+        return 0;
+    }
+
+    ID3D12Device_CreateShaderResourceView(device, resource, desc, srv_cpu_handle(*out_index));
+    return 1;
 }
 
 static int create_commands(void)
@@ -1338,8 +1360,11 @@ static int upload_texture_pixels(Texture* texture, const uint8_t* pixels, UINT w
         .Texture2D.MipLevels = 1
     };
 
-    texture->srv_index = allocate_srv_index();
-    ID3D12Device_CreateShaderResourceView(device, texture->resource, &srv_desc, srv_cpu_handle(texture->srv_index));
+    if (!create_srv(texture->resource, &srv_desc, &texture->srv_index))
+    {
+        retire(texture->resource, NULL, MAX_TEXTURES, -1); // its upload is recorded
+        return 0;
+    }
 
     texture->width = width;
     texture->height = height;
@@ -1502,8 +1527,8 @@ static int record_commands(void)
     return 1;
 }
 
-// A raw (ByteAddressBuffer) view of `resource` in the bindless table.
-static UINT create_raw_buffer_srv(ID3D12Resource* resource, UINT64 size)
+// A raw (ByteAddressBuffer) view of `resource` in the bindless table. 0 if it's full.
+static int create_raw_buffer_srv(ID3D12Resource* resource, UINT64 size, UINT* out_index)
 {
     D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc = {
         .Format = DXGI_FORMAT_R32_TYPELESS,
@@ -1512,10 +1537,7 @@ static UINT create_raw_buffer_srv(ID3D12Resource* resource, UINT64 size)
         .Buffer = { .FirstElement = 0, .NumElements = (UINT)(size / 4), .Flags = D3D12_BUFFER_SRV_FLAG_RAW }
     };
 
-    UINT index = allocate_srv_index();
-    ID3D12Device_CreateShaderResourceView(device, resource, &srv_desc, srv_cpu_handle(index));
-
-    return index;
+    return create_srv(resource, &srv_desc, out_index);
 }
 
 // A buffer the CPU writes and shaders read, mapped for good : in the upload heap (D3D12_HEAP_TYPE_UPLOAD), which
@@ -1566,7 +1588,10 @@ static int create_gpu_frame_buffers(void)
             return 0;
         }
 
-        gpu_frame_srv[i] = create_raw_buffer_srv(gpu_frame_buffers[i], GPU_FRAME_BUFFER_SIZE);
+        if (!create_raw_buffer_srv(gpu_frame_buffers[i], GPU_FRAME_BUFFER_SIZE, &gpu_frame_srv[i]))
+        {
+            return 0;
+        }
     }
 
     return 1;
@@ -1920,6 +1945,8 @@ Texture* dx12_white_texture(void)
     return &built_in_white_texture;
 }
 
+void dx12_destroy_render_target(RenderTarget* target);
+
 RenderTarget* dx12_create_render_target(int width, int height)
 {
     RenderTarget* target = SDL_calloc(1, sizeof(RenderTarget));
@@ -1976,8 +2003,11 @@ RenderTarget* dx12_create_render_target(int width, int height)
         .Texture2D.MipLevels = 1
     };
 
-    target->texture.srv_index = allocate_srv_index();
-    ID3D12Device_CreateShaderResourceView(device, target->texture.resource, &srv_desc, srv_cpu_handle(target->texture.srv_index));
+    if (!create_srv(target->texture.resource, &srv_desc, &target->texture.srv_index))
+    {
+        dx12_destroy_render_target(target);
+        return NULL;
+    }
 
     DEBUG_LOG("[dx12] render target created: %dx%d\n", width, height);
 
@@ -2441,7 +2471,22 @@ static ID3D12Resource* create_device_buffer(const void* data, UINT64 size)
     return buffer;
 }
 
-// Takes the two buffers.
+void dx12_destroy_mesh(Mesh* mesh)
+{
+    for (int i = 0; i < mesh->blas_count; i++)
+    {
+        retire(mesh->blas[i].buffer, NULL, MAX_TEXTURES, -1);
+    }
+
+    retire(mesh->vertex_buffer, NULL, mesh->vertices_srv, -1);
+    retire(mesh->index_buffer, NULL, mesh->indices_srv, -1);
+    SDL_free(mesh->blas);
+    SDL_free(mesh);
+
+    DEBUG_LOG("[dx12] mesh destroyed\n");
+}
+
+// Takes the two buffers, even when it fails (NULL).
 static Mesh* make_mesh(ID3D12Resource* vertex_buffer, int vertex_count, ID3D12Resource* index_buffer, int index_count)
 {
     Mesh* mesh = SDL_calloc(1, sizeof(Mesh));
@@ -2460,8 +2505,14 @@ static Mesh* make_mesh(ID3D12Resource* vertex_buffer, int vertex_count, ID3D12Re
 
     mesh->index_count = (UINT)index_count;
     mesh->vertex_count = (UINT)vertex_count;
-    mesh->vertices_srv = create_raw_buffer_srv(mesh->vertex_buffer, vertices_size);
-    mesh->indices_srv = create_raw_buffer_srv(mesh->index_buffer, indices_size);
+    mesh->indices_srv = MAX_TEXTURES;
+
+    if (!create_raw_buffer_srv(mesh->vertex_buffer, vertices_size, &mesh->vertices_srv) ||
+        !create_raw_buffer_srv(mesh->index_buffer, indices_size, &mesh->indices_srv))
+    {
+        dx12_destroy_mesh(mesh);
+        return NULL;
+    }
 
     DEBUG_LOG("[dx12] mesh created: %d vertices, %d indices\n", vertex_count, index_count);
 
@@ -2481,21 +2532,6 @@ Mesh* dx12_create_mesh(const MeshVertex* vertices, int vertex_count, const uint3
     }
 
     return make_mesh(vertex_buffer, vertex_count, index_buffer, index_count);
-}
-
-void dx12_destroy_mesh(Mesh* mesh)
-{
-    for (int i = 0; i < mesh->blas_count; i++)
-    {
-        retire(mesh->blas[i].buffer, NULL, MAX_TEXTURES, -1);
-    }
-
-    retire(mesh->vertex_buffer, NULL, mesh->vertices_srv, -1);
-    retire(mesh->index_buffer, NULL, mesh->indices_srv, -1);
-    SDL_free(mesh->blas);
-    SDL_free(mesh);
-
-    DEBUG_LOG("[dx12] mesh destroyed\n");
 }
 
 // --- GPU layer (gpu.h) -------------------------------------------------------------------------
@@ -2665,8 +2701,11 @@ Texture* dx12_gpu_create_texture(const GpuTextureDesc* desc)
         .Texture2D.MipLevels = texture->samples > 1 ? 0 : (UINT)desc->mip_count
     };
 
-    texture->srv_index = allocate_srv_index();
-    ID3D12Device_CreateShaderResourceView(device, texture->resource, &srv_desc, srv_cpu_handle(texture->srv_index));
+    if (!create_srv(texture->resource, &srv_desc, &texture->srv_index))
+    {
+        dx12_destroy_texture(texture);
+        return NULL;
+    }
 
     if (flags != D3D12_RESOURCE_FLAG_NONE)
     {
@@ -2768,8 +2807,13 @@ Texture* dx12_gpu_resize_texture(Texture* source, int added)
         .Texture2D.MipLevels = desc.MipLevels
     };
 
-    texture->srv_index = allocate_srv_index();
-    ID3D12Device_CreateShaderResourceView(device, texture->resource, &srv_desc, srv_cpu_handle(texture->srv_index));
+
+    if (!create_srv(texture->resource, &srv_desc, &texture->srv_index))
+    {
+        dx12_destroy_texture(texture);
+        return NULL;
+    }
+
     return texture;
 }
 
@@ -2863,6 +2907,12 @@ Mesh* dx12_gpu_resize_mesh(Mesh* source, int vertex_count, int index_count)
     }
 
     Mesh* mesh = make_mesh(vertices, vertex_count, indices, index_count);
+
+    if (!mesh)
+    {
+        return NULL;
+    }
+
     mesh->vertices_serial = vertices_serial;
     mesh->indices_serial = upload_serial;
     return mesh;
@@ -2992,6 +3042,12 @@ int dx12_gpu_read_texture(Texture* texture, void* out_pixels, size_t size)
     return 1;
 }
 
+void dx12_gpu_destroy_buffer(GpuBuffer* buffer)
+{
+    retire(buffer->resource, NULL, buffer->srv_index, buffer->is_storage ? (int)buffer->storage_index : -1);
+    SDL_free(buffer);
+}
+
 GpuBuffer* dx12_gpu_create_buffer(const void* data, size_t size)
 {
     GpuBuffer* buffer = SDL_calloc(1, sizeof(GpuBuffer));
@@ -3004,7 +3060,11 @@ GpuBuffer* dx12_gpu_create_buffer(const void* data, size_t size)
         return NULL;
     }
 
-    buffer->srv_index = create_raw_buffer_srv(buffer->resource, size);
+    if (!create_raw_buffer_srv(buffer->resource, size, &buffer->srv_index))
+    {
+        dx12_gpu_destroy_buffer(buffer);
+        return NULL;
+    }
 
     return buffer;
 }
@@ -3034,15 +3094,13 @@ GpuBuffer* dx12_gpu_create_dynamic_buffer(size_t size, void** out_mapped)
         return NULL;
     }
 
-    buffer->srv_index = create_raw_buffer_srv(buffer->resource, size);
+    if (!create_raw_buffer_srv(buffer->resource, size, &buffer->srv_index))
+    {
+        dx12_gpu_destroy_buffer(buffer);
+        return NULL;
+    }
 
     return buffer;
-}
-
-void dx12_gpu_destroy_buffer(GpuBuffer* buffer)
-{
-    retire(buffer->resource, NULL, buffer->srv_index, buffer->is_storage ? (int)buffer->storage_index : -1);
-    SDL_free(buffer);
 }
 
 uint32_t dx12_gpu_buffer_index(GpuBuffer* buffer)
@@ -3375,7 +3433,13 @@ GpuBuffer* dx12_gpu_create_storage_buffer(size_t size)
 
     GpuBuffer* buffer = SDL_calloc(1, sizeof(GpuBuffer));
     buffer->resource = resource;
-    buffer->srv_index = create_raw_buffer_srv(resource, size);
+
+    if (!create_raw_buffer_srv(resource, size, &buffer->srv_index))
+    {
+        dx12_gpu_destroy_buffer(buffer);
+        return NULL;
+    }
+
     buffer->is_storage = 1;
     buffer->storage_index = slot;
     buffer->state = D3D12_RESOURCE_STATE_COMMON;

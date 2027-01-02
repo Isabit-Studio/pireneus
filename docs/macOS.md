@@ -48,7 +48,7 @@ in an `@autoreleasepool`, since the engine's main loop has none. It implements a
   slot. The GPU time is that command buffer's `GPUEndTime - GPUStartTime`.
 - **Bindless tables**: argument buffers written by the CPU (Metal 3): a texture is its
   `gpuResourceID`, a buffer its `gpuAddress`. One table per kind (textures, multisampled textures,
-  buffers, the two ray tracing scenes), of a fixed capacity (8192), bound at buffer indices 0 to 4 (see
+  buffers, the two ray tracing scenes), of a fixed capacity (65536), bound at buffer indices 0 to 4 (see
   [Shaders](Shaders)). A texture or buffer has a single index, valid in the table of its kind.
 - **Residency**: what is only reached through those tables must be made resident by hand: a
   `MTLResidencySet` attached to the queue on macOS 15 and later, else `useResources:` on every render
