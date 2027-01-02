@@ -29,7 +29,8 @@ editor goes on. Or, for one object: **Add Component > Impostor**, its settings, 
 - It's saved in `Assets/Impostors`, as a `.impostor` file, and the object's *Impostor* component refers to it.
 - **Objects that look the same share one**: the same model with the same material, whatever their position, rotation and
   scale. A forest of a thousand trees needs a single impostor per kind of tree.
-- What can have one: models that aren't animated, editable meshes and [terrains](Terrain).
+- What can have one: models that aren't animated, editable meshes and [terrains](Terrain). Types of
+  [vegetation](Terrain#vegetation) have theirs too, baked in the Terrain panel.
 - To see what it looks like up close: **Show it up close**, in the component, while the object is selected.
 
 **An object that changes is drawn as it is** until its impostor is baked again: another material, a mesh that's edited, a
@@ -117,7 +118,7 @@ it runs.
 - **Is it still the same object?** `scene_impostor_look()` is a hash of what it's made of: its mesh, its materials, its
   terrain's chunks. The file has that of the object it was made from. It's the same on every machine, and in the games.
 
-`render3d_add_impostor()` draws one without a scene.
+`render3d_add_impostor()` draws one without a scene, `render3d_add_impostor_crowd()` tens of thousands.
 
 ## Limits
 

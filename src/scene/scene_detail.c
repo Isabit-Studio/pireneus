@@ -239,3 +239,22 @@ const DetailLevel* scene_detail_level(const MeshDetail* detail, int part_index, 
 
     return &part->levels[level];
 }
+
+int scene_detail_finest(const MeshDetail* detail, int part)
+{
+    const DetailPiece* piece = &detail->pieces[detail->parts[part].piece];
+    return piece->asset >= 0 ? SDL_min(asset_streaming_level(piece->asset), piece->level_count - 1) : 0;
+}
+
+float scene_detail_distance(float error, float reach, const float* matrix)
+{
+    LocalEye local = find_local_eye(matrix);
+    float distance = error * pixels * local.longest / SDL_max(max_error, 1e-3f);
+
+    if (orthographic)
+    {
+        return distance <= 1.0f ? 0.0f : 1e30f;
+    }
+
+    return distance + reach * local.longest;
+}

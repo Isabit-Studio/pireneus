@@ -12,6 +12,7 @@
 #include "scene/scene_lighting.h"
 #include "scene/scene_terrain.h"
 #include "scene/scene_tilemap.h"
+#include "scene/scene_vegetation.h"
 
 #define GI_DISTANCE 40.0f // meters : realtime GI's reach in a partitioned scene, where the whole of it isn't known
 
@@ -763,6 +764,8 @@ static void want_details(void)
         {
             scene_detail_want_terrain(terrains[i].terrain, matrices[terrains[i].object].m);
         }
+
+        scene_vegetation_want(terrains[i].terrain, &matrices[terrains[i].object], &view);
     }
 }
 
@@ -814,6 +817,7 @@ void scene_render_prepare(const Scene* new_scene, const ProjectSettings* new_set
     for (int i = 0; i < terrain_count && settings->render_path != RENDER_PATH_2D; i++)
     {
         scene_terrain_update(terrains[i].terrain);
+        scene_vegetation_update(terrains[i].terrain);
 
         if (scene_hlod_active())
         {
@@ -822,6 +826,7 @@ void scene_render_prepare(const Scene* new_scene, const ProjectSettings* new_set
     }
 
     scene_terrain_end_update();
+    scene_vegetation_end_update();
 
     // A game that starts a scene waits for its proxies, as it did for the rest. The editor goes on.
     if (settings->render_path != RENDER_PATH_2D)
@@ -1072,6 +1077,9 @@ static int draw_3d(const Render3DCamera* camera, int width, int height, int capt
         {
             scene_terrain_add(&scene->objects[object], object, terrains[i].terrain, &matrices[object], camera->eye, fade);
         }
+
+        // Whatever stands for the ground, its vegetation isn't in it : it has its own way to be seen from afar.
+        scene_vegetation_add(terrains[i].terrain, &matrices[object], &view);
     }
 
     for (int i = 0; i < light_count; i++)
@@ -1182,6 +1190,7 @@ void scene_render_shutdown(void)
 {
     scene_render_clear();
     scene_terrain_clear();
+    scene_vegetation_clear();
     SDL_free(draws);
     draws = NULL;
     draw_capacity = 0;

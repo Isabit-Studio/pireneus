@@ -39,7 +39,7 @@ them as they are to the project's wiki (see [Publishing this wiki](#publishing-t
 - [Editor](Editor): layout, camera, selection, gizmos, undo, play mode.
 - [Level editing](Level-Editing): Hammer-style (Source 2) whiteboxing and greyboxing.
 - [Tilemaps](Tilemaps): making and painting maps, in the scene.
-- [Terrain](Terrain): plains, planets and floating islands, sculpted in the scene.
+- [Terrain](Terrain): plains, planets and floating islands, sculpted in the scene, and their vegetation.
 - [Impostors](Impostors): what's drawn in place of distant objects and terrains, baked in the editor.
 - [Standalone games](Standalone-Games): from a project to a program and its pack.
 

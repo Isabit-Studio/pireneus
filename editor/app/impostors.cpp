@@ -7,10 +7,13 @@
 #include "meshedit/edit_mesh_gpu.h"
 #include "scene/scene_impostor.h"
 #include "scene/scene_render.h"
+#include "scene/scene_vegetation.h"
 
 typedef struct
 {
     char object[sizeof(((SceneObject*)0)->name)]; // the scene may change before its turn comes
+    char terrain[ASSET_PATH_SIZE]; // for its vegetation, rather than for an object ; "" : for `object`
+    int plant_type;
     ImpostorSettings settings;
     char path[ASSET_PATH_SIZE]; // "" : a new one
     bool shared;                // others will use it : without its own light
@@ -71,17 +74,75 @@ static int find_object(const char* name)
     return -1;
 }
 
+static const TerrainPlantType* find_plant_type(const Request* request)
+{
+    const Terrain* terrain = request->terrain[0] ? asset_get_terrain(request->terrain) : NULL;
+    return terrain && terrain->plant_types[request->plant_type].model[0] ? &terrain->plant_types[request->plant_type] : NULL;
+}
+
+// What it's for, as an object ; NULL : it's gone. `plant` : where one is made, for what isn't of the scene.
+static const SceneObject* find_requested(const Request* request, SceneObject* plant)
+{
+    if (request->terrain[0])
+    {
+        const TerrainPlantType* type = find_plant_type(request);
+
+        if (type)
+        {
+            scene_vegetation_object(type, plant);
+        }
+
+        return type ? plant : NULL;
+    }
+
+    int index = find_object(request->object);
+    return index >= 0 ? &editor_scene.objects[index] : NULL;
+}
+
+static void give_impostor(const Request* request, const char* path, bool begin_edit)
+{
+    int index = request->terrain[0] ? -1 : find_object(request->object);
+
+    if (request->terrain[0])
+    {
+        terrain_set_plant_impostor(request->terrain, request->plant_type, path);
+    }
+    else if (index >= 0 && SDL_strcmp(editor_scene.objects[index].impostor, path) != 0)
+    {
+        if (begin_edit)
+        {
+            editor_begin_edit();
+        }
+
+        SDL_snprintf(editor_scene.objects[index].impostor, sizeof(editor_scene.objects[index].impostor), "%s", path);
+    }
+}
+
 static bool is_queued(const char* name)
 {
     for (int i = 0; i < request_count; i++)
     {
-        if (SDL_strcmp(requests[i].object, name) == 0)
+        if (!requests[i].terrain[0] && SDL_strcmp(requests[i].object, name) == 0)
         {
             return true;
         }
     }
 
     return false;
+}
+
+static Request* push_request(const ImpostorSettings* settings)
+{
+    if (request_count == request_capacity)
+    {
+        request_capacity = SDL_max(16, request_capacity * 2);
+        requests = (Request*)SDL_realloc(requests, sizeof(Request) * (size_t)request_capacity);
+    }
+
+    Request* request = &requests[request_count++];
+    SDL_zerop(request);
+    request->settings = *settings;
+    return request;
 }
 
 static void add_request(const SceneObject* object, const ImpostorSettings* settings)
@@ -91,16 +152,8 @@ static void add_request(const SceneObject* object, const ImpostorSettings* setti
         return;
     }
 
-    if (request_count == request_capacity)
-    {
-        request_capacity = SDL_max(16, request_capacity * 2);
-        requests = (Request*)SDL_realloc(requests, sizeof(Request) * (size_t)request_capacity);
-    }
-
-    Request* request = &requests[request_count++];
-    SDL_zerop(request);
+    Request* request = push_request(settings);
     SDL_snprintf(request->object, sizeof(request->object), "%s", object->name);
-    request->settings = *settings;
     SDL_snprintf(request->path, sizeof(request->path), "%s", object->impostor);
 
     // Its file may be that of others, which don't look like it any more : it then gets its own.
@@ -122,6 +175,67 @@ static void add_request(const SceneObject* object, const ImpostorSettings* setti
         else
         {
             request->path[0] = '\0';
+        }
+    }
+}
+
+bool impostors_plant_queued(const char* terrain, int type)
+{
+    for (int i = 0; i < request_count; i++)
+    {
+        if (requests[i].plant_type == type && SDL_strcmp(requests[i].terrain, terrain) == 0)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void impostors_request_plant(const char* path, int index)
+{
+    const Terrain* terrain = asset_get_terrain(path);
+    SceneObject object;
+
+    if (!terrain || !terrain->plant_types[index].model[0] || impostors_plant_queued(path, index))
+    {
+        return;
+    }
+
+    const TerrainPlantType* type = &terrain->plant_types[index];
+    ImpostorSettings settings;
+    scene_vegetation_object(type, &object);
+    default_settings(&object, &settings);
+
+    // On a planet, or an island, some of them are seen from below.
+    settings.from_above = type->impostor[0] ? settings.from_above : terrain->kind == TERRAIN_FLAT;
+
+    Request* request = push_request(&settings);
+    SDL_snprintf(request->object, sizeof(request->object), "%s", type->name[0] ? type->name : "Plant");
+    SDL_snprintf(request->terrain, sizeof(request->terrain), "%s", path);
+    SDL_snprintf(request->path, sizeof(request->path), "%s", type->impostor);
+    request->plant_type = index;
+    request->shared = true;
+
+    // As for objects : a file that something else uses, and that looks otherwise, is left to it.
+    uint64_t look = scene_impostor_look(&object);
+
+    for (int i = 0; i < editor_scene.count && request->path[0]; i++)
+    {
+        if (SDL_strcmp(editor_scene.objects[i].impostor, request->path) == 0 && scene_impostor_look(&editor_scene.objects[i]) != look)
+        {
+            request->path[0] = '\0';
+        }
+    }
+
+    for (int t = 0; t < TERRAIN_MAX_PLANT_TYPES && request->path[0]; t++)
+    {
+        const TerrainPlantType* other = &terrain->plant_types[t];
+
+        if (t != index && other->model[0] && SDL_strcmp(other->impostor, request->path) == 0)
+        {
+            scene_vegetation_object(other, &object);
+            request->path[0] = scene_impostor_look(&object) == look ? request->path[0] : '\0';
         }
     }
 }
@@ -239,15 +353,14 @@ static void fail(const char* reason)
 
 static void start_capture(void)
 {
-    int index = find_object(requests[0].object);
+    SceneObject plant;
+    const SceneObject* object = find_requested(&requests[0], &plant);
 
-    if (index < 0)
+    if (!object)
     {
         remove_request(); // it's gone, or it's of another scene
         return;
     }
-
-    const SceneObject* object = &editor_scene.objects[index];
 
     if (object->hidden)
     {
@@ -259,8 +372,7 @@ static void start_capture(void)
 
     if (existing)
     {
-        editor_begin_edit();
-        SDL_snprintf(editor_scene.objects[index].impostor, sizeof(editor_scene.objects[index].impostor), "%s", existing);
+        give_impostor(&requests[0], existing, true);
         baked_count++;
         remove_request();
         return;
@@ -285,10 +397,11 @@ static void start_capture(void)
 static void finish_capture(void)
 {
     size_t size = 0;
-    int index = find_object(requests[0].object);
+    SceneObject plant;
+    const SceneObject* object = find_requested(&requests[0], &plant);
 
     // It was changed meanwhile : what was seen is of no use. It's done again.
-    if (index >= 0 && scene_impostor_look(&editor_scene.objects[index]) != source.look)
+    if (object && scene_impostor_look(object) != source.look)
     {
         impostor_capture_cancel();
         capturing = captured = false;
@@ -300,7 +413,7 @@ static void finish_capture(void)
     char absolute[PROJECT_PATH_SIZE + ASSET_PATH_SIZE];
     SDL_snprintf(path, sizeof(path), "%s", requests[0].path);
 
-    if (!file || index < 0 || (!path[0] && !asset_new_path(asset_default_folder(ASSET_IMPOSTOR), requests[0].object, IMPOSTOR_EXTENSION, path, sizeof(path))))
+    if (!file || !object || (!path[0] && !asset_new_path(asset_default_folder(ASSET_IMPOSTOR), requests[0].object, IMPOSTOR_EXTENSION, path, sizeof(path))))
     {
         SDL_free(file);
         fail("it couldn't be captured.");
@@ -321,20 +434,16 @@ static void finish_capture(void)
     asset_forget(path);
     asset_database_refresh();
 
-    if (SDL_strcmp(editor_scene.objects[index].impostor, path) != 0)
-    {
-        editor_begin_edit();
-        SDL_snprintf(editor_scene.objects[index].impostor, sizeof(editor_scene.objects[index].impostor), "%s", path);
-    }
+    give_impostor(&requests[0], path, true);
 
     for (int r = 1; r < request_count; r++)
     {
-        int other = find_object(requests[r].object);
+        const SceneObject* other = find_requested(&requests[r], &plant);
 
-        if (other >= 0 && scene_impostor_look(&editor_scene.objects[other]) == source.look &&
+        if (other && scene_impostor_look(other) == source.look &&
             SDL_memcmp(&requests[r].settings, &source.settings, sizeof(source.settings)) == 0)
         {
-            SDL_snprintf(editor_scene.objects[other].impostor, sizeof(editor_scene.objects[other].impostor), "%s", path);
+            give_impostor(&requests[r], path, false);
             SDL_memmove(&requests[r], &requests[r + 1], sizeof(Request) * (size_t)(request_count - r - 1));
             request_count--;
             r--;
@@ -352,13 +461,14 @@ static void find_shared(void)
 {
     for (int a = 0; a < request_count; a++)
     {
-        int first = find_object(requests[a].object);
+        SceneObject plants[2];
+        const SceneObject* first = find_requested(&requests[a], &plants[0]);
 
-        for (int b = a + 1; b < request_count && first >= 0; b++)
+        for (int b = a + 1; b < request_count && first; b++)
         {
-            int second = find_object(requests[b].object);
+            const SceneObject* second = find_requested(&requests[b], &plants[1]);
 
-            if (second >= 0 && scene_impostor_look(&editor_scene.objects[first]) == scene_impostor_look(&editor_scene.objects[second]))
+            if (second && scene_impostor_look(first) == scene_impostor_look(second))
             {
                 requests[a].shared = requests[b].shared = true;
             }
@@ -474,9 +584,11 @@ void impostors_render(void)
         return; // the reflection probes may be using the frame : it goes on after them
     }
 
-    int index = capturing && !captured ? find_object(requests[0].object) : -1;
+    bool is_due = capturing && !captured;
+    const TerrainPlantType* type = is_due ? find_plant_type(&requests[0]) : NULL;
+    int index = is_due && !requests[0].terrain[0] ? find_object(requests[0].object) : -1;
 
-    if (index < 0)
+    if (index < 0 && !type)
     {
         captured = captured || capturing;
         return;
@@ -486,7 +598,16 @@ void impostors_render(void)
     SDL_zero(camera);
     camera.view = camera.projection = mat4_identity();
     render3d_begin(&camera);
-    scene_render_add_object(index);
+
+    if (type)
+    {
+        scene_vegetation_add_model(type);
+    }
+    else
+    {
+        scene_render_add_object(index);
+    }
+
     captured = impostor_capture_render() != 0;
 }
 

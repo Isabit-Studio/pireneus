@@ -22,12 +22,29 @@ float4 impostor_box_position(float4 clip)
     return float4(clip.xy, clip.w * 0.5, clip.w);
 }
 
+// Seen from the camera, the box is as deep as the closest that the object may be : what's behind something that's closer
+// than that isn't even looked for. In a forest, that's most of it.
+float impostor_nearest_depth(Frame frame, Instance instance)
+{
+    float3 center = to_world(instance, instance.uv_transform.xyz);
+    float3 x = float3(instance.model[0].x, instance.model[1].x, instance.model[2].x);
+    float3 y = float3(instance.model[0].y, instance.model[1].y, instance.model[2].y);
+    float3 z = float3(instance.model[0].z, instance.model[1].z, instance.model[2].z);
+    float radius = instance.uv_transform.w * sqrt(max(dot(x, x), max(dot(y, y), dot(z, z)))) * 1.2; // the views' depth isn't exact
+    float4 p = float4(center + normalize(frame.view[2].xyz) * radius, 1.0); // toward the eye
+    float depth = dot(frame.view_projection[2], p);
+    float w = dot(frame.view_projection[3], p);
+    return w > 0.0 && depth > 0.0 ? min(depth / w, 0.9999) : 0.0;
+}
+
 [shader("vertex")]
 ImpostorVaryings r3ImpostorVs(uint vertex_id : SV_VertexID, uint instance_id : SV_DrawInstance)
 {
     Frame frame = load_frame();
-    ImpostorVaryings output = impostor_box(load_instance(draw_index(instance_id)), vertex_id, draw_index(instance_id));
-    output.position = impostor_box_position(mul_rows(frame.view_projection, float4(output.world, 1.0)));
+    Instance instance = load_instance(draw_index(instance_id));
+    ImpostorVaryings output = impostor_box(instance, vertex_id, draw_index(instance_id));
+    float4 clip = mul_rows(frame.view_projection, float4(output.world, 1.0));
+    output.position = float4(clip.xy, clip.w * impostor_nearest_depth(frame, instance), clip.w);
     return output;
 }
 

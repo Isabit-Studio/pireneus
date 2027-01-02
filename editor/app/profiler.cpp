@@ -391,6 +391,12 @@ static void draw_details(void)
             stat_row("Culling", "%s", stats_3d.gpu_driven ? "GPU" : "CPU");
             stat_row("Objects drawn", "%d / %d", stats_3d.drawn, stats_3d.objects);
             stat_row("Impostors", "%d", stats_3d.impostors);
+
+            if (stats_3d.crowd_members > 0)
+            {
+                stat_row("Vegetation", "%d (%d impostors), %.2f ms of CPU", stats_3d.crowd_members, stats_3d.crowd_impostors, (double)stats_3d.crowds_cpu_ms);
+            }
+
             stat_row("Objects occluded", "%d", stats_3d.occluded);
             stat_row("Triangles", "%d", stats_3d.triangles);
             stat_row("Sun shadow casters", "%d", stats_3d.shadow_casters);

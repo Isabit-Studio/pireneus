@@ -357,6 +357,14 @@ static const void* collision_data(PhysicsWorld* world, const SceneObject* object
     return added->data;
 }
 
+static const b3HullData* plant_hull(void* context, const char* model)
+{
+    SceneObject object;
+    SDL_zero(object);
+    SDL_snprintf(object.model, sizeof(object.model), "%s", model);
+    return collision_data(context, &object, COLLISION_HULL);
+}
+
 // `collider` : already resolved.
 static void add_shape_3d(PhysicsWorld* world, b3BodyId body, const SceneObject* object, int collider, const b3ShapeDef* def)
 {
@@ -680,7 +688,7 @@ static void create_body_3d(PhysicsWorld* world, int index, PhysicsBody* body, co
     {
         const Terrain* terrain = assets_terrain(object->terrain);
         b3Vec3 scale = { object->scale[0], object->scale[1], object->scale[2] };
-        body->terrain = terrain ? terrain_shapes_create(terrain, body->body3, &shape, scale) : NULL;
+        body->terrain = terrain ? terrain_shapes_create(terrain, body->body3, &shape, scale, plant_hull, world) : NULL;
         return;
     }
 

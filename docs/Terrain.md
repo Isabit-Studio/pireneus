@@ -16,6 +16,7 @@ Digging a hole costs the same in a small terrain and in a large one.
 - [Making one](#making-one)
 - [Sculpting and painting](#sculpting-and-painting)
 - [Layers](#layers)
+- [Vegetation](#vegetation)
 - [Planets](#planets)
 - [In scripts](#in-scripts)
 - [Baked lighting](#baked-lighting)
@@ -50,11 +51,13 @@ the ground it points at:
 | **Flatten** | Brings the ground to the height where the stroke starts, or to its slope (*Along the slope*: roads, ramps) | |
 | **Noise** | Makes it rough | The other way around |
 | **Paint** | Paints the selected layer | Back to Ground |
+| **Sow** | Sows the [vegetation](#vegetation) that's ticked | Erases it |
+| **Erase** | Erases it | Sows it |
 
 | Action | Control |
 | --- | --- |
 | Use the brush | Left click, drag |
-| Smooth, whatever the brush (except Paint) | Ctrl + left click |
+| Smooth, whatever the brush (except Paint, Sow and Erase) | Ctrl + left click |
 | Radius | Ctrl + wheel |
 | Strength | Shift + wheel |
 | Undo, redo (a step per stroke) | Ctrl+Z, Ctrl+Y |
@@ -72,6 +75,53 @@ The ground is made of four layers, blended as they're painted: **Ground**, **Cli
   light and dark areas that hide the repetition.
 - Textures are projected along the three axes: nothing stretches on a cliff, under an island or around a planet.
 - **Cliffs > On every slope**: steep ground shows the Cliff layer, whatever is painted there. It follows the sculpting.
+
+## Vegetation
+
+Trees, rocks, grass: a terrain can hold hundreds of thousands of them. They aren't objects of the scene, and don't count in
+its limit: they belong to the terrain, and are saved in its file.
+
+1. In the Terrain panel, **Vegetation > Add a type...** takes a model of the project. Its density and its trunk are guessed
+   from its size.
+2. **Bake its impostor**: images of it that replace it from afar ([Impostors](Impostors)). Without one, its whole model is
+   drawn up to the horizon.
+3. Paint with the **Sow** brush. The ticked types are sown together. **Sow all** covers the whole terrain with the selected
+   type, **Erase all** takes it away.
+
+The brush fills up to the type's density, then stops: going over the same place again doesn't pile anything up.
+*Strength* is how fast it gets there. Every stroke and every button can be undone.
+
+| Setting | |
+| --- | --- |
+| **Material** | In place of all of the model's own |
+| **Density** | For 100 m2, at most. It's also how close to each other they can be |
+| **Scale** | At random between the two |
+| **Tilt** | Away from upright, at random, at most. They're always turned at random around themselves |
+| **Follow slope** | 0: upright, as trees; 1: flat on the ground, as rocks and grass |
+| **Slopes**, and the four layers | Where it grows |
+| **Into the ground** | How deep it's sunk, for the roots of a tree on a slope |
+| **Casts shadows** | Better without, for grass |
+| **Gone from** | Farther, it isn't drawn at all: for grass |
+| **Impostor from** | *Automatic*: as soon as the images are as sharp as the view |
+| **Collision** | None, a trunk (a capsule), or the model's convex hull, for rocks |
+
+- **Up is the terrain's**: on a planet, trees grow away from its center.
+- **Plants follow the ground** when it's sculpted, by a brush or by a script. Those whose ground is dug away disappear; undoing
+  brings them back.
+- Changing how a type is sown leaves what's already there as it is. Its model, its sinking and how it's drawn change
+  everywhere at once.
+- Distances are for a scale of 1: a tree twice as large is seen twice as far.
+- Games have the plants, their models and their impostors in their pack. There's nothing else to do.
+
+On a Radeon RX 6900 XT at 1920 x 1080, with 40,000 trees (2,760 triangles each), 5,000 rocks and 350,000 tufts of grass on
+1 km2, shadows included, a whole frame takes the GPU:
+
+| View | Deferred+, Vulkan | Deferred+, DirectX 12 | Forward+ (4x MSAA), Vulkan | Forward+ (4x MSAA), DirectX 12 |
+| --- | --- | --- | --- | --- |
+| Among the trees | 5.4 ms | 5.4 ms | 5.8 ms | 6.5 ms |
+| From above, 34,000 in view | 6.2 ms | 6.1 ms | 10.9 ms | 12.2 ms |
+
+Choosing what to draw takes the CPU less than 1 ms.
 
 ## Planets
 
@@ -144,8 +194,11 @@ It's the whole terrain or nothing: what the player stands on is always drawn wit
 | --- | --- |
 | `src/terrain/terrain.h` | The volume: samples, rays, brushes, undo patches. No GPU, no file |
 | `src/terrain/terrain_mesh.h` | A chunk's triangles, for the renderer, the collisions and the baker |
+| `src/terrain/terrain_plants.h` | The vegetation: sowing, erasing, following the ground |
 | `src/scene/scene_terrain` | The chunks on the GPU, their level of detail |
-| `src/physics/physics_terrain` | Their collision shapes |
+| `src/scene/scene_vegetation` | The plants on the GPU, their levels of detail and their impostors |
+| `src/renderer/render3d/render3d_crowd.c` | Crowds: the same mesh, tens of thousands of times |
+| `src/physics/physics_terrain` | Their collision shapes, and the plants' |
 | `src/renderer/shaders/render3d_common.slang` | The layers (`terrain_evaluate()`) |
 | `editor/authoring/terrain/` | The generator, `.terrain` files, the bake |
 | `editor/app/terrain_editor.cpp` | The menu, the panel, the brushes |
@@ -161,6 +214,12 @@ It's the whole terrain or nothing: what the player stands on is always drawn wit
   collision is made again by the next physics step.
 - **Chunks are culled one by one**, as any mesh is. `scene_terrain_set_filter()` leaves some out, for what would stand for
   them from afar.
+- **Plants** are stored by the chunk they stand in, 28 bytes each: a position, a scale, an upright, a turn, a type.
+- **They're drawn as crowds** (`render3d_add_crowd()`). A crowd's members stay in a buffer on the GPU. Each frame, the CPU finds
+  those that each view sees, a chunk at a time then one by one, shadow cascades included. Each list is a single instanced
+  draw, for both pipelines.
+- **Where a level of detail, or the impostor, takes over** is decided plant by plant, with the same pattern of pixels as for
+  objects.
 - **Standalone games** have the same volume in their pack, compressed, and make the meshes when it's loaded.
 
 ## Limits
@@ -168,6 +227,10 @@ It's the whole terrain or nothing: what the player stands on is always drawn wit
 - 8192 chunks at most, empty ones included, and 64 along an axis: with 1 m voxels, 2 km wide. Larger voxels go further.
 - A terrain is entirely in memory: up to 192 KB per chunk the ground goes through. There's no streaming.
 - Details smaller than a voxel can't be sculpted, and a thin wall needs at least two voxels.
+- 16 types of vegetation, and 1,048,576 plants, all types together.
+- Plants have no lightmap: the sun and the probes light them. They don't cast baked shadows, and light doesn't bounce on them.
+- Plants don't move in the wind, and scripts can't sow them nor find which one they hit: a hit is the terrain's.
+- [HLODs](HLOD) and the terrain's own impostor don't include its plants, which are still drawn over them.
 - A terrain's body is static: it can't be dynamic, kinematic, nor a 2D one.
 - Terrains aren't drawn by the 2D render path.
 - Ray traced [realtime GI](3D-Rendering#realtime-gi) sees them with their layers' average colors.

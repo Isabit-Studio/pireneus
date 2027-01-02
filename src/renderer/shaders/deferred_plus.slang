@@ -8,7 +8,9 @@
 #include "impostor_common.slang"
 
 static const uint EMPTY_PIXEL = 0xFFFFFFFFu;
-static const uint PRIMITIVE_BITS = 20u; // the visibility buffer's ID : 12 bits of draw, 20 bits of triangle
+// The visibility buffer's ID : 12 bits of draw, 20 bits of triangle. A crowd's triangles are those of its first member, then
+// of the next one... : it's cut into as many draws as it takes (render3d_crowd.c).
+static const uint PRIMITIVE_BITS = 20u;
 
 // Drawn with the shared r3GeometryVs (render3d.slang).
 struct GeometryVaryings
@@ -18,10 +20,18 @@ struct GeometryVaryings
     nointerpolation uint draw : TEXCOORD1;
 };
 
-// An RGBA8 target holds the 32 bits exactly, as in The Forge.
-float4 pack_visibility(uint draw, uint primitive)
+// How many triangles each member of a crowd has : 1 for impostors, which are found by their pixel alone.
+uint crowd_triangles(uint draw)
 {
-    uint id = (draw << PRIMITIVE_BITS) | (primitive & ((1u << PRIMITIVE_BITS) - 1u));
+    return (draw >> DRAW_BITS) != 0u ? load_instance_alone(draw & DRAW_MASK).textures2.y : 0u;
+}
+
+// An RGBA8 target holds the 32 bits exactly, as in The Forge. `draw` : draw_index()'s ; `triangles` : how many a member of a
+// crowd has.
+float4 pack_visibility(uint draw, uint primitive, uint triangles)
+{
+    primitive += (draw >> DRAW_BITS) * triangles;
+    uint id = ((draw & DRAW_MASK) << PRIMITIVE_BITS) | (primitive & ((1u << PRIMITIVE_BITS) - 1u));
     return float4(float(id & 255u), float((id >> 8u) & 255u), float((id >> 16u) & 255u), float((id >> 24u) & 255u)) / 255.0;
 }
 
@@ -45,7 +55,7 @@ float4 dpVisibilityPs(GeometryVaryings input, uint primitive : SV_PrimitiveID) :
         discard;
     }
 
-    return pack_visibility(input.draw, primitive);
+    return pack_visibility(input.draw, primitive, crowd_triangles(input.draw));
 }
 
 // An impostor : the box around it is only where to look. What's found there has its own depth ; the shading pass finds it
@@ -53,7 +63,7 @@ float4 dpVisibilityPs(GeometryVaryings input, uint primitive : SV_PrimitiveID) :
 struct ImpostorVisibility
 {
     float4 id : SV_Target;
-    float depth : SV_Depth;
+    float depth : SV_DepthGreaterEqual;
 };
 
 [shader("fragment")]
@@ -70,8 +80,8 @@ ImpostorVisibility dpVisibilityImpostorPs(ImpostorVaryings input)
     }
 
     ImpostorVisibility output;
-    output.id = pack_visibility(input.draw, 0u);
-    output.depth = impostor_camera_depth(frame, hit.world);
+    output.id = pack_visibility(input.draw, 0u, 1u);
+    output.depth = max(impostor_camera_depth(frame, hit.world), input.position.z);
     return output;
 }
 
@@ -168,7 +178,14 @@ VisibleSurface visible_surface(Frame frame, uint id, int2 pixel, float2 ndc)
 {
     float3 eye = frame.camera_position.xyz;
     uint primitive = id & ((1u << PRIMITIVE_BITS) - 1u);
-    Instance instance = load_instance(id >> PRIMITIVE_BITS);
+    Instance instance = load_instance_alone(id >> PRIMITIVE_BITS);
+
+    if ((instance.geometry.w & CROWD_FLAG) != 0u)
+    {
+        uint triangles = max(instance.textures2.y, 1u);
+        place_member(instance, primitive / triangles);
+        primitive %= triangles;
+    }
 
     if ((instance.geometry.w & IMPOSTOR_FLAG) != 0u)
     {

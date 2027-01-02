@@ -301,25 +301,14 @@ static void find_model_textures(CompiledModel* model)
     }
 }
 
-static void need_collision(CompiledScene* scene, const SceneObject* object, const char* mesh_name)
+// `mesh` : a level mesh, rather than the model `name`.
+static void add_collision(CompiledScene* scene, const char* name, const EditMesh* mesh, CollisionKind kind)
 {
-    int collider = physics_collider(object);
-
-    // Its scripts may give it a body.
-    if ((object->body_type == SCENE_BODY_NONE && scene_object_script_count(object) == 0) || object->is_2d || object->terrain[0] ||
-        (collider != SCENE_COLLIDER_CONVEX && collider != SCENE_COLLIDER_MESH))
-    {
-        return;
-    }
-
-    CollisionKind kind = collider == SCENE_COLLIDER_CONVEX ? COLLISION_HULL : COLLISION_MESH;
     PakKind entry_kind = kind == COLLISION_HULL ? PAK_COLLISION_HULL : PAK_COLLISION_MESH;
-    const char* name = object->mesh ? mesh_name : object->model;
-    int model = object->mesh ? -1 : find_model(object->model);
+    int model = mesh ? -1 : find_model(name);
 
     if (!pak_writer_has(writer, pak_key(entry_kind, name)))
     {
-        const EditMesh* mesh = object->mesh ? edit_mesh_store_get(object->mesh) : NULL;
         void* cooked = mesh ? collision_cook_edit_mesh(mesh, kind) : model >= 0 && models[model].loaded ? collision_cook_model(&models[model].data, kind) : NULL;
 
         if (!cooked)
@@ -333,6 +322,25 @@ static void need_collision(CompiledScene* scene, const SceneObject* object, cons
     }
 
     depend(scene, entry_kind, name);
+}
+
+static void need_collision(CompiledScene* scene, const SceneObject* object, const char* mesh_name)
+{
+    int collider = physics_collider(object);
+
+    // Its scripts may give it a body.
+    if ((object->body_type == SCENE_BODY_NONE && scene_object_script_count(object) == 0) || object->is_2d || object->terrain[0] ||
+        (collider != SCENE_COLLIDER_CONVEX && collider != SCENE_COLLIDER_MESH))
+    {
+        return;
+    }
+
+    const EditMesh* mesh = object->mesh ? edit_mesh_store_get(object->mesh) : NULL;
+
+    if (mesh || !object->mesh)
+    {
+        add_collision(scene, object->mesh ? mesh_name : object->model, mesh, collider == SCENE_COLLIDER_CONVEX ? COLLISION_HULL : COLLISION_MESH);
+    }
 }
 
 static void need_sprite(CompiledScene* scene, const char* path)
@@ -400,6 +408,34 @@ static void need_tilemap(CompiledScene* scene, const char* path)
     pak_writer_add(writer, PAK_TILEMAP, path, blob.data, blob.size, NULL);
 }
 
+static void need_model(CompiledScene* compiled, const char* path);
+static void need_impostor(CompiledScene* scene, const char* path);
+
+static void need_plant_type(CompiledScene* scene, const TerrainPlantType* type)
+{
+    if (!type->model[0] || find_model(type->model) < 0)
+    {
+        return;
+    }
+
+    need_model(scene, type->model);
+
+    if (type->material[0])
+    {
+        need_surface(scene, type->material);
+    }
+
+    if (type->impostor[0] && project->settings.render_path != RENDER_PATH_2D)
+    {
+        need_impostor(scene, type->impostor);
+    }
+
+    if (type->collision == TERRAIN_PLANT_HULL)
+    {
+        add_collision(scene, type->model, NULL, COLLISION_HULL);
+    }
+}
+
 static void need_terrain(CompiledScene* scene, const char* path)
 {
     depend(scene, PAK_TERRAIN, path);
@@ -434,6 +470,11 @@ static void need_terrain(CompiledScene* scene, const char* path)
         {
             need_surface(scene, terrain->layers[i].material);
         }
+    }
+
+    for (int t = 0; t < TERRAIN_MAX_PLANT_TYPES; t++)
+    {
+        need_plant_type(scene, &terrain->plant_types[t]);
     }
 
     scene->owner = previous;
@@ -1683,6 +1724,19 @@ static int load_scenes(void)
     return 1;
 }
 
+static void find_plant_models(const char* path)
+{
+    const Terrain* terrain = asset_get_terrain(path);
+
+    for (int t = 0; terrain && t < TERRAIN_MAX_PLANT_TYPES; t++)
+    {
+        if (terrain->plant_types[t].model[0])
+        {
+            add_model_path(terrain->plant_types[t].model);
+        }
+    }
+}
+
 static void find_models(void)
 {
     SceneObject object;
@@ -1697,6 +1751,10 @@ static void find_models(void)
             {
                 add_model_path(object.model);
             }
+            else if (object.terrain[0] && !object.mesh)
+            {
+                find_plant_models(object.terrain);
+            }
 
             for (int k = 0; k < scene_object_script_count(&object); k++)
             {
@@ -1709,6 +1767,10 @@ static void find_models(void)
                     {
                         add_model_path(path);
                     }
+                    else if (property->asset == SCRIPT_ASSET_TERRAIN)
+                    {
+                        find_plant_models(path);
+                    }
                 }
             }
         }
@@ -1719,6 +1781,10 @@ static void find_models(void)
         if (!added_files[i].destination[0] && asset_type_for_path(added_files[i].source) == ASSET_MODEL)
         {
             add_model_path(added_files[i].source);
+        }
+        else if (!added_files[i].destination[0] && asset_type_for_path(added_files[i].source) == ASSET_TERRAIN)
+        {
+            find_plant_models(added_files[i].source);
         }
     }
 }

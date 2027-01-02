@@ -109,7 +109,7 @@ int forward_plus_create(void)
         return 1;
     }
 
-    resolve_depth_pipeline = r3_screen_pipeline("r3_resolve_depth_ps", GPU_FORMAT_R32F, GPU_BLEND_NONE);
+    resolve_depth_pipeline = r3_screen_pipeline("r3_resolve_depth_ps", GPU_FORMAT_RG32F, GPU_BLEND_NONE);
     resolve_color_pipeline = r3_screen_pipeline("r3_resolve_color_ps", GPU_FORMAT_RGBA16F, GPU_BLEND_NONE);
 
     if (!create_pipelines(&single, 1) || !resolve_depth_pipeline || !resolve_color_pipeline)
@@ -162,7 +162,7 @@ int forward_plus_create_targets(void)
 
     msaa_color = create_multisampled(GPU_FORMAT_RGBA16F, GPU_USAGE_RENDER_TARGET);
     msaa_depth = create_multisampled(GPU_FORMAT_D32, GPU_USAGE_DEPTH_TARGET);
-    resolved_depth = r3_create_target(r3.width, r3.height, GPU_FORMAT_R32F, GPU_USAGE_RENDER_TARGET);
+    resolved_depth = r3_create_target(r3.width, r3.height, GPU_FORMAT_RG32F, GPU_USAGE_RENDER_TARGET);
     r3.scene_depth = resolved_depth;
 
     return msaa_color && msaa_depth && resolved_depth && create_pipelines(&multisampled, r3.msaa_samples);
@@ -189,10 +189,9 @@ static void draw_visible(R3PassConstants* constants, R3View view, GpuPipeline* o
         if (r3.gpu_driven)
         {
             r3_culling_draw(constants, view, (R3DrawKind)kind);
-            continue;
         }
 
-        for (int i = 0; i < r3.draw_count; i++)
+        for (int i = 0; i < r3.draw_count && !r3.gpu_driven; i++)
         {
             if (r3.in_view[i] && (int)r3_draw_kind(i) == kind)
             {
@@ -200,6 +199,12 @@ static void draw_visible(R3PassConstants* constants, R3View view, GpuPipeline* o
                 gpu_push_constants(constants, sizeof(*constants));
                 gpu_draw_indexed(r3.draws[i].mesh, r3.draws[i].first_index, r3.draws[i].index_count);
             }
+        }
+
+        // Whole at once : they aren't culled by what hides them.
+        if (view == R3_VIEW_CAMERA)
+        {
+            r3_crowds_draw(constants, (R3DrawKind)kind);
         }
     }
 }
@@ -259,6 +264,7 @@ void forward_plus_lighting(R3PassConstants* constants)
     pass.color_count = 1;
     pass.depth = msaa ? msaa_depth : r3.depth_target;
     pass.depth_load = GPU_LOAD_KEEP;
+    constants->inputs[0] = msaa ? gpu_texture_index(resolved_depth) : R3_NO_TEXTURE; // for the impostors : what hides them
 
     gpu_begin_pass(&pass);
     draw_visible(constants, R3_VIEW_CAMERA, shading, shading, impostors);

@@ -2512,6 +2512,7 @@ static DXGI_FORMAT to_dxgi_format(GpuFormat format)
     case GPU_FORMAT_RG16F: return DXGI_FORMAT_R16G16_FLOAT;
     case GPU_FORMAT_R16F: return DXGI_FORMAT_R16_FLOAT;
     case GPU_FORMAT_R32F: return DXGI_FORMAT_R32_FLOAT;
+    case GPU_FORMAT_RG32F: return DXGI_FORMAT_R32G32_FLOAT;
     case GPU_FORMAT_R8: return DXGI_FORMAT_R8_UNORM;
     case GPU_FORMAT_D32: return DXGI_FORMAT_D32_FLOAT;
     case GPU_FORMAT_BC1: return DXGI_FORMAT_BC1_UNORM;
@@ -3333,10 +3334,10 @@ void dx12_gpu_draw(int vertex_count)
     ID3D12GraphicsCommandList_DrawInstanced(command_list, (UINT)vertex_count, 1, 0, 0);
 }
 
-void dx12_gpu_draw_indexed(Mesh* mesh, int first_index, int index_count)
+void dx12_gpu_draw_indexed_instanced(Mesh* mesh, int first_index, int index_count, int instance_count)
 {
     ID3D12GraphicsCommandList_IASetIndexBuffer(command_list, &mesh->index_view);
-    ID3D12GraphicsCommandList_DrawIndexedInstanced(command_list, (UINT)index_count, 1, (UINT)first_index, 0, 0);
+    ID3D12GraphicsCommandList_DrawIndexedInstanced(command_list, (UINT)index_count, (UINT)instance_count, (UINT)first_index, 0, 0);
 }
 
 static void uav_barrier(ID3D12GraphicsCommandList* list, ID3D12Resource* resource)
@@ -3913,7 +3914,7 @@ static const RendererBackend dx12_backend = {
     .gpu_push_constants = dx12_gpu_push_constants,
     .gpu_set_viewport = dx12_gpu_set_viewport,
     .gpu_draw = dx12_gpu_draw,
-    .gpu_draw_indexed = dx12_gpu_draw_indexed,
+    .gpu_draw_indexed_instanced = dx12_gpu_draw_indexed_instanced,
     .gpu_raytracing_supported = dx12_gpu_raytracing_supported,
     .gpu_format_supported = dx12_gpu_format_supported,
     .gpu_build_ray_scene = dx12_gpu_build_ray_scene,

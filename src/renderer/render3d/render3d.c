@@ -20,7 +20,9 @@ R3State r3;
 const R3DebugHooks* r3_debug_hooks;
 
 SDL_COMPILE_TIME_ASSERT(instance_size, sizeof(R3Instance) == 240);
-// FRAME_SHADOW_MATRICES_OFFSET in render3d_common.slang.
+// CROWD_MEMBER_SIZE, FRAME_CAMERA_OFFSET and FRAME_SHADOW_MATRICES_OFFSET in render3d_common.slang.
+SDL_COMPILE_TIME_ASSERT(crowd_member_size, sizeof(Render3DCrowdMember) == 24);
+SDL_COMPILE_TIME_ASSERT(frame_camera, offsetof(R3Frame, camera_position) == 256);
 SDL_COMPILE_TIME_ASSERT(frame_shadow_matrices, offsetof(R3Frame, shadow_view_projection) == 528);
 
 static int created;
@@ -69,6 +71,8 @@ static float sun_color[3];
 static Render3DProbeVolume probe_volume;
 static int has_probe_volume;
 static Render3DStats stats; // the GPU-driven path's come from the GPU
+static int crowd_triangles; // but for these
+static int crowd_casters;
 
 void render3d_default_quality(Render3DQuality* out_quality)
 {
@@ -404,6 +408,7 @@ void render3d_destroy(void)
     r3_gi_destroy();
     r3_culling_destroy();
     r3_skinning_destroy();
+    r3_crowds_destroy();
 
     if (r3_debug_hooks)
     {
@@ -469,6 +474,7 @@ void render3d_begin(const Render3DCamera* new_camera)
     r3.draw_count = 0;
     r3.light_count = 0;
     r3.reflection_probe_count = 0;
+    r3_crowds_begin();
 }
 
 void render3d_add_reflection_probe(const Render3DReflectionProbe* probe)
@@ -506,6 +512,8 @@ void render3d_get_stats(Render3DStats* out_stats)
     if (stats.gpu_driven)
     {
         r3_culling_stats(out_stats);
+        out_stats->triangles += crowd_triangles;
+        out_stats->shadow_casters += crowd_casters;
     }
 }
 
@@ -532,17 +540,8 @@ void render3d_set_probe_volume(const Render3DProbeVolume* volume)
     }
 }
 
-void render3d_add(Mesh* mesh, int first_index, int index_count, const float model[16], const float bounds[6], const PbrMaterial* material,
-    const Render3DDrawOptions* options)
+void r3_fill_matrices(R3Instance* instance, const float model[16])
 {
-    if (r3.draw_count == R3_MAX_DRAWS || !mesh || index_count <= 0)
-    {
-        return;
-    }
-
-    R3Instance* instance = &r3.instances[r3.draw_count];
-    R3Draw* draw = &r3.draws[r3.draw_count];
-
     SDL_memcpy(instance->model, model, sizeof(instance->model));
 
     // Normals transform by the inverse transpose of the upper 3x3 (cofactors : normalized in the shader).
@@ -563,14 +562,12 @@ void render3d_add(Mesh* mesh, int first_index, int index_count, const float mode
     {
         instance->normal_matrix[n] = cofactors[n] * sign;
     }
+}
 
-    instance->geometry[0] = gpu_mesh_vertices_index(mesh);
-    instance->geometry[1] = gpu_mesh_indices_index(mesh);
-    instance->geometry[2] = (uint32_t)first_index;
+void r3_fill_material(R3Instance* instance, const PbrMaterial* material)
+{
     instance->geometry[3] = (material->alpha_cutoff > 0.0f ? R3_FLAG_MASKED : 0u) | (material->ignore_vertex_color ? R3_FLAG_IGNORE_VERTEX_COLOR : 0u) |
-        (material->normal_y_down ? R3_FLAG_NORMAL_Y_DOWN : 0u) | (material->terrain_layers ? R3_FLAG_TERRAIN : 0u) |
-        (options && options->has_skirts ? R3_FLAG_SKIRTS : 0u) |
-        ((uint32_t)(SDL_clamp(options ? options->fade : 0.0f, 0.0f, 1.0f) * 255.0f) << R3_FLAG_FADE_SHIFT);
+        (material->normal_y_down ? R3_FLAG_NORMAL_Y_DOWN : 0u) | (material->terrain_layers ? R3_FLAG_TERRAIN : 0u);
 
     SDL_memcpy(instance->base_color, material->base_color, sizeof(instance->base_color));
     SDL_memcpy(instance->emissive, material->emissive, sizeof(float) * 3);
@@ -591,9 +588,29 @@ void render3d_add(Mesh* mesh, int first_index, int index_count, const float mode
     instance->uv_transform[1] = material->uv_scale[1];
     instance->uv_transform[2] = material->uv_offset[0];
     instance->uv_transform[3] = material->uv_offset[1];
+    SDL_zeroa(instance->lightmap);
+}
+
+void render3d_add(Mesh* mesh, int first_index, int index_count, const float model[16], const float bounds[6], const PbrMaterial* material,
+    const Render3DDrawOptions* options)
+{
+    if (r3.draw_count == R3_MAX_DRAWS || !mesh || index_count <= 0)
+    {
+        return;
+    }
+
+    R3Instance* instance = &r3.instances[r3.draw_count];
+    R3Draw* draw = &r3.draws[r3.draw_count];
+
+    r3_fill_matrices(instance, model);
+    r3_fill_material(instance, material);
+    instance->geometry[0] = gpu_mesh_vertices_index(mesh);
+    instance->geometry[1] = gpu_mesh_indices_index(mesh);
+    instance->geometry[2] = (uint32_t)first_index;
+    instance->geometry[3] |= (options && options->has_skirts ? R3_FLAG_SKIRTS : 0u) |
+        ((uint32_t)(SDL_clamp(options ? options->fade : 0.0f, 0.0f, 1.0f) * 255.0f) << R3_FLAG_FADE_SHIFT);
 
     const Render3DLightmap* lightmap = options ? options->lightmap : NULL;
-    SDL_zeroa(instance->lightmap);
 
     if (lightmap && lightmap->texture && lightmap->uvs)
     {
@@ -640,7 +657,8 @@ void render3d_add(Mesh* mesh, int first_index, int index_count, const float mode
     r3.draw_count++;
 }
 
-void render3d_add_impostor(const Render3DImpostor* impostor, const float model[16], const Render3DDrawOptions* options)
+// Mirrored by load_impostor() in impostor_common.slang.
+void r3_fill_impostor(R3Instance* instance, const Render3DImpostor* impostor)
 {
     PbrMaterial material;
     render3d_default_material(&material);
@@ -654,6 +672,19 @@ void render3d_add_impostor(const Render3DImpostor* impostor, const float model[1
     {
         material.emissive[c] = impostor->emissive_scale;
     }
+
+    r3_fill_material(instance, &material);
+    instance->geometry[3] |= R3_FLAG_IMPOSTOR;
+    instance->textures2[2] = (uint32_t)impostor->frames | ((uint32_t)impostor->frame_size << 8) | (impostor->from_above ? 1u << 31 : 0u);
+    instance->textures2[3] = texture_index(impostor->light);
+    SDL_memcpy(instance->uv_transform, impostor->center, sizeof(float) * 3);
+    instance->uv_transform[3] = impostor->radius;
+}
+
+void render3d_add_impostor(const Render3DImpostor* impostor, const float model[16], const Render3DDrawOptions* options)
+{
+    PbrMaterial material;
+    render3d_default_material(&material);
 
     Render3DDrawOptions own;
     SDL_zero(own);
@@ -669,26 +700,28 @@ void render3d_add_impostor(const Render3DImpostor* impostor, const float model[1
         return;
     }
 
-    // Mirrored by load_impostor() in impostor_common.slang.
     R3Instance* instance = &r3.instances[index];
-    instance->geometry[3] |= R3_FLAG_IMPOSTOR | R3_FLAG_FADE_SECOND;
-    instance->textures2[2] = (uint32_t)impostor->frames | ((uint32_t)impostor->frame_size << 8) | (impostor->from_above ? 1u << 31 : 0u);
-    instance->textures2[3] = texture_index(impostor->light);
-    SDL_memcpy(instance->uv_transform, impostor->center, sizeof(float) * 3);
-    instance->uv_transform[3] = impostor->radius;
+    uint32_t flags = instance->geometry[3];
+    r3_fill_impostor(instance, impostor);
+    instance->geometry[3] |= flags | R3_FLAG_FADE_SECOND;
     instance->lightmap[3] = own.static_shadows ? 1u : 0u;
 }
 
-R3DrawKind r3_draw_kind(int draw)
+R3DrawKind r3_instance_kind(const R3Instance* instance)
 {
-    uint32_t flags = r3.instances[draw].geometry[3];
+    uint32_t flags = instance->geometry[3];
 
     if (flags & R3_FLAG_IMPOSTOR)
     {
         return R3_IMPOSTOR;
     }
 
-    return ((flags & R3_FLAG_MASKED) && r3.instances[draw].textures[0] != R3_NO_TEXTURE) || (flags & R3_FLAG_FADE_MASK) ? R3_MASKED : R3_OPAQUE;
+    return ((flags & R3_FLAG_MASKED) && instance->textures[0] != R3_NO_TEXTURE) || (flags & R3_FLAG_FADE_MASK) ? R3_MASKED : R3_OPAQUE;
+}
+
+R3DrawKind r3_draw_kind(int draw)
+{
+    return r3_instance_kind(&r3.instances[draw]);
 }
 
 static int ensure_targets(int width, int height, int window_width, int window_height)
@@ -797,7 +830,7 @@ static void compute_cascades(Cascade* cascades, int count, const Mat4* inverse_v
     Vec3 up = vec3_cross(right, forward);
 
     // How far casters extend toward the sun, to keep them all inside each cascade's depth range.
-    float caster_top = -1e30f;
+    float caster_top = r3_crowds_top(to_sun);
 
     for (int i = 0; i < r3.draw_count; i++)
     {
@@ -1180,10 +1213,9 @@ static void render_shadows(R3PassConstants* constants, const Cascade* cascades, 
             if (r3.gpu_driven)
             {
                 r3_culling_draw(constants, (R3View)(R3_VIEW_CASCADE_0 + c), (R3DrawKind)kind);
-                continue;
             }
 
-            for (int i = 0; i < r3.draw_count; i++)
+            for (int i = 0; i < r3.draw_count && !r3.gpu_driven; i++)
             {
                 if ((int)r3_draw_kind(i) == kind && r3_sun_caster(&r3.draws[i]) && draw_in_cascade(&r3.draws[i], &cascades[c]))
                 {
@@ -1193,6 +1225,10 @@ static void render_shadows(R3PassConstants* constants, const Cascade* cascades, 
                     stats.shadow_casters++;
                 }
             }
+
+            int casters = r3_crowds_draw_cascade(constants, c, (R3DrawKind)kind);
+            stats.shadow_casters += casters;
+            crowd_casters += casters;
         }
 
         gpu_end_pass();
@@ -1384,9 +1420,8 @@ static void render_frame(int width, int height)
     int overlay = r3_debug_hooks && r3_debug_hooks->prepare();
 
     GpuFrameAllocation frame_memory = gpu_frame_alloc(sizeof(R3Frame));
-    GpuFrameAllocation instance_memory = gpu_frame_alloc(sizeof(R3Instance) * (size_t)SDL_max(1, r3.draw_count));
 
-    if (!frame_memory.mapped || !instance_memory.mapped)
+    if (!frame_memory.mapped)
     {
         printf("Out of frame memory : skipping the 3D passes.\n");
         return;
@@ -1495,7 +1530,7 @@ static void render_frame(int width, int height)
 
     // With the sun's static shadows baked, the cascades only hold what moves (and what the bake leaves to
     // them) : with nothing of the sort, no cascade is drawn or read at all.
-    int cascade_count = 0;
+    int cascade_count = r3_crowds_cast_shadows() ? r3.quality.shadow_cascades : 0;
 
     for (int i = 0; i < r3.draw_count && cascade_count == 0; i++)
     {
@@ -1530,8 +1565,22 @@ static void render_frame(int width, int height)
         stats.triangles += r3.in_view[i] ? r3.draws[i].index_count / 3 : 0;
     }
 
+    int triangles = stats.triangles;
     r3_skinning_prepare(&stats);
-    SDL_memcpy(instance_memory.mapped, r3.instances, sizeof(R3Instance) * (size_t)r3.draw_count);
+    r3_crowds_prepare(&view_projection, planes, cascade_count, &stats);
+    crowd_triangles = stats.triangles - triangles;
+    crowd_casters = 0;
+
+    size_t instances_size = sizeof(R3Instance) * (size_t)(r3.draw_count + r3.crowd_draw_count);
+    GpuFrameAllocation instance_memory = gpu_frame_alloc(SDL_max(instances_size, sizeof(R3Instance)));
+
+    if (!instance_memory.mapped)
+    {
+        printf("Out of frame memory : skipping the 3D passes.\n");
+        return;
+    }
+
+    SDL_memcpy(instance_memory.mapped, r3.instances, instances_size);
 
     R3PassConstants constants;
     SDL_zero(constants);

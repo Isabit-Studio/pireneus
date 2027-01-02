@@ -44,6 +44,11 @@ void scene_detail_want_terrain(const Terrain* terrain, const float* matrix);
 // The one to draw, among those that are there.
 const DetailLevel* scene_detail_level(const MeshDetail* detail, int part, const float* matrix, const float* bounds);
 
+// The same the other way around, for crowds (render3d.h) : the finest level that's there, and from how far a level with that
+// error is enough, for something that goes `reach` meters around where it is.
+int scene_detail_finest(const MeshDetail* detail, int part);
+float scene_detail_distance(float error, float reach, const float* matrix);
+
 #ifdef __cplusplus
 }
 #endif

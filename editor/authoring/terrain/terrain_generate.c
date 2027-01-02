@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 #include "jobs/jobs.h"
+#include "terrain/terrain_plants.h"
 
 #define CELLS TERRAIN_CHUNK_CELLS
 #define GRID (CELLS + 1) // one more on each axis, to know how fast the distance changes
@@ -463,5 +464,6 @@ Terrain* terrain_regenerate(const Terrain* from, const TerrainGeneration* genera
     terrain->lod_distance = from->lod_distance;
     terrain->gravity = from->gravity;
     terrain->gravity_radius = from->gravity_radius;
+    terrain_take_plants(terrain, from);
     return terrain;
 }

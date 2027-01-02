@@ -63,7 +63,7 @@ typedef struct
     void (*gpu_set_viewport)(int, int, int, int);
     void (*gpu_push_constants)(const void*, int);
     void (*gpu_draw)(int);
-    void (*gpu_draw_indexed)(Mesh*, int, int);
+    void (*gpu_draw_indexed_instanced)(Mesh*, int, int, int);
     int (*gpu_raytracing_supported)(void);
     int (*gpu_format_supported)(GpuFormat format);
     uint32_t (*gpu_build_ray_scene)(const GpuRayInstance*, int);

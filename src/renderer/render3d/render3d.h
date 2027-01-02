@@ -268,6 +268,55 @@ typedef struct
 // `options` : its lightmap and its skin are ignored. Realtime GI lights it, but its rays don't see it.
 void render3d_add_impostor(const Render3DImpostor* impostor, const float model[16], const Render3DDrawOptions* options);
 
+// --- Crowds ---------------------------------------------------------------------------------------------
+// The same object, tens of thousands of times : a forest, a meadow. Each of its members is a few bytes in a buffer that stays
+// as it is from frame to frame ; what the camera sees of them is found at each frame, and drawn in a few calls. They're lit
+// like what has no lightmap ; realtime GI lights them, but its rays don't see them.
+
+// Where a member is, in the crowd's space. In a gpu_create_buffer(), one after the other.
+typedef struct
+{
+    float position[3];
+    float scale;
+    int16_t rotation[4];     // a quaternion (x, y, z, w) : 32767 for 1
+} Render3DCrowdMember;
+
+// Members next to each other, that are culled together first.
+typedef struct
+{
+    const Render3DCrowdMember* members;
+    const float* spheres;    // 4 floats each : around the member, center and radius, in the crowd's space
+    int first;               // of them in the buffer
+    int count;
+    float sphere[4];         // around all of them
+    float scale[2];          // the smallest and the largest
+} Render3DCrowdGroup;
+
+typedef struct
+{
+    GpuBuffer* members;
+    const Render3DCrowdGroup* groups;
+    int group_count;
+} Render3DCrowd;
+
+// How far from the camera members are drawn : they appear from appear[0] to appear[1], and leave from leave[0] to leave[1],
+// as Render3DDrawOptions::fade does ; something else that leaves over the same distances may take their place. Meters, for a
+// scale of 1 : twice as far for those that are twice as large.
+typedef struct
+{
+    float appear[2];
+    float leave[2];
+} Render3DCrowdRange;
+
+#define RENDER3D_ALWAYS { { -2.0f, -1.0f }, { 1e30f, 2e30f } }
+
+// Like render3d_add() : `model` is the crowd's matrix. What `crowd` points at has to stay as it is until render3d_render().
+// Of the options, only no_shadows counts.
+void render3d_add_crowd(Mesh* mesh, int first_index, int index_count, const float model[16], const PbrMaterial* material, const Render3DCrowd* crowd,
+    const Render3DCrowdRange* range, const Render3DDrawOptions* options);
+void render3d_add_impostor_crowd(const Render3DImpostor* impostor, const float model[16], const Render3DCrowd* crowd, const Render3DCrowdRange* range,
+    const Render3DDrawOptions* options);
+
 // The baked probe volume (bake/bake.h's layout, in one GPU buffer) : the diffuse light of everything
 // that has no lightmap. NULL : none, the environment's light instead.
 typedef struct
@@ -321,6 +370,9 @@ typedef struct
     int occluded;            // in the camera's view, but hidden : skipped by the GPU occlusion culling
     int triangles;           // of the drawn ones
     int shadow_casters;      // drawn into the sun's cascades, one count per cascade
+    int crowd_members;       // drawn from the camera, not counted above : their triangles are
+    int crowd_impostors;     // of them
+    float crowds_cpu_ms;     // what finding them took
     int skinned_objects;     // animated ones, and their vertices
     int skinned_vertices;
     int skinned_on_gpu;

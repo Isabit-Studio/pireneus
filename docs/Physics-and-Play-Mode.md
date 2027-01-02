@@ -27,6 +27,7 @@ contacts.
   - a dynamic one gets its convex hull.
 - **[Terrains](Terrain)**: always static, one triangle mesh per chunk, made again when it's sculpted. Planets pull the dynamic
   bodies around them in place of the world's gravity: `physics_gravity_at()`.
+  Their [vegetation](Terrain#vegetation) can collide too: a trunk or a hull per plant, chosen by type.
 - **Cooked geometry**: hulls and triangle meshes come from `asset_get_collision()`. The editor cooks them
   (`editor/authoring/physics/collision_cook.c`); a game's pack already has them. A hull has 44 vertices at most: Box3D
   numbers its half-edges on 8 bits.

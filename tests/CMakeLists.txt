@@ -13,3 +13,8 @@ add_executable(pireneus-streaming-test streaming_test.c)
 target_link_libraries(pireneus-streaming-test PRIVATE pireneus_authoring)
 pireneus_program(pireneus-streaming-test)
 add_test(NAME streaming COMMAND pireneus-streaming-test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+add_executable(pireneus-vegetation-test vegetation_test.c)
+target_link_libraries(pireneus-vegetation-test PRIVATE pireneus_authoring)
+pireneus_program(pireneus-vegetation-test)
+add_test(NAME vegetation COMMAND pireneus-vegetation-test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})

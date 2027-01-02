@@ -289,10 +289,11 @@ Surface impostor_surface(Instance instance, ImpostorHit hit, float2 pixel)
 
 // --- The passes' ------------------------------------------------------------------------------------------
 
-// From the box's vertex shaders (impostor.slang).
+// From the box's vertex shaders (impostor.slang). Centroid : what Direct3D wants of a shader that only writes depths further
+// than its triangle's (SV_DepthGreaterEqual).
 struct ImpostorVaryings
 {
-    float4 position : SV_Position;
+    centroid float4 position : SV_Position;
     float3 world : TEXCOORD0;
     nointerpolation uint draw : TEXCOORD1;
 };

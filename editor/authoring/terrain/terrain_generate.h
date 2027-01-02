@@ -18,7 +18,8 @@ int terrain_generation_chunks(int kind, float voxel_size, const TerrainGeneratio
 // NULL if it's too large, or there's no memory left.
 Terrain* terrain_generate(int kind, float voxel_size, const TerrainGeneration* generation);
 
-// The same, in place of what was sculpted and painted : its layers and its other settings stay.
+// The same, in place of what was sculpted and painted : its layers, its other settings and its plants
+// stay, on the new ground.
 Terrain* terrain_regenerate(const Terrain* from, const TerrainGeneration* generation);
 
 #ifdef __cplusplus

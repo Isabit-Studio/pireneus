@@ -49,7 +49,7 @@ table of functions (`AssetSource`) with two implementations:
 | `platforms` | Platform abstraction. Window and event loop (`platforms_window.h`), keyboard by scancode (`platforms_input.h`), user folders (`platforms_paths.h`). SDL3 (`sdl/`) and UWP (`uwp/`) implementations, and what macOS needs beyond SDL (`apple/`). |
 | `renderer` | The RHI (`renderer.h`) and its dispatch to the backends (`renderer.c`, `renderer_backend.h`). The `vulkan/`, `dx12/` and `metal/` backends, the bindless GPU layer (`gpu.h`), the sprite batch, the Slang shaders, the 2D renderer (`render2d/`) and the 3D renderer, Forward+ and Deferred+ (`render3d/`). |
 | `assets` | What a path refers to (`assets.h`), packs (`pak.h`), materials. |
-| `scene` | Scenes and everything done with one: its data (`scene.h`), camera (`scene_view`), drawing (`scene_render`), baked lighting (`scene_lighting`), what's drawn from afar (`scene_hlod`), how closely things are seen (`scene_detail`), tilemaps (`scene_tilemap`), terrains (`scene_terrain`), impostors (`scene_impostor`), animations (`scene_animation`), playing it (`scene_runtime`), and loading it around the players (`scene_streaming`). |
+| `scene` | Scenes and everything done with one: its data (`scene.h`), camera (`scene_view`), drawing (`scene_render`), baked lighting (`scene_lighting`), what's drawn from afar (`scene_hlod`), how closely things are seen (`scene_detail`), tilemaps (`scene_tilemap`), terrains (`scene_terrain`) and their vegetation (`scene_vegetation`), impostors (`scene_impostor`), animations (`scene_animation`), playing it (`scene_runtime`), and loading it around the players (`scene_streaming`). |
 | `world` | The grid of a [partitioned world](World-Partition): its cells, and which ones are wanted. |
 | `hlod` | The [HLODs](HLOD) of a scene, as they're stored, and which ones to draw. |
 | `streaming` | [Asset streaming](Asset-Streaming): which mips and levels of detail are in video memory. |
@@ -59,7 +59,7 @@ table of functions (`AssetSource`) with two implementations:
 | `script` | [Scripts](Scripting): the API (`pireneus_script.h`), the classes there are, those of the scene being played, and the engine's own (`builtin/`). |
 | `audio` | Clips, 2D and 3D voices, buses. |
 | `tiled` | Tile maps in memory, and their culled drawing. |
-| `terrain` | [Terrains](Terrain): their volume, its brushes, its meshes. |
+| `terrain` | [Terrains](Terrain): their volume, its brushes, its meshes, its plants. |
 | `impostor` | [Impostors](Impostors): their format, their textures on the GPU. |
 | `project` | `ProjectSettings`: what a game is configured with. |
 | `jobs` | A thread pool for work done every frame. |

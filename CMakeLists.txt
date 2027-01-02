@@ -68,6 +68,7 @@ add_library(pireneus STATIC
     src/renderer/render3d/deferred_plus.c
     src/renderer/render3d/render3d_lights.c
     src/renderer/render3d/render3d_gi.c
+    src/renderer/render3d/render3d_crowd.c
     src/renderer/render3d/render3d_culling.c
     src/renderer/render3d/render3d_skinning.c
     src/renderer/render3d/environment.c
@@ -89,6 +90,7 @@ add_library(pireneus STATIC
     src/scene/scene_hlod.c
     src/scene/scene_detail.c
     src/scene/scene_tilemap.c
+    src/scene/scene_vegetation.c
     src/scene/scene_terrain.c
     src/scene/scene_impostor.c
     src/scene/scene_runtime.c
@@ -102,6 +104,7 @@ add_library(pireneus STATIC
     src/streaming/stream_plan.c
     src/terrain/terrain.c
     src/terrain/terrain_mesh.c
+    src/terrain/terrain_plants.c
     src/world/world_partition.c
     src/tiled/tiled_map.c
     src/tiled/tiled_map_render.c

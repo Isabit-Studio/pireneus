@@ -64,7 +64,7 @@ static const uint NO_TEXTURE = 0xFFFFFFFFu;
 [vk::push_constant]
 cbuffer Push
 {
-    uint4 ids;      // x : frame buffer ; y : frame data offset ; z : instances offset ; w : draw index
+    uint4 ids;      // x : frame buffer ; y : frame data offset ; z : instances offset ; w : draw index, and CROWD_DRAW
     uint4 inputs;   // the pass's textures
     float4 params;
     float4 params2;
@@ -80,9 +80,16 @@ cbuffer Push
 #define SV_DrawInstance SV_VulkanInstanceID
 #endif
 
+//
+// A crowd (render3d_crowd.c) : all of its members are instances of a single draw. Above the draw's own bits, this is which
+// one : its place in the list that this pass draws.
+static const uint CROWD_DRAW = 0x80000000u;
+static const uint DRAW_BITS = 12u;
+static const uint DRAW_MASK = (1u << DRAW_BITS) - 1u;
+
 uint draw_index(uint instance)
 {
-    return ids.w + instance;
+    return (ids.w & CROWD_DRAW) != 0u ? (ids.w & DRAW_MASK) | (instance << DRAW_BITS) : ids.w + instance;
 }
 
 // Mirrors Render3DFrame in render3d_internal.h, field for field.
@@ -137,7 +144,8 @@ struct Instance
     float4 normal_matrix[3];
     uint4 geometry;      // x : vertices ; y : indices ; z : first index ; w : flags (1 = alpha masked, 2 = no vertex colors,
                          // 4 = normal Y down, 8 = a terrain : its vertex colors are its layers' weights, 16 = an impostor :
-                         // see impostor_common.slang for its fields, 32 and bits 8 to 15 : see faded_out())
+                         // see impostor_common.slang for its fields, 32 and bits 8 to 15 : see faded_out(),
+                         // 128 = a crowd : see place_member())
     float4 base_color;
     float4 emissive;     // w : metallic
     float4 surface;      // x : roughness ; y : normal scale ; z : occlusion strength ; w : alpha cutoff
@@ -219,9 +227,74 @@ float4 frame_shadow_row(uint row)
     return asfloat(g_buffers[ids.x].Load4(ids.y + FRAME_SHADOW_MATRICES_OFFSET + row * 16u));
 }
 
+// Frame.camera_position, alone (render3d.c checks where it is).
+static const uint FRAME_CAMERA_OFFSET = 256u;
+
+static const uint IMPOSTOR_FLAG = 16u;
+static const uint FADE_SECOND_FLAG = 32u;
+static const uint CROWD_FLAG = 128u;
+static const uint CROWD_MEMBER_SIZE = 24u;
+
+float crowd_rotation(uint bits)
+{
+    return float(int(bits << 16) >> 16) / 32767.0;
+}
+
+// Makes a crowd's instance that of one of its members (Render3DCrowdMember) : where it is, and how much it has faded at that
+// distance. In a crowd's instance, lightmap.x is the members' buffer ; y the list that the camera sees, in the frame's
+// buffer : params2.x is the pass's own, if it has one. lightmap_transform : from where to where it appears, then leaves ;
+// what's twice as large does twice as far.
+void place_member(inout Instance instance, uint place)
+{
+    uint list = asuint(params2.x) != 0u ? asuint(params2.x) : instance.lightmap.y;
+    uint member = g_buffers[NonUniformResourceIndex(ids.x)].Load(list + place * 4u) * CROWD_MEMBER_SIZE;
+    float4 placed = asfloat(g_buffers[NonUniformResourceIndex(instance.lightmap.x)].Load4(member));
+    uint2 bits = g_buffers[NonUniformResourceIndex(instance.lightmap.x)].Load2(member + 16u);
+    float4 q = normalize(float4(crowd_rotation(bits.x), crowd_rotation(bits.x >> 16), crowd_rotation(bits.y), crowd_rotation(bits.y >> 16)));
+
+    float3 x = float3(1.0 - 2.0 * (q.y * q.y + q.z * q.z), 2.0 * (q.x * q.y + q.z * q.w), 2.0 * (q.x * q.z - q.y * q.w));
+    float3 y = float3(2.0 * (q.x * q.y - q.z * q.w), 1.0 - 2.0 * (q.x * q.x + q.z * q.z), 2.0 * (q.y * q.z + q.x * q.w));
+    float3 z = float3(2.0 * (q.x * q.z + q.y * q.w), 2.0 * (q.y * q.z - q.x * q.w), 1.0 - 2.0 * (q.x * q.x + q.y * q.y));
+    float3 world;
+
+    for (int row = 0; row < 3; row++)
+    {
+        float4 m = instance.model[row];
+        float3 n = instance.normal_matrix[row].xyz;
+        world[row] = dot(m.xyz, placed.xyz) + m.w;
+        instance.model[row] = float4(float3(dot(m.xyz, x), dot(m.xyz, y), dot(m.xyz, z)) * placed.w, world[row]);
+        instance.normal_matrix[row] = float4(dot(n, x), dot(n, y), dot(n, z), 0.0);
+    }
+
+    float3 eye = asfloat(g_buffers[NonUniformResourceIndex(ids.x)].Load3(ids.y + FRAME_CAMERA_OFFSET));
+    float away = distance(world, eye) / placed.w;
+    float4 range = instance.lightmap_transform;
+    bool appearing = away < range.y;
+    float2 from = appearing ? range.xy : range.zw;
+    float fade = saturate((away - from.x) / (from.y - from.x)) * 255.0;
+
+    // Never nothing : that would be a whole one.
+    instance.geometry.w |= appearing ? (uint(max(fade, 1.0)) << 8) | FADE_SECOND_FLAG : uint(fade) << 8;
+    instance.lightmap = uint4(0u, 0u, 0u, 0u);
+    instance.textures2.y = 0u;
+}
+
+Instance load_instance_alone(uint draw)
+{
+    return g_buffers[NonUniformResourceIndex(ids.x)].Load<Instance>(ids.z + draw * INSTANCE_SIZE);
+}
+
+// `index` : draw_index()'s.
 Instance load_instance(uint index)
 {
-    return g_buffers[NonUniformResourceIndex(ids.x)].Load<Instance>(ids.z + index * INSTANCE_SIZE);
+    Instance instance = load_instance_alone(index & DRAW_MASK);
+
+    if ((instance.geometry.w & CROWD_FLAG) != 0u)
+    {
+        place_member(instance, index >> DRAW_BITS);
+    }
+
+    return instance;
 }
 
 float4 mul_rows(float4 m[4], float4 v)
@@ -295,9 +368,6 @@ float frame_noise(Frame frame, float2 pixel)
 
 // Two things that stand for each other share the pixels while one fades into the other : some are left out of the first
 // (bits 8 to 15 : how many, of 255), and only those are drawn of the second (flag 32).
-static const uint IMPOSTOR_FLAG = 16u;
-static const uint FADE_SECOND_FLAG = 32u;
-
 bool faded_out(Instance instance, float2 pixel)
 {
     uint fade = (instance.geometry.w >> 8) & 0xFFu;

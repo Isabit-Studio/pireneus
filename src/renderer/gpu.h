@@ -49,7 +49,8 @@ typedef enum
     GPU_FORMAT_BC1_SRGB,
     GPU_FORMAT_BC3,        // RGBA, 16 bytes per block
     GPU_FORMAT_BC3_SRGB,
-    GPU_FORMAT_BC5         // RG (normal maps), 16 bytes per block
+    GPU_FORMAT_BC5,         // RG (normal maps), 16 bytes per block
+    GPU_FORMAT_RG32F       // new ones go last : files hold these values (.impostor, game.pak)
 } GpuFormat;
 
 enum
@@ -157,7 +158,8 @@ static inline size_t gpu_format_level_size(GpuFormat format, int width, int heig
     case GPU_FORMAT_BC3:
     case GPU_FORMAT_BC3_SRGB:
     case GPU_FORMAT_BC5: return (size_t)((width + 3) / 4) * (size_t)((height + 3) / 4) * 16;
-    case GPU_FORMAT_RGBA16F: return (size_t)width * (size_t)height * 8;
+    case GPU_FORMAT_RGBA16F:
+    case GPU_FORMAT_RG32F: return (size_t)width * (size_t)height * 8;
     case GPU_FORMAT_RGBA32F: return (size_t)width * (size_t)height * 16;
     case GPU_FORMAT_R16F: return (size_t)width * (size_t)height * 2;
     case GPU_FORMAT_R8: return (size_t)width * (size_t)height;
@@ -235,6 +237,8 @@ void gpu_set_viewport(int x, int y, int width, int height);
 void gpu_push_constants(const void* data, int size); // size <= GPU_MAX_PUSH_CONSTANTS, multiple of 4
 void gpu_draw(int vertex_count);                     // no vertex buffer : shaders use SV_VertexID
 void gpu_draw_indexed(Mesh* mesh, int first_index, int index_count); // SV_VertexID = the index's value
+// The same, `instance_count` times : SV_DrawInstance counts them from 0. At most GPU_MAX_INSTANCE_INDEX.
+void gpu_draw_indexed_instanced(Mesh* mesh, int first_index, int index_count, int instance_count);
 
 // Hardware ray tracing (DXR 1.1 / VK_KHR_ray_query), where the GPU has it : shaders trace against the
 // scene given here through ray queries, from any pass.

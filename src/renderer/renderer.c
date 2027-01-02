@@ -394,11 +394,16 @@ void gpu_set_viewport(int x, int y, int width, int height)
 
 void gpu_draw_indexed(Mesh* mesh, int first_index, int index_count)
 {
-    if (mesh && index_count > 0)
+    gpu_draw_indexed_instanced(mesh, first_index, index_count, 1);
+}
+
+void gpu_draw_indexed_instanced(Mesh* mesh, int first_index, int index_count, int instance_count)
+{
+    if (mesh && index_count > 0 && instance_count > 0)
     {
         counting.draw_calls++;
         counting.mesh_draws++;
-        backend->gpu_draw_indexed(mesh, first_index, index_count);
+        backend->gpu_draw_indexed_instanced(mesh, first_index, index_count, instance_count);
     }
 }
 

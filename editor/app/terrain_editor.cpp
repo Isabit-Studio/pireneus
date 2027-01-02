@@ -8,7 +8,7 @@
 //   Ctrl + left               smooth, whatever the brush
 //   Ctrl + wheel              the brush's size
 //   Shift + wheel             its strength
-//   1 to 7                    the brushes, in the panel's order
+//   1 to 9                    the brushes, in the panel's order : the last two sow vegetation, and erase it
 //   Right drag, Alt + left, middle drag, wheel : the camera's, as usual
 //   Ctrl+Z / Ctrl+Y           undo / redo (one step per stroke)
 //   Ctrl+S                    save the scene, and the terrains with it
@@ -18,9 +18,12 @@
 
 #include "assets/builtin_materials.h"
 #include "platforms/platforms_input.h"
+#include "scene/scene_impostor.h"
 #include "scene/scene_terrain.h"
+#include "scene/scene_vegetation.h"
 #include "terrain/terrain_file.h"
 #include "terrain/terrain_generate.h"
+#include "terrain/terrain_plants.h"
 
 #define MAX_UNDO_STEPS 128
 #define MAX_UNDO_BYTES ((size_t)512 << 20) // all steps together
@@ -30,7 +33,7 @@
 typedef enum
 {
     STEP_STROKE,     // some chunks
-    STEP_SETTINGS,   // the layers, the detail...
+    STEP_SETTINGS,   // the layers, the detail... and some chunks too, if the vegetation went with them
     STEP_WHOLE       // generated again
 } StepKind;
 
@@ -59,15 +62,25 @@ typedef struct
     float strength;
 } BrushInfo;
 
-// By TerrainBrushMode.
-static BrushInfo brushes[TERRAIN_BRUSH_COUNT] = {
+// After the ground's own.
+enum
+{
+    BRUSH_SOW = TERRAIN_BRUSH_COUNT,
+    BRUSH_ERASE,
+    BRUSH_COUNT
+};
+
+// By TerrainBrushMode, then the two above.
+static BrushInfo brushes[BRUSH_COUNT] = {
     { "Raise", "Pushes the ground out (Shift : in)", "%.1f m/s", 40.0f, 6.0f },
     { "Add", "Adds ground where it points : overhangs, arches (Shift : digs)", "%.1f m/s", 40.0f, 8.0f },
     { "Dig", "Digs where it points : caves, tunnels (Shift : adds)", "%.1f m/s", 40.0f, 8.0f },
     { "Smooth", "Evens out the bumps (Ctrl, with any brush)", "%.2f", 1.0f, 0.5f },
     { "Flatten", "Brings the ground to the height where the stroke starts", "%.2f", 1.0f, 0.5f },
     { "Noise", "Makes it rough (Shift : the other way around)", "%.1f m/s", 20.0f, 3.0f },
-    { "Paint", "Paints a layer (Shift : back to the first one)", "%.2f", 1.0f, 0.6f }
+    { "Paint", "Paints a layer (Shift : back to the first one)", "%.2f", 1.0f, 0.6f },
+    { "Sow", "Sows the chosen vegetation, where it grows (Shift : erases it)", "%.2f", 1.0f, 0.3f },
+    { "Erase", "Erases the chosen vegetation (Shift : sows it)", "%.2f", 1.0f, 0.6f }
 };
 
 static const char* const layer_names[TERRAIN_LAYERS] = { "Ground", "Cliff", "Low", "High" };
@@ -89,7 +102,12 @@ static float brush_radius = 8.0f;
 static float brush_falloff = 0.8f;
 static int brush_layer = TERRAIN_LAYER_GROUND;
 static bool flatten_slope;                // along the slope where the stroke started, rather than level
-static bool keys_down[TERRAIN_BRUSH_COUNT];
+static bool keys_down[BRUSH_COUNT];
+
+static uint32_t brush_plants = ~0u;       // the types that the brush sows and erases, a bit each
+static int plant_type;                    // whose settings the panel shows
+static int plant_counts[TERRAIN_MAX_PLANT_TYPES];
+static uint32_t plant_counts_of[2];       // Terrain::id and plants_revision, when they were counted
 
 static bool stroke;
 static TerrainPatch stroke_patch;
@@ -127,6 +145,7 @@ static size_t terrain_memory(const Terrain* terrain)
     {
         size += terrain->data[i].distances ? TERRAIN_CHUNK_SAMPLES * sizeof(int16_t) : 0;
         size += terrain->data[i].weights ? TERRAIN_CHUNK_SAMPLES * TERRAIN_LAYERS : 0;
+        size += sizeof(TerrainPlant) * (size_t)terrain->data[i].plant_capacity;
     }
 
     return size;
@@ -134,7 +153,7 @@ static size_t terrain_memory(const Terrain* terrain)
 
 static size_t step_size(const Step* step)
 {
-    return step->kind == STEP_STROKE ? terrain_patch_size(&step->patch) : terrain_memory(step->whole);
+    return terrain_patch_size(&step->patch) + terrain_memory(step->whole);
 }
 
 static void stack_drop(StepStack* stack, int index)
@@ -214,6 +233,7 @@ static void copy_settings(Terrain* to, const Terrain* from)
     SDL_memcpy(to->origin, kept.origin, sizeof(to->origin));
     to->data = kept.data;
     to->revision = kept.revision;
+    to->plants_revision = kept.plants_revision;
     to->id = kept.id;
 }
 
@@ -278,6 +298,7 @@ bool terrain_undo(bool redo)
             terrain_touch(terrain); // they're in the meshes
         }
 
+        terrain_swap_patch(terrain, &step.patch);
         step.settings = before;
         step.settings.data = NULL;
         break;
@@ -536,10 +557,10 @@ void terrain_set_editing(bool wanted)
 // By where the keys are, like the level editor's.
 static void brush_keys(void)
 {
-    static const Scancode keys[TERRAIN_BRUSH_COUNT] = { SCANCODE_1, SCANCODE_2, SCANCODE_3, SCANCODE_4, SCANCODE_5, SCANCODE_6, SCANCODE_7 };
+    static const Scancode keys[BRUSH_COUNT] = { SCANCODE_1, SCANCODE_2, SCANCODE_3, SCANCODE_4, SCANCODE_5, SCANCODE_6, SCANCODE_7, SCANCODE_8, SCANCODE_9 };
     bool active = editing && !stroke && !ImGui::GetIO().WantTextInput && !editor_camera_flying();
 
-    for (int i = 0; i < TERRAIN_BRUSH_COUNT; i++)
+    for (int i = 0; i < BRUSH_COUNT; i++)
     {
         bool down = input_is_key_down(keys[i]) != 0;
 
@@ -744,8 +765,37 @@ static void draw_ring(ImDrawList* draw_list, const TerrainSpace* space, Vec3 cen
     }
 }
 
+static void apply_plant_brush(Terrain* terrain, Vec3 hit, Vec3 normal, float seconds)
+{
+    bool erase = (brush_mode == BRUSH_ERASE) != ImGui::GetIO().KeyShift;
+    TerrainSowing sowing;
+    SDL_zero(sowing);
+    sowing.types = brush_plants;
+    sowing.center = hit;
+    sowing.normal = normal;
+    sowing.radius = brush_radius;
+    sowing.falloff = brush_falloff;
+    sowing.strength = 1.0f - SDL_powf(1.0f - SDL_min(brushes[brush_mode].strength, 0.999f), seconds * 12.0f);
+    sowing.seed = SDL_rand_bits();
+
+    if (erase)
+    {
+        terrain_erase_plants(terrain, &sowing, &stroke_patch);
+    }
+    else
+    {
+        terrain_sow(terrain, &sowing, &stroke_patch);
+    }
+}
+
 static void apply_brush(Terrain* terrain, Vec3 hit, Vec3 normal, float seconds)
 {
+    if (brush_mode >= TERRAIN_BRUSH_COUNT)
+    {
+        apply_plant_brush(terrain, hit, normal, seconds);
+        return;
+    }
+
     const ImGuiIO& io = ImGui::GetIO();
     int mode = brush_mode;
     bool opposite = io.KeyShift;
@@ -870,7 +920,7 @@ bool terrain_viewport(const SceneView* view, bool hovered)
         draw_list->PushClipRect(view_min, ImVec2(view_min.x + view_size.x, view_min.y + view_size.y), true);
 
         TerrainSpace space = { terrain, mat4_multiply(view->view_projection, matrix), io.DisplaySize };
-        bool smoothing = io.KeyCtrl && brush_mode != TERRAIN_BRUSH_PAINT;
+        bool smoothing = io.KeyCtrl && brush_mode < TERRAIN_BRUSH_PAINT;
         ImU32 color = smoothing ? IM_COL32(120, 200, 255, 255) : io.KeyShift ? IM_COL32(255, 110, 80, 255) : IM_COL32(255, 220, 64, 255);
         draw_ring(draw_list, &space, hit, normal, brush_radius, IM_COL32(0, 0, 0, 120), 4.0f);
         draw_ring(draw_list, &space, hit, normal, brush_radius, color, 2.0f);
@@ -898,11 +948,11 @@ bool terrain_viewport(const SceneView* view, bool hovered)
 static void draw_brushes(void)
 {
     ImGui::SeparatorText("Brush");
-    float width = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * 3.0f) / 4.0f;
+    float width = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * 4.0f) / 5.0f;
 
-    for (int i = 0; i < TERRAIN_BRUSH_COUNT; i++)
+    for (int i = 0; i < BRUSH_COUNT; i++)
     {
-        if (i % 4 != 0)
+        if (i % 5 != 0)
         {
             ImGui::SameLine();
         }
@@ -946,7 +996,7 @@ static void draw_brushes(void)
         ImGui::SetItemTooltip("The slope where the stroke starts, rather than level : roads, ramps");
     }
 
-    ImGui::TextDisabled("Shift : the opposite, Ctrl : smooth");
+    ImGui::TextDisabled(brush_mode < TERRAIN_BRUSH_PAINT ? "Shift : the opposite, Ctrl : smooth" : "Shift : the opposite");
 }
 
 static const char* file_name(const char* path)
@@ -1057,6 +1107,339 @@ static void draw_layers(Terrain* terrain)
     ImGui::SliderFloat("Stains", &layer->variation, 0.0f, 1.0f, "%.2f");
     ImGui::SetItemTooltip("Large light and dark areas : they hide that a texture repeats");
     ImGui::PopID();
+}
+
+// --- Vegetation -----------------------------------------------------------------------------
+
+static void count_plants(const Terrain* terrain)
+{
+    if (plant_counts_of[0] == terrain->id && plant_counts_of[1] == terrain->plants_revision)
+    {
+        return;
+    }
+
+    SDL_zeroa(plant_counts);
+    plant_counts_of[0] = terrain->id;
+    plant_counts_of[1] = terrain->plants_revision;
+
+    for (int c = 0; c < terrain_chunk_count(terrain); c++)
+    {
+        for (int i = 0; i < terrain->data[c].plant_count; i++)
+        {
+            plant_counts[terrain->data[c].plants[i].type]++;
+        }
+    }
+}
+
+// Returns whether one was chosen.
+static bool model_combo(const char* label, const char* shown, char* path, size_t path_size)
+{
+    bool chosen = false;
+
+    if (ImGui::BeginCombo(label, shown))
+    {
+        int found = 0;
+
+        for (int i = 0; i < asset_database_count(); i++)
+        {
+            const AssetEntry* entry = asset_database_get(i);
+
+            if (entry->type == ASSET_MODEL)
+            {
+                found++;
+
+                if (ImGui::Selectable(entry->path, SDL_strcmp(entry->path, path) == 0))
+                {
+                    SDL_snprintf(path, path_size, "%s", entry->path);
+                    chosen = true;
+                }
+            }
+        }
+
+        if (!found)
+        {
+            ImGui::TextDisabled("No model in Assets.");
+        }
+
+        ImGui::EndCombo();
+    }
+
+    const char* dropped = editor_accept_asset(ASSET_MODEL);
+
+    if (dropped)
+    {
+        SDL_snprintf(path, path_size, "%s", dropped);
+        chosen = true;
+    }
+
+    return chosen;
+}
+
+static void add_plant_type(Terrain* terrain, const char* model)
+{
+    int free_slot = -1;
+
+    for (int t = TERRAIN_MAX_PLANT_TYPES - 1; t >= 0; t--)
+    {
+        free_slot = terrain->plant_types[t].model[0] ? free_slot : t;
+    }
+
+    if (free_slot < 0)
+    {
+        editor_set_status("A terrain has %d types of vegetation at most.", TERRAIN_MAX_PLANT_TYPES);
+        return;
+    }
+
+    TerrainPlantType* type = &terrain->plant_types[free_slot];
+    terrain_default_plant_type(type);
+    SDL_snprintf(type->model, sizeof(type->model), "%s", model);
+    SDL_snprintf(type->name, sizeof(type->name), "%s", file_name(model));
+    char* dot = SDL_strrchr(type->name, '.');
+
+    if (dot)
+    {
+        *dot = '\0';
+    }
+
+    // A first guess, from its size : as close to each other as they are large, and a trunk in the middle.
+    const LoadedModel* loaded = asset_get_model(model);
+
+    if (loaded)
+    {
+        const float* lo = loaded->data.bounds_min;
+        const float* hi = loaded->data.bounds_max;
+        float width = SDL_max(0.1f, SDL_max(hi[0] - lo[0], hi[2] - lo[2]));
+        type->density = SDL_clamp(50.0f / (width * width), 0.05f, 400.0f);
+        type->trunk_height = SDL_max(0.1f, hi[1] * 0.5f);
+        type->trunk_radius = SDL_max(0.05f, width * 0.06f);
+    }
+
+    plant_type = free_slot;
+    brush_plants = 1u << free_slot;
+    brush_mode = BRUSH_SOW;
+}
+
+static void draw_plant_impostor(const TerrainPlantType* type)
+{
+    const Impostor* impostor = type->impostor[0] ? asset_get_impostor(type->impostor) : NULL;
+    SceneObject object;
+    scene_vegetation_object(type, &object);
+    bool right = impostor && impostor->header.look == scene_impostor_look(&object);
+    bool queued = impostors_plant_queued(edited_path, plant_type);
+
+    if (!type->impostor[0])
+    {
+        ImGui::TextDisabled("No impostor : its model is drawn however far it is.");
+    }
+    else if (!right)
+    {
+        ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), impostor ? "Its impostor is out of date : not used." : "Its impostor can't be read.");
+    }
+    else
+    {
+        Mat4 identity = mat4_identity();
+        ImGui::TextDisabled("Its impostor replaces it from %.0f m", scene_impostor_distance(&object, &impostor->header, &identity, editor_camera()));
+    }
+
+    ImGui::BeginDisabled(queued || lighting_is_baking());
+
+    if (ImGui::Button(queued ? "Baking..." : type->impostor[0] ? "Bake its impostor again" : "Bake its impostor", ImVec2(-1.0f, 0.0f)))
+    {
+        impostors_request_plant(edited_path, plant_type);
+    }
+
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Images of it from all around, drawn in its place from afar : what makes forests possible");
+}
+
+static void draw_plant_settings(TerrainPlantType* type)
+{
+    ImGui::InputText("Name", type->name, sizeof(type->name));
+    model_combo("Model", file_name(type->model), type->model, sizeof(type->model));
+    editor_asset_slot("Material", type->material, sizeof(type->material), ASSET_MATERIAL);
+    ImGui::SetItemTooltip("In place of all of the model's own");
+
+    if (ImGui::TreeNodeEx("How it's sown", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::DragFloat("Density", &type->density, 0.02f, 0.01f, 2000.0f, "%.2f / 100 m2", ImGuiSliderFlags_Logarithmic);
+        ImGui::SetItemTooltip("Where there's the most of it : no closer than %.1f m to each other", (double)terrain_plant_spacing(type));
+        ImGui::DragFloatRange2("Scale", &type->scale[0], &type->scale[1], 0.01f, 0.01f, 100.0f, "%.2f");
+        ImGui::SliderFloat("Tilt", &type->tilt, 0.0f, 90.0f, "%.0f deg");
+        ImGui::SetItemTooltip("Away from its upright, at random, at most");
+        ImGui::SliderFloat("Follow slope", &type->align, 0.0f, 1.0f, "%.2f");
+        ImGui::SetItemTooltip("0 : upright, as trees ; 1 : flat on the ground, as rocks and grass");
+        ImGui::DragFloatRange2("Slopes", &type->slope[0], &type->slope[1], 0.5f, 0.0f, 180.0f, "%.0f deg");
+
+        for (int l = 0; l < TERRAIN_LAYERS; l++)
+        {
+            bool grows = (type->layers >> l & 1u) != 0;
+
+            if (l > 0)
+            {
+                ImGui::SameLine();
+            }
+
+            if (ImGui::Checkbox(layer_names[l], &grows))
+            {
+                type->layers ^= 1u << l;
+            }
+        }
+
+        ImGui::TextDisabled("What's already there stays as it is.");
+        ImGui::TreePop();
+    }
+
+    if (ImGui::TreeNodeEx("How it's drawn", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        bool shadows = type->casts_shadows != 0;
+        ImGui::DragFloat("Into the ground", &type->sink, 0.01f, -100.0f, 100.0f, "%.2f m");
+
+        if (ImGui::Checkbox("Casts shadows", &shadows))
+        {
+            type->casts_shadows = shadows;
+        }
+
+        ImGui::DragFloat("Gone from", &type->draw_distance, 1.0f, 0.0f, 20000.0f, type->draw_distance > 0.0f ? "%.0f m" : "Never");
+        ImGui::SetItemTooltip("Farther, it isn't drawn at all : for grass. The larger ones are seen from farther");
+        ImGui::DragFloat("Impostor from", &type->impostor_distance, 0.5f, 0.0f, 20000.0f, type->impostor_distance > 0.0f ? "%.0f m" : "Automatic");
+        draw_plant_impostor(type);
+        ImGui::TreePop();
+    }
+
+    if (ImGui::TreeNode("Collision"))
+    {
+        ImGui::Combo("Shape", &type->collision, "None\0Trunk\0Convex hull\0");
+        ImGui::SetItemTooltip("Trunk : a capsule, for trees ; convex hull : for rocks");
+
+        if (type->collision == TERRAIN_PLANT_TRUNK)
+        {
+            ImGui::DragFloat("Radius", &type->trunk_radius, 0.01f, 0.01f, 50.0f, "%.2f m");
+            ImGui::DragFloat("Height", &type->trunk_height, 0.05f, 0.01f, 200.0f, "%.2f m");
+        }
+
+        ImGui::TreePop();
+    }
+}
+
+// `patch` : what it did to the plants, other than through the brush.
+static void draw_vegetation(Terrain* terrain, TerrainPatch* patch)
+{
+    if (!ImGui::CollapsingHeader("Vegetation", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    ImGui::PushID("vegetation");
+    count_plants(terrain);
+
+    for (int t = 0; t < TERRAIN_MAX_PLANT_TYPES; t++)
+    {
+        const TerrainPlantType* type = &terrain->plant_types[t];
+        bool sown = (brush_plants >> t & 1u) != 0;
+
+        if (!type->model[0])
+        {
+            continue;
+        }
+
+        ImGui::PushID(t);
+
+        if (ImGui::Checkbox("##sown", &sown))
+        {
+            brush_plants ^= 1u << t;
+        }
+
+        ImGui::SetItemTooltip("Whether the brush sows it, and erases it");
+        ImGui::SameLine();
+        char label[96];
+        SDL_snprintf(label, sizeof(label), "%s (%d)###type", type->name[0] ? type->name : file_name(type->model), plant_counts[t]);
+
+        if (ImGui::Selectable(label, plant_type == t))
+        {
+            plant_type = t;
+        }
+
+        ImGui::PopID();
+    }
+
+    char added[TERRAIN_PATH_SIZE] = "";
+
+    if (model_combo("##add", "Add a type...", added, sizeof(added)))
+    {
+        add_plant_type(terrain, added);
+    }
+
+    TerrainPlantType* type = &terrain->plant_types[plant_type];
+
+    if (type->model[0])
+    {
+        ImGui::PushID(plant_type);
+        ImGui::Separator();
+
+        TerrainSowing sowing;
+        SDL_zero(sowing);
+        sowing.types = 1u << plant_type;
+        sowing.everywhere = 1;
+        sowing.strength = 1.0f;
+        sowing.seed = SDL_rand_bits();
+        float width = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * 2.0f) / 3.0f;
+
+        if (ImGui::Button("Sow all", ImVec2(width, 0.0f)))
+        {
+            int count = terrain_sow(terrain, &sowing, patch);
+            editor_set_status("Sown : %d.", count);
+        }
+
+        ImGui::SetItemTooltip("All over the terrain, where it grows");
+        ImGui::SameLine();
+
+        if (ImGui::Button("Erase all", ImVec2(width, 0.0f)))
+        {
+            terrain_erase_plants(terrain, &sowing, patch);
+        }
+
+        ImGui::SameLine();
+
+        if (ImGui::Button("Remove type", ImVec2(width, 0.0f)))
+        {
+            terrain_erase_plants(terrain, &sowing, patch);
+            SDL_zerop(type);
+        }
+        else
+        {
+            draw_plant_settings(type);
+        }
+
+        ImGui::PopID();
+    }
+
+    ImGui::PopID();
+}
+
+void terrain_set_plant_impostor(const char* path, int type, const char* impostor)
+{
+    Terrain* terrain = asset_get_terrain(path);
+
+    if (!terrain || SDL_strcmp(terrain->plant_types[type].impostor, impostor) == 0)
+    {
+        return;
+    }
+
+    Step step;
+    SDL_zero(step);
+    step.kind = STEP_SETTINGS;
+    step.settings = *terrain;
+    step.settings.data = NULL;
+    SDL_snprintf(terrain->plant_types[type].impostor, sizeof(terrain->plant_types[type].impostor), "%s", impostor);
+
+    if (editing && SDL_strcmp(path, edited_path) == 0)
+    {
+        record(&step);
+    }
+    else
+    {
+        mark_modified(path);
+    }
 }
 
 // Returns whether the meshes have to be made again.
@@ -1202,19 +1585,25 @@ void editor_draw_terrain_panel(bool* open)
     draw_brushes();
 
     Terrain before = *terrain;
+    TerrainPatch patch;
+    SDL_zero(patch);
     draw_layers(terrain);
+    draw_vegetation(terrain, &patch);
     draw_settings(terrain);
+    before.plants_revision = terrain->plants_revision;
+    bool changed = SDL_memcmp(&before, terrain, sizeof(before)) != 0;
 
     // One step for a whole drag of a slider.
-    if (!changing_settings && SDL_memcmp(&before, terrain, sizeof(before)) != 0)
+    if ((changed && !changing_settings) || patch.count > 0)
     {
         Step step;
         SDL_zero(step);
-        step.kind = STEP_SETTINGS;
+        step.kind = changed ? STEP_SETTINGS : STEP_STROKE;
         step.settings = before;
         step.settings.data = NULL;
+        step.patch = patch;
         record(&step);
-        changing_settings = true;
+        changing_settings = changed;
     }
 
     if (cliffs_differ(terrain, &before))

@@ -469,6 +469,7 @@ static uint64_t tile_signature(const Mat4* matrix, const float reach[4], int* ou
         *out_has_casters = 1;
     }
 
+    hash = r3_crowds_hash_tile(hash, reach, planes, out_has_casters);
     return hash | 1u; // never 0, the "must be drawn" mark
 }
 
@@ -808,6 +809,8 @@ void r3_lights_render_shadows(R3PassConstants* constants)
                     gpu_draw_indexed(draw->mesh, draw->first_index, draw->index_count);
                 }
             }
+
+            r3_crowds_draw_tile(constants, tiles[t].reach, planes, (R3DrawKind)kind);
         }
     }
 

@@ -140,6 +140,7 @@ typedef enum
 #define R3_FLAG_IMPOSTOR 16u
 #define R3_FLAG_FADE_SECOND 32u
 #define R3_FLAG_SKIRTS 64u
+#define R3_FLAG_CROWD 128u
 #define R3_FLAG_FADE_SHIFT 8
 #define R3_FLAG_FADE_MASK (0xFFu << R3_FLAG_FADE_SHIFT)
 
@@ -156,6 +157,7 @@ typedef struct
     uint8_t in_view[R3_MAX_DRAWS]; // inside the camera's frustum this frame (CPU culling only)
     int gpu_driven;                // this frame : drawn by r3_culling_draw(), not object by object
     int draw_count;
+    int crowd_draw_count;          // of the instances, after those of `draws` (render3d_crowd.c)
 
     Render3DLight lights[R3_MAX_LIGHTS];
     int light_count;
@@ -189,6 +191,24 @@ int r3_sphere_in_frustum(const float center[3], float radius, const Mat4* view_p
 // The same, for many spheres : the planes (left, right, bottom, top, near ; normalized) computed once.
 void r3_frustum_planes(const Mat4* view_projection, float planes[5][4]);
 int r3_sphere_in_planes(const float planes[5][4], const float center[3], float radius);
+// What render3d_add() and render3d_add_impostor() make of an instance, but for its matrices.
+void r3_fill_material(R3Instance* instance, const PbrMaterial* material);
+void r3_fill_impostor(R3Instance* instance, const Render3DImpostor* impostor);
+void r3_fill_matrices(R3Instance* instance, const float model[16]);
+R3DrawKind r3_instance_kind(const R3Instance* instance);
+
+// Crowds (render3d_crowd.c) : culled on the CPU, for every view at once. None of them is in r3.draws : what goes through
+// those doesn't see them. r3_crowds_prepare() runs before the instances are uploaded : it adds its own after them.
+void r3_crowds_begin(void);
+void r3_crowds_destroy(void);
+float r3_crowds_top(Vec3 direction);  // how far they go that way ; -1e30 : there are none
+int r3_crowds_cast_shadows(void);
+void r3_crowds_prepare(const Mat4* view_projection, const float cascade_planes[][6][4], int cascades, Render3DStats* stats);
+void r3_crowds_draw(R3PassConstants* constants, R3DrawKind kind); // from the camera, the pipeline bound
+int r3_crowds_draw_cascade(R3PassConstants* constants, int cascade, R3DrawKind kind); // how many casters
+// Into a tile of a light's shadows : what it depends on, then the drawing itself.
+uint64_t r3_crowds_hash_tile(uint64_t hash, const float reach[4], const float planes[5][4], int* out_has_casters);
+void r3_crowds_draw_tile(R3PassConstants* constants, const float reach[4], const float planes[5][4], R3DrawKind kind);
 
 // Animated meshes (render3d_skinning.c) : r3_skinning_prepare() before any pass and before the instances are
 // uploaded (it points them at their deformed vertices), then r3_skinning_dispatch() records the GPU's part.

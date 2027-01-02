@@ -123,16 +123,21 @@ static void draw_visible(R3PassConstants* constants, R3View view)
     {
         r3_culling_draw(constants, view, R3_OPAQUE);
         r3_culling_draw(constants, view, R3_MASKED);
-        gpu_bind_pipeline(visibility_impostor_pipeline);
-        r3_culling_draw(constants, view, R3_IMPOSTOR);
-        return;
     }
 
     for (int impostors = 0; impostors <= 1; impostors++)
     {
-        gpu_bind_pipeline(impostors ? visibility_impostor_pipeline : visibility_pipeline);
+        if (impostors)
+        {
+            gpu_bind_pipeline(visibility_impostor_pipeline);
+        }
 
-        for (int i = 0; i < r3.draw_count; i++)
+        if (impostors && r3.gpu_driven)
+        {
+            r3_culling_draw(constants, view, R3_IMPOSTOR);
+        }
+
+        for (int i = 0; i < r3.draw_count && !r3.gpu_driven; i++)
         {
             if (r3.in_view[i] && (r3_draw_kind(i) == R3_IMPOSTOR) == impostors)
             {
@@ -140,6 +145,17 @@ static void draw_visible(R3PassConstants* constants, R3View view)
                 gpu_push_constants(constants, sizeof(*constants));
                 gpu_draw_indexed(r3.draws[i].mesh, r3.draws[i].first_index, r3.draws[i].index_count);
             }
+        }
+
+        // Whole at once : they aren't culled by what hides them.
+        if (view == R3_VIEW_CAMERA && impostors)
+        {
+            r3_crowds_draw(constants, R3_IMPOSTOR);
+        }
+        else if (view == R3_VIEW_CAMERA)
+        {
+            r3_crowds_draw(constants, R3_OPAQUE);
+            r3_crowds_draw(constants, R3_MASKED);
         }
     }
 }

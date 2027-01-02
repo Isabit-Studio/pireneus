@@ -478,21 +478,25 @@ float4 r3SharpenPs(ScreenVaryings input) : SV_Target
 // --- MSAA resolves (Forward+) ---------------------------------------------------------------------
 
 // The scene's depth for the screen-space passes : the closest of each pixel's samples, a depth that
-// exists, where averaging them would float halfway between an edge and what's behind it.
+// exists, where averaging them would float halfway between an edge and what's behind it. And the farthest (y) :
+// what's behind that one is hidden in the whole pixel.
 // inputs.x : the multisampled depth ; params.x : its sample count.
 [shader("fragment")]
 float4 r3ResolveDepthPs(ScreenVaryings input) : SV_Target
 {
     int2 pixel = int2(input.position.xy);
     int samples = int(params.x);
-    float depth = 1.0;
+    float closest = 1.0;
+    float farthest = 0.0;
 
     for (int s = 0; s < samples; s++)
     {
-        depth = min(depth, texture_ms_load(inputs.x, pixel, s).r);
+        float depth = texture_ms_load(inputs.x, pixel, s).r;
+        closest = min(closest, depth);
+        farthest = max(farthest, depth);
     }
 
-    return float4(depth, 0.0, 0.0, 1.0);
+    return float4(closest, farthest, 0.0, 1.0);
 }
 
 // The HDR image : samples averaged in a tone-mapped space (Karis), so that one very bright sample on an

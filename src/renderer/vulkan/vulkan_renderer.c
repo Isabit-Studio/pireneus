@@ -3357,6 +3357,7 @@ static VkFormat to_vk_format(GpuFormat format)
     case GPU_FORMAT_RG16F: return VK_FORMAT_R16G16_SFLOAT;
     case GPU_FORMAT_R16F: return VK_FORMAT_R16_SFLOAT;
     case GPU_FORMAT_R32F: return VK_FORMAT_R32_SFLOAT;
+    case GPU_FORMAT_RG32F: return VK_FORMAT_R32G32_SFLOAT;
     case GPU_FORMAT_R8: return VK_FORMAT_R8_UNORM;
     case GPU_FORMAT_D32: return VK_FORMAT_D32_SFLOAT;
     case GPU_FORMAT_BC1: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
@@ -4165,10 +4166,10 @@ void vulkan_gpu_draw(int vertex_count)
     vkCmdDraw(current_command_buffer, (uint32_t)vertex_count, 1, 0, 0);
 }
 
-void vulkan_gpu_draw_indexed(Mesh* mesh, int first_index, int index_count)
+void vulkan_gpu_draw_indexed_instanced(Mesh* mesh, int first_index, int index_count, int instance_count)
 {
     vkCmdBindIndexBuffer(current_command_buffer, mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-    vkCmdDrawIndexed(current_command_buffer, (uint32_t)index_count, 1, (uint32_t)first_index, 0, 0);
+    vkCmdDrawIndexed(current_command_buffer, (uint32_t)index_count, (uint32_t)instance_count, (uint32_t)first_index, 0, 0);
 }
 
 // --- GPU-driven rendering (the end of gpu.h) ---
@@ -4876,7 +4877,7 @@ static const RendererBackend vulkan_backend = {
     .gpu_push_constants = vulkan_gpu_push_constants,
     .gpu_set_viewport = vulkan_gpu_set_viewport,
     .gpu_draw = vulkan_gpu_draw,
-    .gpu_draw_indexed = vulkan_gpu_draw_indexed,
+    .gpu_draw_indexed_instanced = vulkan_gpu_draw_indexed_instanced,
     .gpu_raytracing_supported = vulkan_gpu_raytracing_supported,
     .gpu_format_supported = vulkan_gpu_format_supported,
     .gpu_build_ray_scene = vulkan_gpu_build_ray_scene,

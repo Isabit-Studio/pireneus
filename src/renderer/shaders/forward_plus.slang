@@ -144,13 +144,13 @@ float4 fpDebugPs(ForwardVaryings input) : SV_Target
 
 // --- Impostors ------------------------------------------------------------------------------------------
 //
-// The box around one (r3ImpostorVs) is only where to look. The prepass writes the depth of what's found in it ; the shading pass finds it again, and lets it through a hair closer, since the compiler may round
-// differently there.
+// The box around one (r3ImpostorVs) is only where to look. The prepass writes the depth of what's found in it ; the
+// shading pass finds it again, and lets it through a hair closer, since the compiler may round differently there.
 
 static const float IMPOSTOR_DEPTH_SLACK = 2.4e-7;
 
 [shader("fragment")]
-float fpDepthImpostorPs(ImpostorVaryings input) : SV_Depth
+float fpDepthImpostorPs(ImpostorVaryings input) : SV_DepthGreaterEqual
 {
     Frame frame = load_frame();
     Instance instance = load_instance(input.draw);
@@ -162,14 +162,21 @@ float fpDepthImpostorPs(ImpostorVaryings input) : SV_Depth
         discard;
     }
 
-    return impostor_camera_depth(frame, hit.world);
+    return max(impostor_camera_depth(frame, hit.world), input.position.z);
 }
 
 struct ImpostorOutput
 {
     float4 color : SV_Target;
-    float depth : SV_Depth;
+    float depth : SV_DepthGreaterEqual;
 };
+
+// The depth test comes after the shading, for a shader that writes its depth : in a forest, most of it would be for nothing.
+// inputs.x : the prepass's depth, resolved ; NO_TEXTURE without MSAA, when it's the one being tested against.
+bool impostor_hidden(float depth, float2 pixel)
+{
+    return inputs.x != NO_TEXTURE && depth > g_textures[inputs.x].Load(int3(int2(pixel), 0)).g;
+}
 
 ForwardSurface forward_impostor(Frame frame, Instance instance, ImpostorHit hit, float2 pixel)
 {
@@ -191,15 +198,17 @@ ImpostorOutput fpForwardImpostorPs(ImpostorVaryings input)
     ImpostorHit hit;
     bool found = impostor_from_camera(frame, instance, input.position.xy, hit);
 
-    if (!found || faded_out(instance, input.position.xy))
+    float depth = max(impostor_camera_depth(frame, hit.world) - IMPOSTOR_DEPTH_SLACK, input.position.z);
+
+    if (!found || faded_out(instance, input.position.xy) || impostor_hidden(depth, input.position.xy))
     {
         discard;
     }
 
     ForwardSurface f = forward_impostor(frame, instance, hit, input.position.xy);
     ImpostorOutput output;
+    output.depth = depth;
     output.color = float4(shade_surface(frame, f.surface, f.ao, f.V, f.view_length, hit.world, input.position.xy), 1.0);
-    output.depth = impostor_camera_depth(frame, hit.world) - IMPOSTOR_DEPTH_SLACK;
     return output;
 }
 
@@ -211,15 +220,17 @@ ImpostorOutput fpDebugImpostorPs(ImpostorVaryings input)
     ImpostorHit hit;
     bool found = impostor_from_camera(frame, instance, input.position.xy, hit);
 
-    if (!found || faded_out(instance, input.position.xy))
+    float depth = max(impostor_camera_depth(frame, hit.world) - IMPOSTOR_DEPTH_SLACK, input.position.z);
+
+    if (!found || faded_out(instance, input.position.xy) || impostor_hidden(depth, input.position.xy))
     {
         discard;
     }
 
     ForwardSurface f = forward_impostor(frame, instance, hit, input.position.xy);
     ImpostorOutput output;
+    output.depth = depth;
     output.color = float4(debug_view_color(frame, input.draw, instance, f.surface, float2(0.0, 0.0), float2(0.0, 0.0), float2(0.0, 0.0), 0.0,
         f.ao, f.V, f.view_length, hit.world, input.position.xy), 1.0);
-    output.depth = impostor_camera_depth(frame, hit.world) - IMPOSTOR_DEPTH_SLACK;
     return output;
 }

@@ -577,6 +577,7 @@ static MTLPixelFormat to_pixel_format(GpuFormat format)
     case GPU_FORMAT_RG16F: return MTLPixelFormatRG16Float;
     case GPU_FORMAT_R16F: return MTLPixelFormatR16Float;
     case GPU_FORMAT_R32F: return MTLPixelFormatR32Float;
+    case GPU_FORMAT_RG32F: return MTLPixelFormatRG32Float;
     case GPU_FORMAT_R8: return MTLPixelFormatR8Unorm;
     case GPU_FORMAT_D32: return MTLPixelFormatDepth32Float;
     case GPU_FORMAT_BC1: return MTLPixelFormatBC1_RGBA;
@@ -1642,13 +1643,14 @@ void metal_gpu_draw(int vertex_count)
 }
 
 // [[vertex_id]] is the index's value, as SV_VertexID is with D3D12.
-void metal_gpu_draw_indexed(Mesh* mesh, int first_index, int index_count)
+void metal_gpu_draw_indexed_instanced(Mesh* mesh, int first_index, int index_count, int instance_count)
 {
     [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                         indexCount:(NSUInteger)index_count
                          indexType:MTLIndexTypeUInt32
                        indexBuffer:mesh->index_buffer
-                 indexBufferOffset:(NSUInteger)first_index * sizeof(uint32_t)];
+                 indexBufferOffset:(NSUInteger)first_index * sizeof(uint32_t)
+                     instanceCount:(NSUInteger)instance_count];
 }
 
 // --- Ray tracing --------------------------------------------------------------------------------
@@ -2139,7 +2141,7 @@ static const RendererBackend metal_backend = {
     .gpu_push_constants = metal_gpu_push_constants,
     .gpu_set_viewport = metal_gpu_set_viewport,
     .gpu_draw = metal_gpu_draw,
-    .gpu_draw_indexed = metal_gpu_draw_indexed,
+    .gpu_draw_indexed_instanced = metal_gpu_draw_indexed_instanced,
     .gpu_raytracing_supported = metal_gpu_raytracing_supported,
     .gpu_format_supported = metal_gpu_format_supported,
     .gpu_build_ray_scene = metal_gpu_build_ray_scene

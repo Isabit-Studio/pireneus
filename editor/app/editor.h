@@ -320,11 +320,14 @@ bool terrain_modified(void);                   // some aren't saved
 bool terrain_save_all(void);
 void terrain_editor_reset(void);               // another scene : forgets what wasn't saved
 bool terrain_component(SceneObject* object);   // the inspector's
+void terrain_set_plant_impostor(const char* path, int type, const char* impostor); // a type of vegetation's, once baked
 
 // --- Impostors (impostors.cpp) : what stands for objects from afar ---
 void impostors_update(void);                   // every frame : those being baked
 void impostors_render(void);                   // the same, between begin_frame() and the scene's drawing
 bool impostors_baking(void);
+void impostors_request_plant(const char* terrain, int type); // for a type of vegetation (TerrainPlantType)
+bool impostors_plant_queued(const char* terrain, int type);
 void impostors_lighting_baked(void);           // those that hold some light are baked again
 void impostors_draw_menu(void);                // the items of the "Impostors" menu
 void impostors_reset(void);                    // another scene

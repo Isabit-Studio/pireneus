@@ -3,6 +3,8 @@
 #include <SDL3/SDL.h>
 #include <stdio.h>
 
+#include "terrain/terrain_plants.h"
+
 #define CELLS TERRAIN_CHUNK_CELLS
 #define DEG_TO_RAD (SDL_PI_F / 180.0f)
 
@@ -46,6 +48,7 @@ Terrain* terrain_create(int kind, float voxel_size, const int chunks[3])
     terrain->voxel_size = voxel_size;
     terrain->data = data;
     terrain->revision = 1;
+    terrain->plants_revision = 1;
     terrain->id = (uint32_t)SDL_AddAtomicInt(&last_id, 1) + 1u;
     terrain->auto_cliffs = 1;
     terrain->cliff_angle = 38.0f;
@@ -62,6 +65,7 @@ Terrain* terrain_create(int kind, float voxel_size, const int chunks[3])
     {
         data[i].distance = TERRAIN_DISTANCE_MAX;
         data[i].revision = 1;
+        data[i].plants_revision = 1;
         SDL_memcpy(data[i].weight, ground_weight, sizeof(ground_weight));
     }
 
@@ -85,8 +89,11 @@ static void free_chunk(TerrainChunk* chunk)
 {
     SDL_free(chunk->distances);
     SDL_free(chunk->weights);
+    SDL_free(chunk->plants);
     chunk->distances = NULL;
     chunk->weights = NULL;
+    chunk->plants = NULL;
+    chunk->plant_count = chunk->plant_capacity = 0;
 }
 
 void terrain_destroy(Terrain* terrain)
@@ -578,49 +585,62 @@ void terrain_close_borders(Terrain* terrain, int index)
 
 // --- Undoing it ---------------------------------------------------------------------------------------
 
-static int copy_chunk(const TerrainChunk* from, TerrainChunk* out)
+static int copy_bytes(const void* from, size_t size, void** out)
 {
-    *out = *from;
-    out->distances = NULL;
-    out->weights = NULL;
+    *out = from ? SDL_malloc(size) : NULL;
 
-    if (from->distances)
+    if (*out)
     {
-        out->distances = SDL_malloc(sizeof(int16_t) * TERRAIN_CHUNK_SAMPLES);
+        SDL_memcpy(*out, from, size);
     }
 
-    if (from->weights)
-    {
-        out->weights = SDL_malloc(TERRAIN_LAYERS * TERRAIN_CHUNK_SAMPLES);
-    }
+    return !from || *out;
+}
 
-    if ((from->distances && !out->distances) || (from->weights && !out->weights))
+static int copy_samples(const TerrainChunk* from, TerrainChunk* out)
+{
+    void* distances;
+    void* weights;
+    int copied = copy_bytes(from->distances, sizeof(int16_t) * TERRAIN_CHUNK_SAMPLES, &distances);
+    copied &= copy_bytes(from->weights, TERRAIN_LAYERS * TERRAIN_CHUNK_SAMPLES, &weights);
+
+    if (!copied)
     {
-        free_chunk(out);
+        SDL_free(distances);
+        SDL_free(weights);
         return 0;
     }
 
-    if (from->distances)
-    {
-        SDL_memcpy(out->distances, from->distances, sizeof(int16_t) * TERRAIN_CHUNK_SAMPLES);
-    }
-
-    if (from->weights)
-    {
-        SDL_memcpy(out->weights, from->weights, TERRAIN_LAYERS * TERRAIN_CHUNK_SAMPLES);
-    }
-
+    out->distances = distances;
+    out->weights = weights;
+    out->distance = from->distance;
+    SDL_memcpy(out->weight, from->weight, sizeof(out->weight));
     return 1;
 }
 
-static void remember_chunk(const Terrain* terrain, TerrainPatch* patch, int chunk)
+void terrain_remember_chunk(const Terrain* terrain, TerrainPatch* patch, int index, int only_plants)
 {
-    for (int i = 0; i < patch->count; i++)
+    const TerrainChunk* chunk = &terrain->data[index];
+
+    for (int i = 0; patch && i < patch->count; i++)
     {
-        if (patch->chunks[i].chunk == chunk)
+        TerrainPatchChunk* known = &patch->chunks[i];
+
+        if (known->chunk == index)
         {
+            // Only its plants were changed until now : its samples are still what they were.
+            if (known->only_plants && !only_plants && copy_samples(chunk, &known->before))
+            {
+                known->only_plants = 0;
+            }
+
             return;
         }
+    }
+
+    if (!patch)
+    {
+        return;
     }
 
     if (patch->count == patch->capacity)
@@ -637,10 +657,40 @@ static void remember_chunk(const Terrain* terrain, TerrainPatch* patch, int chun
         patch->capacity = capacity;
     }
 
-    if (copy_chunk(&terrain->data[chunk], &patch->chunks[patch->count].before))
+    TerrainPatchChunk* added = &patch->chunks[patch->count];
+    void* plants;
+    SDL_zerop(added);
+    added->chunk = index;
+    added->only_plants = only_plants;
+
+    if (!copy_bytes(chunk->plant_count > 0 ? chunk->plants : NULL, sizeof(TerrainPlant) * (size_t)chunk->plant_count, &plants))
     {
-        patch->chunks[patch->count++].chunk = chunk;
+        return;
     }
+
+    added->before.plants = plants;
+    added->before.plant_count = added->before.plant_capacity = chunk->plant_count;
+
+    if (!only_plants && !copy_samples(chunk, &added->before))
+    {
+        free_chunk(&added->before);
+        return;
+    }
+
+    patch->count++;
+}
+
+static void swap_plants(TerrainChunk* a, TerrainChunk* b)
+{
+    TerrainPlant* plants = a->plants;
+    int count = a->plant_count;
+    int capacity = a->plant_capacity;
+    a->plants = b->plants;
+    a->plant_count = b->plant_count;
+    a->plant_capacity = b->plant_capacity;
+    b->plants = plants;
+    b->plant_count = count;
+    b->plant_capacity = capacity;
 }
 
 void terrain_swap_patch(Terrain* terrain, TerrainPatch* patch)
@@ -655,11 +705,29 @@ void terrain_swap_patch(Terrain* terrain, TerrainPatch* patch)
         }
 
         TerrainChunk* chunk = &terrain->data[changed->chunk];
+
+        if (chunk->plant_count > 0 || changed->before.plant_count > 0)
+        {
+            swap_plants(chunk, &changed->before);
+            chunk->plants_revision++;
+            terrain->plants_revision++;
+        }
+
+        if (changed->only_plants)
+        {
+            continue;
+        }
+
+        // The revisions only go up : whoever made a mesh sees that it's no longer that one.
         TerrainChunk before = changed->before;
-        uint32_t revision = chunk->revision;
-        changed->before = *chunk;
-        *chunk = before;
-        chunk->revision = revision; // it only goes up : whoever made a mesh sees that it's no longer that one
+        changed->before.distances = chunk->distances;
+        changed->before.weights = chunk->weights;
+        changed->before.distance = chunk->distance;
+        SDL_memcpy(changed->before.weight, chunk->weight, sizeof(chunk->weight));
+        chunk->distances = before.distances;
+        chunk->weights = before.weights;
+        chunk->distance = before.distance;
+        SDL_memcpy(chunk->weight, before.weight, sizeof(chunk->weight));
         terrain_touch_chunk(terrain, changed->chunk);
     }
 }
@@ -684,6 +752,7 @@ size_t terrain_patch_size(const TerrainPatch* patch)
         size += sizeof(TerrainPatchChunk);
         size += patch->chunks[i].before.distances ? sizeof(int16_t) * TERRAIN_CHUNK_SAMPLES : 0;
         size += patch->chunks[i].before.weights ? TERRAIN_LAYERS * TERRAIN_CHUNK_SAMPLES : 0;
+        size += sizeof(TerrainPlant) * (size_t)patch->chunks[i].before.plant_count;
     }
 
     return size;
@@ -813,10 +882,7 @@ static int paint(Terrain* terrain, const TerrainBrush* brush, Vec3 center, float
                     continue;
                 }
 
-                if (patch)
-                {
-                    remember_chunk(terrain, patch, index);
-                }
+                terrain_remember_chunk(terrain, patch, index, 0);
 
                 if (!terrain_open_chunk(terrain, index, 1))
                 {
@@ -1053,11 +1119,7 @@ int terrain_apply_brush(Terrain* terrain, const TerrainBrush* brush, TerrainPatc
 
                         if (!opened)
                         {
-                            if (patch)
-                            {
-                                remember_chunk(terrain, patch, index);
-                            }
-
+                            terrain_remember_chunk(terrain, patch, index, 0);
                             opened = terrain_open_chunk(terrain, index, 0);
 
                             if (!opened)
@@ -1080,6 +1142,7 @@ int terrain_apply_brush(Terrain* terrain, const TerrainBrush* brush, TerrainPatc
     if (changed)
     {
         touch_samples(terrain, from, to);
+        terrain_settle_plants(terrain, from, to, patch);
     }
 
     return changed;
@@ -1090,7 +1153,8 @@ int terrain_apply_brush(Terrain* terrain, const TerrainBrush* brush, TerrainPatc
 // stored as differences with the previous one : mostly the same small numbers, which compress several times better.
 
 #define FILE_MAGIC 0x52455450u // "PTER"
-#define FILE_VERSION 1u
+#define FILE_VERSION 2u
+#define FILE_VERSION_BEFORE_PLANTS 1u
 
 typedef struct
 {
@@ -1169,6 +1233,46 @@ static float read_float(Reader* reader)
     return value == value ? value : 0.0f;
 }
 
+static void write_plant_type(Writer* w, const TerrainPlantType* type)
+{
+    write_bytes(w, type->name, sizeof(type->name));
+    write_bytes(w, type->model, sizeof(type->model));
+    write_bytes(w, type->material, sizeof(type->material));
+    write_bytes(w, type->impostor, sizeof(type->impostor));
+    write_float(w, type->impostor_distance);
+    write_float(w, type->draw_distance);
+    write_u32(w, (uint32_t)type->casts_shadows);
+    write_float(w, type->density);
+    write_float(w, type->scale[0]);
+    write_float(w, type->scale[1]);
+    write_float(w, type->tilt);
+    write_float(w, type->align);
+    write_float(w, type->slope[0]);
+    write_float(w, type->slope[1]);
+    write_u32(w, type->layers);
+    write_float(w, type->sink);
+    write_u32(w, (uint32_t)type->collision);
+    write_float(w, type->trunk_radius);
+    write_float(w, type->trunk_height);
+}
+
+static void write_plants(Writer* w, const TerrainChunk* chunk)
+{
+    write_u32(w, (uint32_t)chunk->plant_count);
+
+    for (int i = 0; i < chunk->plant_count; i++)
+    {
+        const TerrainPlant* plant = &chunk->plants[i];
+        write_float(w, plant->position[0]);
+        write_float(w, plant->position[1]);
+        write_float(w, plant->position[2]);
+        write_float(w, plant->scale);
+        write_u32(w, (uint32_t)(uint16_t)plant->up[0] | (uint32_t)(uint16_t)plant->up[1] << 16);
+        write_u32(w, (uint32_t)(uint16_t)plant->up[2] | (uint32_t)plant->turn << 16);
+        write_u32(w, plant->type);
+    }
+}
+
 void* terrain_serialize(const Terrain* terrain, size_t* out_size)
 {
     Writer w;
@@ -1217,6 +1321,11 @@ void* terrain_serialize(const Terrain* terrain, size_t* out_size)
     write_float(&w, g->low);
     write_float(&w, g->high);
 
+    for (int t = 0; t < TERRAIN_MAX_PLANT_TYPES; t++)
+    {
+        write_plant_type(&w, &terrain->plant_types[t]);
+    }
+
     for (int c = 0; c < terrain_chunk_count(terrain); c++)
     {
         const TerrainChunk* chunk = &terrain->data[c];
@@ -1252,6 +1361,8 @@ void* terrain_serialize(const Terrain* terrain, size_t* out_size)
         {
             write_bytes(&w, chunk->weights, TERRAIN_LAYERS * TERRAIN_CHUNK_SAMPLES);
         }
+
+        write_plants(&w, chunk);
     }
 
     if (w.failed)
@@ -1262,6 +1373,79 @@ void* terrain_serialize(const Terrain* terrain, size_t* out_size)
 
     *out_size = w.size;
     return w.data;
+}
+
+static void read_text(Reader* reader, char* out, size_t size)
+{
+    const uint8_t* text = read_bytes(reader, size);
+
+    if (text)
+    {
+        SDL_memcpy(out, text, size);
+        out[size - 1] = '\0';
+    }
+}
+
+static void read_plant_type(Reader* r, TerrainPlantType* type)
+{
+    read_text(r, type->name, sizeof(type->name));
+    read_text(r, type->model, sizeof(type->model));
+    read_text(r, type->material, sizeof(type->material));
+    read_text(r, type->impostor, sizeof(type->impostor));
+    type->impostor_distance = read_float(r);
+    type->draw_distance = read_float(r);
+    type->casts_shadows = (int)read_u32(r);
+    type->density = read_float(r);
+    type->scale[0] = read_float(r);
+    type->scale[1] = read_float(r);
+    type->tilt = read_float(r);
+    type->align = read_float(r);
+    type->slope[0] = read_float(r);
+    type->slope[1] = read_float(r);
+    type->layers = read_u32(r);
+    type->sink = read_float(r);
+    type->collision = (int)read_u32(r);
+    type->trunk_radius = read_float(r);
+    type->trunk_height = read_float(r);
+}
+
+static int read_plants(Reader* r, TerrainChunk* chunk)
+{
+    enum { STORED_SIZE = 28 };
+    uint32_t count = read_u32(r);
+
+    if (r->failed || count > (r->size - r->position) / STORED_SIZE)
+    {
+        return 0;
+    }
+
+    chunk->plants = count > 0 ? SDL_calloc(count, sizeof(TerrainPlant)) : NULL;
+
+    if (count > 0 && !chunk->plants)
+    {
+        return 0;
+    }
+
+    chunk->plant_count = chunk->plant_capacity = (int)count;
+
+    for (uint32_t i = 0; i < count; i++)
+    {
+        TerrainPlant* plant = &chunk->plants[i];
+        plant->position[0] = read_float(r);
+        plant->position[1] = read_float(r);
+        plant->position[2] = read_float(r);
+        plant->scale = read_float(r);
+        uint32_t a = read_u32(r);
+        uint32_t b = read_u32(r);
+        plant->up[0] = (int16_t)(uint16_t)a;
+        plant->up[1] = (int16_t)(uint16_t)(a >> 16);
+        plant->up[2] = (int16_t)(uint16_t)b;
+        plant->turn = (uint16_t)(b >> 16);
+        uint32_t type = read_u32(r);
+        plant->type = (uint16_t)SDL_min(type, TERRAIN_MAX_PLANT_TYPES - 1);
+    }
+
+    return 1;
 }
 
 static int read_chunk(Reader* reader, TerrainChunk* chunk)
@@ -1317,7 +1501,10 @@ Terrain* terrain_deserialize(const void* data, size_t size)
 {
     Reader r = { data, size, 0, 0 };
 
-    if (read_u32(&r) != FILE_MAGIC || read_u32(&r) != FILE_VERSION)
+    uint32_t magic = read_u32(&r);
+    uint32_t version = read_u32(&r);
+
+    if (magic != FILE_MAGIC || (version != FILE_VERSION && version != FILE_VERSION_BEFORE_PLANTS))
     {
         return NULL;
     }
@@ -1381,9 +1568,14 @@ Terrain* terrain_deserialize(const void* data, size_t size)
     g->low = read_float(&r);
     g->high = read_float(&r);
 
+    for (int t = 0; version != FILE_VERSION_BEFORE_PLANTS && t < TERRAIN_MAX_PLANT_TYPES; t++)
+    {
+        read_plant_type(&r, &terrain->plant_types[t]);
+    }
+
     for (int c = 0; c < terrain_chunk_count(terrain); c++)
     {
-        if (!read_chunk(&r, &terrain->data[c]))
+        if (!read_chunk(&r, &terrain->data[c]) || (version != FILE_VERSION_BEFORE_PLANTS && !read_plants(&r, &terrain->data[c])))
         {
             terrain_destroy(terrain);
             return NULL;
