@@ -41,6 +41,7 @@ The output folder is the project's (`Build/` by default). Only assets the chosen
 | Colliders | Hulls and triangle meshes already cooked for Box3D. |
 | Skies (HDR, EXR) | The prefiltered environment. |
 | Baked lighting | Lightmap pages, probes, visibility, prefiltered reflection probes. |
+| [HLODs](HLOD) | Brought up to date, then a proxy per entry, read as it's needed. |
 | Tile maps | Their layers of tiles. |
 | Sounds | Up to 8 seconds: PCM, mixed without decoding. Longer ones: the original file, decoded as it plays. |
 | Scenes, materials, settings | The engine's structures, as they are in memory. |

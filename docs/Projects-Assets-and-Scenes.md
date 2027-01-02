@@ -105,6 +105,7 @@ A scene (`Scene`) is plain data, saved as JSON (`Assets/Scenes/*.scene`). Its ob
 16384 at most) carry:
 
 - a transform: position (64-bit, see [World partition](World-Partition#large-coordinates-srcmathworld_positionh)), Euler angles in degrees (R = Rz·Ry·Rx), scale;
+- whether it's [static](HLOD#static): never moves, so that it can be baked;
 - another scene, placed there (see [World partition](World-Partition));
 - what is drawn: a model, an **editable mesh**, a sprite, a [tilemap](Tilemaps) or a [terrain](Terrain);
 - the [animation](Animation) a model plays: clip, speed, start, loop;

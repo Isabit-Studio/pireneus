@@ -32,10 +32,23 @@ add_library(pireneus_authoring STATIC
     authoring/render/environment_build.c
     authoring/render/pbr_texture.c
     authoring/render/render3d_debug.c
+    authoring/render/texture_compiler.c
+    authoring/proxy/proxy_bake.c
+    authoring/proxy/proxy_export.c
+    authoring/proxy/proxy_object.c
+    authoring/proxy/proxy_bvh.c
+    authoring/proxy/proxy_scene.c
+    authoring/proxy/proxy_simplify.c
+    authoring/proxy/proxy_terrain.c
+    authoring/proxy/proxy_texture.c
+    authoring/proxy/proxy_unwrap.c
+    authoring/hlod/hlod_build.c
+    authoring/hlod/hlod_file.c
+    authoring/hlod/hlod_scene.c
     authoring/world/world_build.c
 )
 target_include_directories(pireneus_authoring PUBLIC authoring)
-target_link_libraries(pireneus_authoring PUBLIC pireneus PRIVATE SDL3_image::SDL3_image ufbx cgltf tinyexr miniz)
+target_link_libraries(pireneus_authoring PUBLIC pireneus PRIVATE SDL3_image::SDL3_image ufbx cgltf tinyexr miniz stb lz4hc)
 target_compile_definitions(pireneus_authoring PRIVATE PIRENEUS_CONFIGURATION="$<CONFIG>")
 
 # Dear ImGui, on the engine's renderer. Shared with the examples.
@@ -66,6 +79,8 @@ add_executable(pireneus-editor
     app/tilemap_editor.cpp
     app/terrain_editor.cpp
     app/lighting.cpp
+    app/hlod.cpp
+    app/bake_selection.cpp
     app/build_game.cpp
     app/script_component.cpp
     app/scripts.cpp
@@ -88,9 +103,8 @@ if(NOT PIRENEUS_UWP)
         build-tool/game_compiler.c
         build-tool/pak_writer.c
         build-tool/script_compiler.c
-        build-tool/texture_compiler.c
     )
-    target_link_libraries(pireneus-build PRIVATE pireneus_authoring lz4hc stb)
+    target_link_libraries(pireneus-build PRIVATE pireneus_authoring lz4hc)
     pireneus_program(pireneus-build)
     pireneus_add_sdk()
     add_dependencies(pireneus-build pireneus_resources pireneus-runtime pireneus_sdk)

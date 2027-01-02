@@ -143,7 +143,7 @@ cells of 64 m, loaded from 256 m.
   itself can have as many as needed. Each one takes about 5 KB while it's there.
 - **Baked lighting isn't partitioned**: it's loaded whole, with the scene, and only covers the scene's own objects, not
   those of placed scenes. It's also in floats, so it has to be near the origin.
-- **No distant version of what isn't loaded** (HLOD): the view ends where the cells do. Fog hides it.
+- **What isn't loaded only shows with [HLODs](HLOD)**: without them, the view ends where the cells do. Fog hides it.
 - **On macOS (Metal)**, sending a texture to the GPU still waits for it: cells that bring new textures may cost more
   than the 1.5 ms. Partitioned worlds haven't been tried there yet.
 - What the game changed is remembered until the scene ends. It isn't saved to a file.

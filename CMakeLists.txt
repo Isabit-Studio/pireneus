@@ -73,6 +73,7 @@ add_library(pireneus STATIC
     src/renderer/render3d/environment.c
     src/renderer/render2d/render2d.c
     src/bake/bake_data.c
+    src/hlod/hlod_data.c
     src/assets/assets.c
     src/assets/pak.c
     src/assets/pak_stream.c
@@ -84,6 +85,7 @@ add_library(pireneus STATIC
     src/scene/scene_view.c
     src/scene/scene_render.c
     src/scene/scene_lighting.c
+    src/scene/scene_hlod.c
     src/scene/scene_tilemap.c
     src/scene/scene_terrain.c
     src/scene/scene_runtime.c

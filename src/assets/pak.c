@@ -8,13 +8,14 @@
 #include "jobs/jobs.h"
 #include "renderer/gpu.h"
 #include "scene/scene_animation.h"
+#include "scene/scene_hlod.h"
 #include "scene/scene_lighting.h"
 #include "scene/scene_render.h"
 #include "terrain/terrain.h"
 #include "tiled/tiled_map_internal.h"
 #include "debug.h"
 
-#define PAK_VERSION 2
+#define PAK_VERSION 3
 #define BATCH_SIZE (64ull << 20) // read at once
 #define MAX_GAP (1ull << 20)     // of the file, read for nothing rather than skipped
 
@@ -50,7 +51,7 @@ uint32_t pak_layout(void)
 {
     const size_t sizes[] = {
         PAK_VERSION, sizeof(void*), sizeof(PakGame), sizeof(PakEntry), sizeof(PakTexture), sizeof(PakModel), sizeof(PakLevelMesh), sizeof(PakScene),
-        sizeof(PakWorld), sizeof(WorldCell),
+        sizeof(PakWorld), sizeof(WorldCell), hlod_layout(),
         sizeof(ProjectSettings), sizeof(Render3DQuality), sizeof(Render3DLook), sizeof(Render2DSettings), sizeof(Scene), sizeof(SceneObject),
         sizeof(EnvironmentData), sizeof(MaterialAsset), sizeof(PhysicsMaterial), sizeof(struct TiledMap), sizeof(PbrMaterial), sizeof(ModelSubmesh),
         sizeof(LevelMeshPart), sizeof(MeshVertex), sizeof(VertexSkin), sizeof(AnimNode), sizeof(AnimJoint), sizeof(AnimClip), sizeof(AnimTrack),
@@ -881,6 +882,74 @@ static void load_lighting(void)
     scene_lighting_set(&lighting);
 }
 
+// Where the scene's proxies are read from : a file handle of their own, as it's from another thread.
+typedef struct
+{
+    SDL_IOStream* file;
+    int* entries;            // per node, -1 : none
+} HlodReader;
+
+static HlodMesh* read_proxy(void* context, int node)
+{
+    const HlodReader* reader = context;
+    const PakEntry* entry = reader->entries[node] >= 0 ? &pak.entries[reader->entries[node]] : NULL;
+    void* packed = entry ? SDL_malloc((size_t)entry->packed_size) : NULL;
+    void* data = entry ? SDL_malloc((size_t)entry->size) : NULL;
+
+    if (!packed || !data || !pak_read_at(reader->file, entry->offset, packed, entry->packed_size) || !pak_unpack(entry, packed, data))
+    {
+        SDL_free(data);
+        data = NULL;
+    }
+
+    SDL_free(packed);
+    return data;
+}
+
+static void close_proxies(void* context)
+{
+    HlodReader* reader = context;
+    SDL_CloseIO(reader->file);
+    SDL_free(reader->entries);
+    SDL_free(reader);
+}
+
+static void load_hlods(void)
+{
+    int entry = pak_find_entry(pak_key(PAK_HLOD, pak.scene));
+    HlodHeader* header = pak_read_entry(entry);
+
+    if (!header || !hlod_header_valid(header, (size_t)pak.entries[entry].size))
+    {
+        SDL_free(header);
+        return;
+    }
+
+    HlodReader* reader = SDL_calloc(1, sizeof(HlodReader));
+    reader->file = SDL_IOFromFile(pak.path, "rb");
+    reader->entries = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, header->node_count));
+
+    for (int n = 0; n < header->node_count; n++)
+    {
+        char name[SCENE_PATH_SIZE + 32];
+        SDL_snprintf(name, sizeof(name), "%s%%%d", pak.scene, n);
+        reader->entries[n] = hlod_nodes(header)[n].kind == HLOD_NODE_PROXY ? pak_find_entry(pak_key(PAK_HLOD_PROXY, name)) : -1;
+    }
+
+    if (reader->file)
+    {
+        const SceneHlodSource source = { header, reader, read_proxy, close_proxies };
+        scene_hlod_set(&source);
+    }
+    else
+    {
+        SDL_free(reader->entries);
+        SDL_free(reader);
+    }
+
+    SDL_free(header);
+}
+
 int pak_has_scene(const char* path)
 {
     return pak_find_entry(pak_key(PAK_SCENE, path)) >= 0;
@@ -905,6 +974,7 @@ int pak_load_scene(const char* path, Scene* out_scene)
     {
         wait_renderer_idle();
         scene_render_clear();
+        scene_hlod_set(NULL);
         scene_lighting_set(NULL);
     }
 
@@ -936,6 +1006,11 @@ int pak_load_scene(const char* path, Scene* out_scene)
     if (stored->has_lighting && !pak.is_headless)
     {
         load_lighting();
+    }
+
+    if (stored->has_hlod && !pak.is_headless)
+    {
+        load_hlods();
     }
 
     SDL_free(stored);

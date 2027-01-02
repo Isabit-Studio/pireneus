@@ -14,6 +14,7 @@ editor/    pireneus_authoring   importing, baking, compiling, saving: no UI
            pireneus-build       the asset compiler, on the command line
 examples/  pireneus-examples    small programs using the engine directly
 tests/     pireneus-world-test  partitioned worlds, without a window (PIRENEUS_BUILD_TESTS)
+           pireneus-hlod-test   HLODs and baked models, the same way
 ```
 
 | Target | Links | Contents |
@@ -47,8 +48,9 @@ table of functions (`AssetSource`) with two implementations:
 | `platforms` | Platform abstraction. Window and event loop (`platforms_window.h`), keyboard by scancode (`platforms_input.h`), user folders (`platforms_paths.h`). SDL3 (`sdl/`) and UWP (`uwp/`) implementations, and what macOS needs beyond SDL (`apple/`). |
 | `renderer` | The RHI (`renderer.h`) and its dispatch to the backends (`renderer.c`, `renderer_backend.h`). The `vulkan/`, `dx12/` and `metal/` backends, the bindless GPU layer (`gpu.h`), the sprite batch, the Slang shaders, the 2D renderer (`render2d/`) and the 3D renderer, Forward+ and Deferred+ (`render3d/`). |
 | `assets` | What a path refers to (`assets.h`), packs (`pak.h`), materials. |
-| `scene` | Scenes and everything done with one: its data (`scene.h`), camera (`scene_view`), drawing (`scene_render`), baked lighting (`scene_lighting`), tilemaps (`scene_tilemap`), terrains (`scene_terrain`), animations (`scene_animation`), playing it (`scene_runtime`), and loading it around the players (`scene_streaming`). |
+| `scene` | Scenes and everything done with one: its data (`scene.h`), camera (`scene_view`), drawing (`scene_render`), baked lighting (`scene_lighting`), what's drawn from afar (`scene_hlod`), tilemaps (`scene_tilemap`), terrains (`scene_terrain`), animations (`scene_animation`), playing it (`scene_runtime`), and loading it around the players (`scene_streaming`). |
 | `world` | The grid of a [partitioned world](World-Partition): its cells, and which ones are wanted. |
+| `hlod` | The [HLODs](HLOD) of a scene, as they're stored, and which ones to draw. |
 | `bake` | Baked lighting's data: finding a lightmap, a probe, what's visible from a cell. |
 | `animation` | [Skeletal animation](Animation): rigs, clips, animators. |
 | `physics` | Box3D and Box2D physics. |
@@ -78,6 +80,8 @@ unique across the two.
 | `terrain` | Terrains: generating, loading, saving, baking. |
 | `meshedit` | The level editor's editable polygon meshes, their triangles, their GPU version. |
 | `bake` | The lighting baker, and `.bake` files. |
+| `proxy` | The [mesh baker](HLOD): many meshes, terrains and materials into one mesh and its textures; `.glb` files. |
+| `hlod` | A scene's HLODs: what has to be built again, `.hlod` files. |
 | `physics` | Collision geometry (hulls, triangle meshes) cooked for Box3D. |
 | `render` | Mips and compressed textures, prefiltered skies, debug views, the backend dialog. |
 | `json` | Hand-written JSON reader. |

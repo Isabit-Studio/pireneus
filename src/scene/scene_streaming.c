@@ -579,7 +579,7 @@ static int enter(ActiveCell* cell, uint64_t deadline)
 
         if (cell->members[item] < 0 && !is_detached(object->world_id))
         {
-            if (!scene_object_is_static(object))
+            if (!scene_object_is_static_for(object, SCENE_STATIC_FOR_WORLD))
             {
                 if (!add_away(object, cell->cell, item, level))
                 {

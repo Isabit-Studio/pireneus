@@ -1030,6 +1030,7 @@ struct Surface
 // faces. They're fixed to the terrain, wherever it goes.
 
 static const uint TERRAIN_FLAG = 8u;
+static const uint SKIRTS_FLAG = 64u; // Render3DDrawOptions::has_skirts
 static const uint TERRAIN_LAYERS = 4u;
 
 // Mirrors GpuLayer in scene/scene_terrain.c.
@@ -1233,7 +1234,15 @@ Surface evaluate_surface(Instance instance, SurfaceInput input, float3 V)
 
     if (dot(normal, s.geometric_normal) < 0.0)
     {
-        normal = -normal;
+        // Or a skirt, seen through the crack it fills : it stands for the surface it goes down from.
+        if ((instance.geometry.w & SKIRTS_FLAG) != 0u && dot(normal, V) > 0.0)
+        {
+            s.geometric_normal = normal;
+        }
+        else
+        {
+            normal = -normal;
+        }
     }
 
     s.baked = float3(-1.0, 0.0, 0.0);

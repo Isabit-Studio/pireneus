@@ -473,7 +473,7 @@ static void handle_viewport_drop(const SceneView* matrices)
 
     if (ground >= 0 && editor_scene.objects[ground].terrain[0])
     {
-        hit = vec3_add(a, vec3_scale(direction, ground_t));
+        hit = editor_to_world(vec3_add(a, vec3_scale(direction, ground_t)));
     }
 
     const char* file_name = SDL_strrchr(path, '/');

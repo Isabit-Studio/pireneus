@@ -497,8 +497,8 @@ static int choose_level(const Terrain* terrain, int chunk, Vec3 eye)
     return level;
 }
 
-// Whether a chunk touches one drawn at another level : the cracks between them have to be hidden.
-static int needs_skirts(const Terrain* terrain, const Entry* entry, int chunk)
+// Whether a chunk touches one drawn at another level, or something that stands for it : the cracks between them have to be hidden.
+static int needs_skirts(const Terrain* terrain, const Entry* entry, int object, int chunk)
 {
     int p[3];
     terrain_chunk_position(terrain, chunk, p);
@@ -507,7 +507,7 @@ static int needs_skirts(const Terrain* terrain, const Entry* entry, int chunk)
     {
         int neighbor = terrain_chunk_index(terrain, p[0] + i % 3 - 1, p[1] + i / 3 % 3 - 1, p[2] + i / 9 - 1);
 
-        if (neighbor >= 0 && entry->chunks[neighbor].mesh && entry->levels[neighbor] != entry->levels[chunk])
+        if (neighbor >= 0 && entry->chunks[neighbor].mesh && (entry->levels[neighbor] != entry->levels[chunk] || (filter && filter(object, neighbor))))
         {
             return 1;
         }
@@ -564,7 +564,7 @@ void scene_terrain_add(const SceneObject* object, int index, const Terrain* terr
             continue;
         }
 
-        int index_count = lod->index_count + (needs_skirts(terrain, entry, i) ? lod->skirt_index_count : 0);
+        int index_count = lod->index_count + (needs_skirts(terrain, entry, index, i) ? lod->skirt_index_count : 0);
         int own = chunk->lods[0].vertex_count;
         Render3DDrawOptions options;
         int id = scene_lighting_mesh_options(object, terrain_chunk_bake_key(object->name, i, chunk->hash), own, chunk->lightmap_sources,
@@ -603,6 +603,19 @@ float scene_terrain_view_distance(const Scene* scene, WorldPos eye)
     }
 
     return SDL_min(far_plane, MAX_FAR_PLANE);
+}
+
+int scene_terrain_chunk_hash(const Terrain* terrain, int chunk, uint32_t* out_hash)
+{
+    const Entry* entry = find_entry(terrain);
+
+    if (!entry || !entry->chunks[chunk].mesh)
+    {
+        return 0;
+    }
+
+    *out_hash = entry->chunks[chunk].hash;
+    return 1;
 }
 
 void scene_terrain_set_filter(SceneTerrainFilter new_filter)

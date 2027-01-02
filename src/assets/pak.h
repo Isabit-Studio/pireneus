@@ -90,7 +90,9 @@ typedef enum
     PAK_LIGHTMAP,           // a PakTexture, by "<scene>#<page>"
     PAK_PROBES,             // the probe volume's data, by scene
     PAK_WORLD,              // a PakWorld, by scene : the partitioned ones'
-    PAK_CELL                // the SceneObjects of one of its cells, by "<scene>@<index>"
+    PAK_CELL,               // the SceneObjects of one of its cells, by "<scene>@<index>"
+    PAK_HLOD,               // an HlodHeader, by scene (scene/scene_hlod.h)
+    PAK_HLOD_PROXY          // an HlodMesh, by "<scene>%<node>"
 } PakKind;
 
 typedef enum
@@ -159,7 +161,7 @@ typedef struct
     int32_t object_count;
     int32_t level_mesh_count;
     int32_t has_lighting;
-    int32_t reserved;
+    int32_t has_hlod;
     uint64_t objects;       // offset
 } PakScene;
 

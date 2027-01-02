@@ -30,6 +30,9 @@ float scene_terrain_view_distance(const Scene* scene, WorldPos eye);
 typedef int (*SceneTerrainFilter)(int object, int chunk);
 void scene_terrain_set_filter(SceneTerrainFilter filter);
 
+// What tells a chunk's mesh from the others (TerrainMesh::hash), as last updated. 0 : there's nothing to draw in it.
+int scene_terrain_chunk_hash(const Terrain* terrain, int chunk, uint32_t* out_hash);
+
 typedef struct
 {
     int chunks;              // with something to draw

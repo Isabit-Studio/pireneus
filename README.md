@@ -63,6 +63,8 @@ What it includes:
 - **Physics**: Box3D for 3D, Box2D for 2D, with a dynamic character controller.
 - **[World partition](docs/World-Partition.md)**: worlds of any size, loaded around the players, with 64-bit positions; the
   same game runs as a server, without a window.
+- **[HLOD](docs/HLOD.md)**: static objects, terrains and their materials, baked together on their own for what's far, or by
+  hand into a model.
 - **[Scripting](docs/Scripting.md)**: C or C++ in the project, for 2D and 3D alike: objects, physics, animation, camera,
   audio, input, and making the standalone game. Linked in a library or in the game's program, as the project chooses.
 - **Editor**: projects, asset browser, hierarchy, inspector, gizmos, play mode, tilemap painting.

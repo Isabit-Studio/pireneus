@@ -6,6 +6,7 @@
 #include "assets/assets.h"
 #include "renderer/render2d/render2d.h"
 #include "scene/scene_animation.h"
+#include "scene/scene_hlod.h"
 #include "scene/scene_lighting.h"
 #include "scene/scene_terrain.h"
 #include "scene/scene_tilemap.h"
@@ -21,6 +22,7 @@ typedef struct
     int object;
     int animated;
     int visibility;          // scene_lighting_visible()'s ; -1 : always visible
+    int member;              // scene_hlod_enter()'s ; -1 : no proxy stands for it
     int left_out;            // of this frame
     float bounds[6];
     PbrMaterial material;
@@ -41,6 +43,8 @@ typedef struct
 {
     int object;
     const Terrain* terrain;
+    int* members;            // per chunk, as Draw::member ; NULL : not looked for yet
+    uint32_t revision;       // the terrain's, when they were
 } TerrainDraw;
 
 static const Scene* scene;
@@ -177,6 +181,17 @@ static void level_material(const SceneObject* object, const LevelMeshPart* part,
     }
 }
 
+// What its parts are to the HLODs. 0 : nothing.
+static uint64_t hlod_key(const SceneObject* object, const LevelMesh* level)
+{
+    if (!scene_hlod_active() || object->is_2d || !scene_object_is_static_for(object, SCENE_STATIC_FOR_HLOD))
+    {
+        return 0;
+    }
+
+    return hlod_object_key(object, level ? level->vertex_count : 0, level ? level->bounds : NULL);
+}
+
 static Draw* add_draw(int object, Mesh* mesh, int first_index, int index_count, const float bounds[6])
 {
     if (draw_count == draw_capacity)
@@ -198,6 +213,7 @@ static Draw* add_draw(int object, Mesh* mesh, int first_index, int index_count, 
     draw->first_index = first_index;
     draw->index_count = index_count;
     draw->object = object;
+    draw->member = -1;
     draw->animated = scene->objects[object].animation[0] != '\0';
     SDL_memcpy(draw->bounds, bounds, sizeof(draw->bounds));
     return draw;
@@ -207,6 +223,8 @@ static void add_level_mesh(int index, int with_tools)
 {
     const SceneObject* object = &scene->objects[index];
     const LevelMesh* level = assets_level_mesh(object->mesh);
+    uint64_t key = level ? hlod_key(object, level) : 0;
+    int shown = 0; // parts that the game shows : the others don't count for the HLODs
 
     for (int p = 0; level && level->mesh && p < level->part_count; p++)
     {
@@ -217,7 +235,10 @@ static void add_level_mesh(int index, int with_tools)
         {
             level_material(object, part, &draw->material);
             draw->visibility = scene_lighting_options(object, level->vertex_count, 0, draw->material.alpha_cutoff > 0.0f, &draw->options);
+            draw->member = key && !part->tool ? scene_hlod_enter(key, shown) : -1;
         }
+
+        shown += !part->tool;
     }
 }
 
@@ -225,6 +246,7 @@ static void add_model(int index)
 {
     const SceneObject* object = &scene->objects[index];
     const ModelAsset* model = assets_model(object->model);
+    uint64_t key = model ? hlod_key(object, NULL) : 0;
 
     for (int s = 0; model && s < model->submesh_count; s++)
     {
@@ -235,6 +257,7 @@ static void add_model(int index)
         {
             model_material(object, &model->materials[submesh->material], &draw->material);
             draw->visibility = scene_lighting_options(object, model->vertex_count, s, draw->material.alpha_cutoff > 0.0f, &draw->options);
+            draw->member = key ? scene_hlod_enter(key, s) : -1;
         }
     }
 }
@@ -299,8 +322,42 @@ static void add_terrain(int index)
 
     if (terrain)
     {
-        terrains[terrain_count].object = index;
-        terrains[terrain_count++].terrain = terrain;
+        TerrainDraw* draw = &terrains[terrain_count++];
+        SDL_zerop(draw);
+        draw->object = index;
+        draw->terrain = terrain;
+    }
+}
+
+static void leave_hlod(TerrainDraw* draw)
+{
+    for (int i = 0; draw->members && i < terrain_chunk_count(draw->terrain); i++)
+    {
+        scene_hlod_leave(draw->members[i]);
+    }
+
+    SDL_free(draw->members);
+    draw->members = NULL;
+}
+
+// Its chunks, for the HLODs : again whenever one was sculpted, since it's no longer what its proxy shows.
+static void enter_hlod(TerrainDraw* draw)
+{
+    if (draw->members && draw->revision == draw->terrain->revision)
+    {
+        return;
+    }
+
+    leave_hlod(draw);
+    uint64_t key = hlod_key(&scene->objects[draw->object], NULL);
+    int count = terrain_chunk_count(draw->terrain);
+    draw->members = key ? SDL_malloc(sizeof(int) * (size_t)count) : NULL;
+    draw->revision = draw->terrain->revision;
+
+    for (int i = 0; draw->members && i < count; i++)
+    {
+        uint32_t hash;
+        draw->members[i] = scene_terrain_chunk_hash(draw->terrain, i, &hash) ? scene_hlod_enter(hlod_chunk_key(key, hash), i) : -1;
     }
 }
 
@@ -359,11 +416,22 @@ static void forget_touched(void)
     touched_count = 0;
 }
 
+static void forget_terrains(void)
+{
+    for (int i = 0; i < terrain_count; i++)
+    {
+        SDL_free(terrains[i].members);
+    }
+
+    terrain_count = 0;
+}
+
 static void build(unsigned flags)
 {
+    scene_hlod_leave_all();
+    forget_terrains();
     draw_count = 0;
     draw_2d_count = 0;
-    terrain_count = 0;
     light_count = 0;
     moving_count = 0;
     SDL_memset(is_drawn, 0, (size_t)drawn_end);
@@ -397,6 +465,10 @@ static void update(unsigned flags)
             }
 
             kept++;
+        }
+        else
+        {
+            scene_hlod_leave(draws[i].member);
         }
     }
 
@@ -432,6 +504,10 @@ static void update(unsigned flags)
         if (!is_touched[terrains[i].object])
         {
             terrains[kept++] = terrains[i];
+        }
+        else
+        {
+            leave_hlod(&terrains[i]);
         }
     }
 
@@ -564,13 +640,26 @@ void scene_render_prepare(const Scene* new_scene, const ProjectSettings* new_set
     }
 
     matrices_origin = view.origin;
+
     // Their chunks change while the scene is played, whether anything else does or not.
     for (int i = 0; i < terrain_count && settings->render_path != RENDER_PATH_2D; i++)
     {
         scene_terrain_update(terrains[i].terrain);
+
+        if (scene_hlod_active())
+        {
+            enter_hlod(&terrains[i]);
+        }
     }
 
     scene_terrain_end_update();
+
+    // A game that starts a scene waits for its proxies, as it did for the rest. The editor goes on.
+    if (settings->render_path != RENDER_PATH_2D)
+    {
+        scene_hlod_update(&view, rebuild && !(flags & SCENE_RENDER_LIVE));
+    }
+
     prepare_2d();
 }
 
@@ -578,13 +667,8 @@ void scene_render_prepare(const Scene* new_scene, const ProjectSettings* new_set
 
 // What can't be in the image, nor shade what is : further than the camera sees, and out of the way of the sun's light to
 // where it shows shadows. `strict` : what's out of the view isn't there for the local lights' shadows either.
-static int is_out_of_reach(const Draw* draw, const Render3DCamera* camera, const float planes[6][4], float shadow_distance, int strict)
+static int is_out_of_reach(const float m[16], const float b[6], const Render3DCamera* camera, const float planes[6][4], float shadow_distance, int strict)
 {
-    const float* m = matrices[draw->object].m;
-    const float* b = draw->bounds;
-    const Render3DSkin* skin = draw->options.skin;
-    b = skin ? skin->bounds : b;
-
     const float center[3] = { (b[0] + b[3]) * 0.5f, (b[1] + b[4]) * 0.5f, (b[2] + b[5]) * 0.5f };
     const float half[3] = { (b[3] - b[0]) * 0.5f, (b[4] - b[1]) * 0.5f, (b[5] - b[2]) * 0.5f };
     Vec3 from_eye, size;
@@ -625,31 +709,87 @@ static void view_planes(const Render3DCamera* camera, float planes[6][4])
     render3d_frustum_planes(mat4_multiply(mat4_multiply(camera->projection, camera->view), from_eye), planes);
 }
 
-static void add_draws(const Render3DCamera* camera, float shadow_distance, int whole)
+static const float* draw_bounds(const Draw* draw)
+{
+    return draw->options.skin ? draw->options.skin->bounds : draw->bounds;
+}
+
+// What stands for the objects that are far away.
+static int add_proxies(const Render3DCamera* camera, const float planes[6][4], float shadow_distance, int whole)
+{
+    const SceneHlodDraw* proxies;
+    int count = scene_hlod_draws(&proxies);
+    int added = 0;
+
+    for (int i = 0; i < count; i++)
+    {
+        const SceneHlodDraw* proxy = &proxies[i];
+        Mat4 matrix = mat4_identity();
+        matrix.m[3] = (float)(proxy->corner[0] - camera->origin.x);
+        matrix.m[7] = (float)(proxy->corner[1] - camera->origin.y);
+        matrix.m[11] = (float)(proxy->corner[2] - camera->origin.z);
+
+        if (!whole && is_out_of_reach(matrix.m, proxy->bounds, camera, planes, shadow_distance, 0))
+        {
+            continue;
+        }
+
+        Render3DDrawOptions options;
+        SDL_zero(options);
+        options.has_skirts = proxy->material.alpha_cutoff <= 0.0f; // the others are leaves, seen from both sides
+
+        if (proxy->has_lightmap && scene_lighting_active())
+        {
+            options.lightmap = &proxy->lightmap;
+            options.static_shadows = scene_lighting_shadows_baked();
+        }
+
+        render3d_add(proxy->mesh, proxy->first_index, proxy->index_count, matrix.m, proxy->bounds, &proxy->material, &options);
+        added++;
+    }
+
+    return added;
+}
+
+static int chunk_is_replaced(int object, int chunk)
+{
+    for (int i = 0; i < terrain_count; i++)
+    {
+        if (terrains[i].object == object)
+        {
+            return terrains[i].members && scene_hlod_replaced(terrains[i].members[chunk]);
+        }
+    }
+
+    return 0;
+}
+
+static void add_draws(const Render3DCamera* camera, float shadow_distance, int whole, int with_proxies)
 {
     float planes[6][4];
     view_planes(camera, planes);
 
-    int wanted = 0;
+    int added = with_proxies ? add_proxies(camera, planes, shadow_distance, whole) : 0;
+    int wanted = added;
 
     for (int i = 0; i < draw_count; i++)
     {
         Draw* draw = &draws[i];
         draw->options.hidden_from_view = draw->visibility >= 0 && !scene_lighting_visible(draw->visibility);
         draw->options.skin = draw->animated ? scene_animation_skin(draw->object) : NULL;
-        draw->left_out = !whole && is_out_of_reach(draw, camera, planes, shadow_distance, 0);
+        draw->left_out = (with_proxies && scene_hlod_replaced(draw->member)) ||
+            (!whole && is_out_of_reach(matrices[draw->object].m, draw_bounds(draw), camera, planes, shadow_distance, 0));
         wanted += !draw->left_out;
     }
 
     // Still too many : what's behind the camera makes room for what it sees.
     int strict = wanted > RENDER3D_MAX_DRAWS;
-    int added = 0;
 
     for (int i = 0; i < draw_count; i++)
     {
         const Draw* draw = &draws[i];
 
-        if (!draw->left_out && !(strict && is_out_of_reach(draw, camera, planes, shadow_distance, 1)))
+        if (!draw->left_out && !(strict && is_out_of_reach(matrices[draw->object].m, draw_bounds(draw), camera, planes, shadow_distance, 1)))
         {
             render3d_add(draw->mesh, draw->first_index, draw->index_count, matrices[draw->object].m, draw->bounds, &draw->material, &draw->options);
             added++;
@@ -701,7 +841,9 @@ static int draw_3d(const Render3DCamera* camera, int width, int height, int capt
     scene_lighting_begin(camera->origin, camera->eye, !capture);
 
     // Realtime GI sees all around, if it's over the whole scene : its rays meet what's behind the camera.
-    add_draws(camera, quality.shadow_distance, view.orthographic || (quality.gi_enabled && camera->gi_distance <= 0.0f));
+    // Captures are kept : they show the objects as they are.
+    add_draws(camera, quality.shadow_distance, view.orthographic || (quality.gi_enabled && camera->gi_distance <= 0.0f), !capture);
+    scene_terrain_set_filter(!capture && scene_hlod_active() ? chunk_is_replaced : NULL);
 
     for (int i = 0; i < terrain_count; i++)
     {
@@ -782,7 +924,9 @@ void scene_render_clear(void)
     built = 0;
     scene = NULL;
     environment = NULL;
-    draw_count = draw_2d_count = light_count = terrain_count = moving_count = 0;
+    scene_hlod_leave_all();
+    forget_terrains();
+    draw_count = draw_2d_count = light_count = moving_count = 0;
     SDL_memset(is_drawn, 0, (size_t)drawn_end);
     drawn_end = 0;
     forget_touched();

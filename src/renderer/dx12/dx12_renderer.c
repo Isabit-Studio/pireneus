@@ -3597,10 +3597,13 @@ int dx12_gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int coun
         instances[i].AccelerationStructure = built ? ID3D12Resource_GetGPUVirtualAddress(structures[i]) : 0;
     }
 
-    ID3D12Resource* instance_buffer = built ? create_filled_upload_buffer(instances, sizeof(instances)) : NULL;
+    void* mapped = NULL;
+    ID3D12Resource* instance_buffer = built ? create_upload_buffer(D3D12_HEAP_TYPE_UPLOAD, sizeof(instances), &mapped) : NULL;
 
     if (instance_buffer)
     {
+        SDL_memcpy(mapped, instances, sizeof(instances));
+
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
             .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
             .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,

@@ -1,4 +1,4 @@
-#include "texture_compiler.h"
+#include "render/texture_compiler.h"
 
 #include <SDL3/SDL.h>
 

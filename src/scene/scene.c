@@ -4,6 +4,7 @@
 #include <stddef.h>
 
 #include "bake/bake_data.h"
+#include "hlod/hlod_data.h"
 
 #define DEG_TO_RAD (SDL_PI_F / 180.0f)
 #define RAD_TO_DEG (180.0f / SDL_PI_F)
@@ -25,6 +26,7 @@ void scene_init(Scene* scene)
     scene->partition.cell_size = 64.0f;
     scene->partition.load_distance = 192.0f;
     scene->partition.view_distance = 500.0f;
+    hlod_default_settings(&scene->hlod);
 }
 
 void scene_object_init(SceneObject* object, const char* name)
@@ -58,7 +60,17 @@ void scene_object_init(SceneObject* object, const char* name)
 
 int scene_object_is_static(const SceneObject* object)
 {
-    return (object->body_type == SCENE_BODY_NONE || object->body_type == SCENE_BODY_STATIC) && !object->animation[0] && !object->scripts[0].name[0];
+    if (object->static_mode == SCENE_STATIC_NEVER || object->animation[0] || (object->body_type != SCENE_BODY_NONE && object->body_type != SCENE_BODY_STATIC))
+    {
+        return 0;
+    }
+
+    return object->static_mode == SCENE_STATIC_ALWAYS || !object->scripts[0].name[0];
+}
+
+int scene_object_is_static_for(const SceneObject* object, int use)
+{
+    return !(object->static_exclude & use) && scene_object_is_static(object);
 }
 
 int scene_object_script_count(const SceneObject* object)

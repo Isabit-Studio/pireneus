@@ -15,6 +15,8 @@
 //     tilemap_editor.cpp          tilemaps
 //     terrain_editor.cpp          terrains : plains, planets, floating islands
 //     lighting.cpp                baking the lighting
+//     hlod.cpp                    baking what's drawn from afar ; the panel of that name
+//     bake_selection.cpp          baking objects into a single model
 //     world.cpp                   the scenes placed in this one, and its partition
 //     build_game.cpp              making a standalone game
 //     scripts.cpp                 the project's scripts : compiled, loaded ; the menu and the panel of that name
@@ -234,6 +236,20 @@ unsigned lighting_bake_number(void);       // changes with it
 GpuBuffer* lighting_probe_points(int* out_probe_count, int* out_brick_count); // for Render3DDebug::probe_points ; NULL : no volume
 int lighting_capture_render(void);         // capturing reflection probes : renders a face instead of the view ; 1 if it did
 
+// --- HLODs (hlod.cpp) ---
+void hlod_scene_loaded(void);   // after the scene changed : its proxies, if there are some
+void hlod_scene_changed(void);  // what they're made of, for good : builds them again, if it's to be automatic
+void hlod_update(void);         // every frame, before the scene is prepared
+void hlod_release(void);        // stops building, and closes their file : another program will. Then : hlod_scene_loaded()
+void hlod_shutdown(void);
+
+// --- Baking objects into a model (bake_selection.cpp) ---
+
+bool bake_selection_possible(void); // something that can be is selected
+void bake_selection_open(void);     // its window
+void bake_selection_draw(void);     // every frame
+void bake_selection_shutdown(void);
+
 // --- Level editing (level_editor.cpp), after Valve's Hammer (Source 2) ---
 enum { SELECT_VERTICES, SELECT_EDGES, SELECT_FACES, SELECT_MESHES, SELECT_OBJECTS, SELECTION_MODE_COUNT };
 enum { TOOL_SELECT, TOOL_BLOCK, TOOL_CLIP };
@@ -350,6 +366,7 @@ void editor_draw_main_menu(void);
 
 void editor_draw_level_panel(bool* open);
 void editor_draw_tools_panel(bool* open);
+void editor_draw_hlod_panel(bool* open);
 void editor_draw_environment_panel(bool* open);
 void editor_draw_world_panel(bool* open);
 void editor_draw_hierarchy(bool* open);

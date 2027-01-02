@@ -138,6 +138,7 @@ static void show_scene(const char* path)
     {
         SDL_snprintf(editor_scene_path, sizeof(editor_scene_path), "%s", path);
         lighting_scene_loaded();
+        hlod_scene_loaded();
     }
 
     scene_render_clear();

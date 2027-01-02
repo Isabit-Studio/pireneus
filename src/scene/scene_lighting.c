@@ -153,7 +153,7 @@ void scene_lighting_begin(WorldPos origin, Vec3 eye, int with_reflections)
 
 int scene_lighting_bakeable(const SceneObject* object)
 {
-    return !object->instance && !object->hidden && object->state == SCENE_OBJECT_ACTIVE && scene_object_is_static(object) && (object->mesh || object->model[0] || object->terrain[0]) && !object->is_2d;
+    return !object->instance && !object->hidden && object->state == SCENE_OBJECT_ACTIVE && scene_object_is_static_for(object, SCENE_STATIC_FOR_LIGHTING) && (object->mesh || object->model[0] || object->terrain[0]) && !object->is_2d;
 }
 
 // A UV per vertex : the baked ones, then those found from them. SDL_free() it, unless it's `uvs` itself.
@@ -298,6 +298,11 @@ int scene_lighting_mesh_options(const SceneObject* object, uint32_t key, int ver
 int scene_lighting_visible(int id)
 {
     return !active || bake_visible_from(current.bake, culling_cell, id);
+}
+
+int scene_lighting_shadows_baked(void)
+{
+    return active && bake_probes_cover_scene(current.bake);
 }
 
 int scene_lighting_light_baked_out(const SceneObject* object)

@@ -3,3 +3,8 @@ add_executable(pireneus-world-test world_test.c)
 target_link_libraries(pireneus-world-test PRIVATE pireneus_authoring)
 pireneus_program(pireneus-world-test)
 add_test(NAME world COMMAND pireneus-world-test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+add_executable(pireneus-hlod-test hlod_test.c)
+target_link_libraries(pireneus-hlod-test PRIVATE pireneus_authoring)
+pireneus_program(pireneus-hlod-test)
+add_test(NAME hlod COMMAND pireneus-hlod-test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})

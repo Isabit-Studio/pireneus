@@ -84,6 +84,22 @@ typedef enum
     SCENE_OBJECT_DESTROYED  // while playing only : nothing anymore, a hole in the scene's objects
 } SceneObjectState;
 
+// Whether an object stays as it is while the scene is played.
+typedef enum
+{
+    SCENE_STATIC_AUTOMATIC, // yes, if nothing can move it : no body that moves, no animation, no script
+    SCENE_STATIC_ALWAYS,    // yes, though it has scripts : they never move it
+    SCENE_STATIC_NEVER      // no : something else will move it, such as another object's script
+} SceneStaticMode;
+
+// What static objects are made into, or sorted by. An object can be left out of some (SceneObject::static_exclude).
+typedef enum
+{
+    SCENE_STATIC_FOR_LIGHTING = 1, // lightmaps : it receives baked light, and casts baked shadows
+    SCENE_STATIC_FOR_HLOD = 2,     // proxies : from afar, it's drawn merged with what's around it (scene/scene_hlod.h)
+    SCENE_STATIC_FOR_WORLD = 4     // a partitioned scene's cells : it comes and goes with the one it's in
+} SceneStaticUse;
+
 typedef struct
 {
     char name[SCENE_SCRIPT_NAME_SIZE];     // of its class ; "" : no script
@@ -103,6 +119,8 @@ typedef struct
     // (not scaled). It may place others itself. "" : none.
     char scene[SCENE_PATH_SIZE];
 
+    int static_mode;        // SceneStaticMode
+    int static_exclude;     // SceneStaticUse, a bit each : what it's left out of, though it's static
     int always_loaded;      // in a partitioned scene : there wherever players are, rather than with its cell
     uint32_t instance;      // while playing : which of the scenes placed in this one it comes from ; 0 : its own
     uint32_t world_id;      // while playing : the same for a server and all its clients ; 0 : made by a script
@@ -216,6 +234,18 @@ typedef struct
     float view_distance;    // meters : how far the camera sees, whether the scene is partitioned or not
 } ScenePartition;
 
+// The scene's HLODs (hlod/hlod_data.h) : proxies, each a single mesh made of many static objects, drawn in their place from
+// afar. How they're built, and when they're shown.
+typedef struct
+{
+    int enabled;             // built with the game, and drawn
+    float cell_size;         // meters : the finest cells. A partitioned scene has its own (ScenePartition)
+    float distance;          // meters : about how far the finest proxies replace the objects ; each level after, twice as far
+    float pixel_error;       // pixels : how much a proxy may differ from what it replaces, when it does, on a 1080p screen
+    int max_texture_size;    // texels : of a proxy's textures
+    int foliage;             // thin it out from afar (0 : all of it stays)
+} HlodSettings;
+
 typedef struct
 {
     SceneObject objects[SCENE_MAX_OBJECTS];
@@ -229,6 +259,7 @@ typedef struct
     int use_environment_sun; // take the sun's direction and color from the skybox, if it has one
     SceneClouds clouds;
     ScenePartition partition;
+    HlodSettings hlod;
 
     // Where the editor's camera was when the scene was saved (an orbit around `view_target`), so it
     // reopens there. has_view = 0 : the editor's default view.
@@ -242,9 +273,10 @@ typedef struct
 void scene_init(Scene* scene);
 void scene_object_init(SceneObject* object, const char* name);
 
-// Whether it stays as it is while the scene is played : no script, no animation, and no body that moves. What can be
-// baked, and what a game computes only once.
+// Whether it stays as it is while the scene is played (SceneStaticMode) : what can be baked, and what a game computes
+// only once. Never with an animation or a body that moves, whatever it was set to.
 int scene_object_is_static(const SceneObject* object);
+int scene_object_is_static_for(const SceneObject* object, int use); // SceneStaticUse : and it isn't left out of it
 
 // An object's scripts, by the name of their class.
 int scene_object_script_count(const SceneObject* object);

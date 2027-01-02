@@ -28,6 +28,7 @@
 #include "renderer/render3d/render3d.h"
 #include "renderer/renderer.h"
 #include "scene/scene_animation.h"
+#include "scene/scene_hlod.h"
 #include "scene/scene_lighting.h"
 #include "scene/scene_render.h"
 #include "scene/scene_runtime.h"
@@ -222,6 +223,14 @@ static void print_frames(int count, Uint64 duration, Uint64 worst)
         scene_streaming_stats(&stats);
         printf("World : %d cells in, %d on their way, %d objects, %d remembered ; streaming took %.3f ms at worst.\n", stats.cells_in,
             stats.cells_loading, stats.objects, stats.remembered, stats.worst_ms);
+    }
+
+    if (scene_hlod_active())
+    {
+        SceneHlodStats stats;
+        scene_hlod_get_stats(&stats);
+        printf("HLODs : %d proxies drawn, for %d parts of objects ; %d triangles, %d on their way, %.1f MB.\n", stats.proxies, stats.replaced,
+            stats.triangles, stats.loading, (double)stats.memory / (1024.0 * 1024.0));
     }
 }
 
@@ -476,6 +485,7 @@ int main(int argc, char** argv)
     wait_renderer_idle();
     scene_animation_clear();
     scene_render_shutdown();
+    scene_hlod_set(NULL);
     scene_lighting_set(NULL);
 
     if (!loaded)

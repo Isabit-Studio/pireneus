@@ -23,6 +23,7 @@ EditorPanel editor_panels[] = {
     { "Assets", editor_draw_asset_browser, true },
     { "Tilemap", editor_draw_tilemap_panel, false },
     { "Terrain", editor_draw_terrain_panel, false },
+    { "HLOD", editor_draw_hlod_panel, false },
     { "2D Views", editor_draw_2d_views, false },
     { "Project Settings", editor_draw_project_settings, false },
 #ifndef PIRENEUS_UWP
@@ -195,6 +196,8 @@ void editor_update(void)
     build_game_update();
     profiler_draw();
     lighting_update();
+    bake_selection_draw();
+    hlod_update();
     render_debug_draw();
     handle_shortcuts();
 
@@ -285,6 +288,8 @@ void editor_close(void)
     editor_asset_browser_shutdown();
     scene_render_shutdown();
     render_debug_shutdown();
+    bake_selection_shutdown();
+    hlod_shutdown();
     lighting_shutdown();
     render3d_destroy();
     render3d_ready = false;

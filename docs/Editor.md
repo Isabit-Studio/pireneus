@@ -20,6 +20,7 @@ It is written in simple C++, on Dear ImGui and ImGuizmo, in `editor/app/`. Each 
 | `tilemap_editor.cpp` | [Tilemaps](Tilemaps) |
 | `world.cpp` | The World panel, placed scenes (see [World partition](World-Partition)) |
 | `terrain_editor.cpp` | [Terrain](Terrain) |
+| `hlod.cpp`, `bake_selection.cpp` | The HLOD panel; baking objects into one model (see [HLOD](HLOD)) |
 | `lighting.cpp` | Bakes, reflection probe captures (see [Baked lighting](Baked-Lighting)) |
 | `scripts.cpp`, `script_component.cpp` | [Scripts](Scripting): compiling and loading them; their properties in the inspector |
 | `build_game.cpp`, `tool_process.cpp` | Making a [standalone game](Standalone-Games); running `pireneus-build` |
@@ -52,11 +53,11 @@ What a scene looks like and how it plays isn't in the editor: it's the engine's 
   - Level and Materials: level editing;
   - 2D Views;
   - Hierarchy: Ctrl for multiple selection, eye icon to hide;
-  - Inspector: Transform, Placed Scene, Model or Mesh, Animation, Sprite, Tilemap, Terrain, Material, Light, Reflection Probe,
-    Adaptive Probe Volume, Rigid Body,
+  - Inspector: [Static](HLOD#static), Transform, Placed Scene, Model or Mesh, Animation, Sprite, Tilemap, Terrain, Material,
+    Light, Reflection Probe, Adaptive Probe Volume, Rigid Body,
     Audio Source, Character Controller and the project's [scripts](Scripting), Add Component;
   - Assets;
-  - and, closed at first: [World](World-Partition), Tilemap, Terrain, Project Settings, Build Game, Scripts.
+  - and, closed at first: [World](World-Partition), [HLOD](HLOD), Tilemap, Terrain, Project Settings, Build Game, Scripts.
 - **Asset browser**:
   - folder tree, thumbnails, search;
   - import (an image can become a Texture, a Sprite or a Skybox);

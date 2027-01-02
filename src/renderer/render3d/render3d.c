@@ -561,7 +561,7 @@ void render3d_add(Mesh* mesh, int first_index, int index_count, const float mode
     instance->geometry[1] = gpu_mesh_indices_index(mesh);
     instance->geometry[2] = (uint32_t)first_index;
     instance->geometry[3] = (material->alpha_cutoff > 0.0f ? 1u : 0u) | (material->ignore_vertex_color ? 2u : 0u) | (material->normal_y_down ? 4u : 0u) |
-        (material->terrain_layers ? 8u : 0u);
+        (material->terrain_layers ? 8u : 0u) | (options && options->has_skirts ? 64u : 0u);
 
     SDL_memcpy(instance->base_color, material->base_color, sizeof(instance->base_color));
     SDL_memcpy(instance->emissive, material->emissive, sizeof(float) * 3);

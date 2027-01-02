@@ -27,6 +27,7 @@ them as they are to the project's wiki (see [Publishing this wiki](#publishing-t
 - [macOS](macOS): Apple silicon and Intel Macs, the Metal backend.
 - [Projects, assets and scenes](Projects-Assets-and-Scenes)
 - [World partition](World-Partition): worlds of any size, 64-bit positions, servers.
+- [HLOD and mesh baking](HLOD): meshes, terrains and materials baked together, for what's far; static objects.
 - [Physics and play mode](Physics-and-Play-Mode)
 - [Scripting](Scripting): a game's own code, in 2D and 3D, linked statically or dynamically.
 - [Audio](Audio)

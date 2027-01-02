@@ -720,6 +720,104 @@ static bool draw_audio(SceneObject* object)
     return edit_started;
 }
 
+// --- Static -----------------------------------------------------------------------------------
+
+static const char* const static_modes[] = { "Automatic", "Always", "Never" }; // SceneStaticMode
+
+static const struct { const char* name; int use; const char* tooltip; } static_uses[] = {
+    { "Lightmaps", SCENE_STATIC_FOR_LIGHTING, "Lit by the lightmaps, and in the baked light and shadows of what's around it.\n"
+        "Without : it's lit by the light probes, as what moves" },
+    { "HLOD", SCENE_STATIC_FOR_HLOD, "From afar, drawn as a part of a proxy : a single mesh made of all that's around it.\n"
+        "Without : always drawn itself, whatever the distance" },
+    { "World cells", SCENE_STATIC_FOR_WORLD, "In a partitioned scene, comes and goes with the cell it's in.\n"
+        "Without : followed on its own, as what moves" }
+};
+
+// Why an object isn't static though it may be meant to be. NULL : it is, or it's what was asked for.
+static const char* why_moving(const SceneObject* object)
+{
+    if (scene_object_is_static(object) || object->static_mode == SCENE_STATIC_NEVER)
+    {
+        return NULL;
+    }
+
+    return object->animation[0] ? "it's animated" :
+        object->body_type != SCENE_BODY_NONE && object->body_type != SCENE_BODY_STATIC ? "its body moves" : "it has a script";
+}
+
+// For all of the selection : a level has hundreds of them.
+static void draw_static(SceneObject* object)
+{
+    int mode = object->static_mode;
+    bool is_static = scene_object_is_static(object);
+    const char* why = why_moving(object);
+    char preview[64];
+    SDL_snprintf(preview, sizeof(preview), "%s%s", static_modes[mode], mode != SCENE_STATIC_AUTOMATIC ? "" : is_static ? " : yes" : " : no");
+
+    if (ImGui::BeginCombo("Static", preview))
+    {
+        for (int i = 0; i < (int)SDL_arraysize(static_modes); i++)
+        {
+            if (ImGui::Selectable(static_modes[i], i == mode) && i != mode)
+            {
+                editor_begin_edit();
+
+                for (int o = 0; o < editor_scene.count; o++)
+                {
+                    if (editor_scene.objects[o].selected || &editor_scene.objects[o] == object)
+                    {
+                        editor_scene.objects[o].static_mode = i;
+                    }
+                }
+            }
+        }
+
+        ImGui::EndCombo();
+    }
+
+    ImGui::SetItemTooltip("Static objects never move while the scene is played : they can be baked.\n"
+        "Automatic : those that have no moving body, no animation and no script.\n"
+        "Always : even with scripts, that never move them.\n"
+        "Never : something else moves it, such as another object's script.");
+
+    if (why && mode == SCENE_STATIC_ALWAYS)
+    {
+        ImGui::TextDisabled("It can't be : %s.", why);
+    }
+
+    if (!is_static)
+    {
+        return;
+    }
+
+    for (int u = 0; u < (int)SDL_arraysize(static_uses); u++)
+    {
+        bool used = !(object->static_exclude & static_uses[u].use);
+
+        if (u > 0)
+        {
+            ImGui::SameLine();
+        }
+
+        if (ImGui::Checkbox(static_uses[u].name, &used))
+        {
+            editor_begin_edit();
+
+            for (int o = 0; o < editor_scene.count; o++)
+            {
+                SceneObject* changed = &editor_scene.objects[o];
+
+                if (changed->selected || changed == object)
+                {
+                    changed->static_exclude = used ? changed->static_exclude & ~static_uses[u].use : changed->static_exclude | static_uses[u].use;
+                }
+            }
+        }
+
+        ImGui::SetItemTooltip("%s", static_uses[u].tooltip);
+    }
+}
+
 // --- The panel --------------------------------------------------------------------------------
 
 static const Component components[] = {
@@ -822,6 +920,7 @@ void editor_draw_inspector(bool* open)
     ImGui::InputText("Name", object->name, sizeof(object->name));
     edit_started |= ImGui::IsItemActivated();
     ImGui::PopItemWidth();
+    draw_static(object);
 
     if (editor_scene.partition.grid != SCENE_GRID_NONE)
     {

@@ -199,6 +199,15 @@ static int add_external_texture(Builder* builder, const char* directory, const c
 
 static int add_embedded_texture(Builder* builder, const void* data, size_t size)
 {
+    // The same one may be used several times : its channels are often occlusion, roughness and metalness.
+    for (int i = 0; i < builder->texture_count; i++)
+    {
+        if (builder->textures[i].data && builder->textures[i].size == size && SDL_memcmp(builder->textures[i].data, data, size) == 0)
+        {
+            return i;
+        }
+    }
+
     if (builder->texture_count == builder->texture_capacity)
     {
         builder->texture_capacity = SDL_max(8, builder->texture_capacity * 2);
@@ -1137,7 +1146,7 @@ static void gltf_read_material(Builder* builder, const char* directory, const cg
 
     for (int i = 0; i < 3; i++)
     {
-        material->emissive[i] = source->emissive_factor[i];
+        material->emissive[i] = source->emissive_factor[i] * (source->has_emissive_strength ? source->emissive_strength.emissive_strength : 1.0f);
     }
 
     material->normal_scale = source->normal_texture.texture ? source->normal_texture.scale : 1.0f;

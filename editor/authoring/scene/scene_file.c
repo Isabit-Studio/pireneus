@@ -5,6 +5,7 @@
 #include <stdlib.h>
 
 #include "bake/bake_data.h"
+#include "hlod/hlod_data.h"
 #include "json/json.h"
 #include "meshedit/edit_mesh.h"
 #include "scene/scene_view.h"
@@ -15,6 +16,13 @@
 #define CHARACTER_SCRIPT "Character Controller"
 
 static const char* const grid_names[] = { "none", "xz", "xy", "xyz" }; // SceneGrid
+static const char* const static_names[] = { "automatic", "always", "never" }; // SceneStaticMode
+
+static const struct { int use; const char* name; } static_uses[] = {
+    { SCENE_STATIC_FOR_LIGHTING, "lighting" },
+    { SCENE_STATIC_FOR_HLOD, "hlod" },
+    { SCENE_STATIC_FOR_WORLD, "world" }
+};
 
 // --- Saving -------------------------------------------------------------------------------------
 
@@ -167,6 +175,15 @@ int scene_save(const Scene* scene, const char* path)
             grid_names[scene->partition.grid], scene->partition.cell_size, scene->partition.load_distance, scene->partition.view_distance);
     }
 
+    HlodSettings default_hlod;
+    hlod_default_settings(&default_hlod);
+
+    if (SDL_memcmp(&scene->hlod, &default_hlod, sizeof(default_hlod)) != 0)
+    {
+        write_text(&w, "  \"hlod\": { \"enabled\": %d, \"cell_size\": %g, \"distance\": %g, \"pixel_error\": %g, \"max_texture_size\": %d, \"foliage\": %d },\n",
+            scene->hlod.enabled, scene->hlod.cell_size, scene->hlod.distance, scene->hlod.pixel_error, scene->hlod.max_texture_size, scene->hlod.foliage);
+    }
+
     write_text(&w, "  \"objects\": [\n");
 
     for (int i = 0; i < scene->count; i++)
@@ -189,6 +206,21 @@ int scene_save(const Scene* scene, const char* path)
         if (o->always_loaded)
         {
             write_text(&w, ", \"always_loaded\": 1");
+        }
+
+        if (o->static_mode != SCENE_STATIC_AUTOMATIC || o->static_exclude)
+        {
+            write_text(&w, ", \"static\": { \"mode\": \"%s\"", static_names[o->static_mode]);
+
+            for (int u = 0; u < (int)SDL_arraysize(static_uses); u++)
+            {
+                if (o->static_exclude & static_uses[u].use)
+                {
+                    write_text(&w, ", \"%s\": 0", static_uses[u].name);
+                }
+            }
+
+            write_text(&w, " }");
         }
 
         if (o->model[0])
@@ -371,6 +403,37 @@ static void read_partition(const JsonValue* value, ScenePartition* out)
     out->view_distance = SDL_max(1.0f, (float)json_number(json_object_get(value, "view_distance"), out->view_distance));
 }
 
+static void read_hlod(const JsonValue* value, HlodSettings* out)
+{
+    out->enabled = json_int(json_object_get(value, "enabled"), 0) != 0;
+    out->cell_size = SDL_max(1.0f, (float)json_number(json_object_get(value, "cell_size"), out->cell_size));
+    out->distance = SDL_max(1.0f, (float)json_number(json_object_get(value, "distance"), out->distance));
+    out->pixel_error = SDL_max(0.1f, (float)json_number(json_object_get(value, "pixel_error"), out->pixel_error));
+    out->max_texture_size = SDL_clamp(json_int(json_object_get(value, "max_texture_size"), out->max_texture_size), 64, 8192);
+    out->foliage = json_int(json_object_get(value, "foliage"), out->foliage) != 0;
+}
+
+static void read_static(const JsonValue* value, SceneObject* out)
+{
+    const char* mode = json_string(json_object_get(value, "mode"), static_names[SCENE_STATIC_AUTOMATIC]);
+
+    for (int i = 0; i < (int)SDL_arraysize(static_names); i++)
+    {
+        if (SDL_strcmp(mode, static_names[i]) == 0)
+        {
+            out->static_mode = i;
+        }
+    }
+
+    for (int u = 0; u < (int)SDL_arraysize(static_uses); u++)
+    {
+        if (!json_int(json_object_get(value, static_uses[u].name), 1))
+        {
+            out->static_exclude |= static_uses[u].use;
+        }
+    }
+}
+
 static void read_string(const JsonValue* object, const char* key, char* out, size_t out_size)
 {
     const char* value = json_string(json_object_get(object, key), NULL);
@@ -452,6 +515,7 @@ int scene_load(Scene* scene, const char* path)
     }
 
     read_partition(json_object_get(root, "partition"), &scene->partition);
+    read_hlod(json_object_get(root, "hlod"), &scene->hlod);
 
     const JsonValue* objects = json_object_get(root, "objects");
 
@@ -466,6 +530,7 @@ int scene_load(Scene* scene, const char* path)
         read_floats(json_object_get(entry, "scale"), o->scale, 3);
         read_string(entry, "scene", o->scene, sizeof(o->scene));
         o->always_loaded = json_int(json_object_get(entry, "always_loaded"), 0);
+        read_static(json_object_get(entry, "static"), o);
         read_string(entry, "model", o->model, sizeof(o->model));
         read_string(entry, "sprite", o->sprite, sizeof(o->sprite));
         read_string(entry, "terrain", o->terrain, sizeof(o->terrain));

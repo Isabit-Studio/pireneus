@@ -51,6 +51,7 @@ int scene_lighting_has_mesh(const SceneObject* object, uint32_t key); // whether
 int scene_lighting_mesh_options(const SceneObject* object, uint32_t key, int vertex_count, const TerrainLightmapSource* sources,
     int source_count, Render3DDrawOptions* out_options);
 
+int scene_lighting_shadows_baked(void); // whether the sun's shadows on static objects, and theirs, all are (Render3DDrawOptions::static_shadows)
 int scene_lighting_light_baked_out(const SceneObject* object); // a light that's all in the bake
 
 #ifdef __cplusplus

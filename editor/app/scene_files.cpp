@@ -136,6 +136,7 @@ void editor_new_scene(void)
     tilemap_editor_reset();
     terrain_editor_reset();
     lighting_scene_loaded();
+    hlod_scene_loaded();
     scene_render_clear();
     editor_dirty = 1;
     editor_set_status("New scene.");
@@ -168,6 +169,7 @@ bool editor_save_scene(void)
     editor_dirty = 0;
     editor_set_status("Saved '%s' (%d objects).", editor_scene_path, editor_scene.count);
     asset_database_refresh();
+    hlod_scene_changed();
 
     return true;
 }
@@ -200,6 +202,7 @@ bool editor_load_scene(const char* relative_path)
     tilemap_editor_reset();
     terrain_editor_reset();
     lighting_scene_loaded();
+    hlod_scene_loaded();
     scene_render_clear();
     editor_dirty = 0;
     editor_set_status("Loaded '%s' (%d objects).", copy, editor_scene.count);

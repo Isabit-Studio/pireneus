@@ -53,7 +53,13 @@ static bool start_build(const char* output, int link, bool run)
     percent = 0;
     stage[0] = '\0';
     run_after = run;
+    hlod_release(); // it brings them up to date
     finished = !tool_start(&builder, arguments);
+
+    if (finished)
+    {
+        hlod_scene_loaded();
+    }
 
     return !finished;
 }
@@ -94,6 +100,7 @@ void build_game_update(void)
     }
 
     finished = true;
+    hlod_scene_loaded();
     editor_set_status(builder.succeeded ? "The game is built." : "The game couldn't be built.");
 
     if (builder.succeeded && run_after)

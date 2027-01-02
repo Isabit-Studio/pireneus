@@ -234,6 +234,8 @@ typedef struct
                              // volume has the sun's (Render3DProbeVolume::sun_shadows) ; its lightmap's
                              // alpha shadows it
     const Render3DSkin* skin; // NULL : the mesh as it is
+    int has_skirts;          // some of its triangles only fill the cracks next to it, with the normals of the surface
+                             // they go down from : seen from behind, they're still lit as that surface
 } Render3DDrawOptions;
 
 // One object to draw this frame : `index_count` indices of `mesh` from `first_index`, `model` being its

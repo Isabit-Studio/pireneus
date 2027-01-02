@@ -11,6 +11,8 @@
 #include "assets/image_file.h"
 #include "bake/bake.h"
 #include "bake/bake_data_internal.h"
+#include "hlod/hlod_file.h"
+#include "hlod/hlod_scene.h"
 #include "jobs/jobs.h"
 #include "meshedit/edit_mesh.h"
 #include "meshedit/edit_mesh_geometry.h"
@@ -20,12 +22,12 @@
 #include "physics/collision_cook.h"
 #include "physics/physics.h"
 #include "render/environment_build.h"
+#include "render/texture_compiler.h"
 #include "renderer/render3d/half_float.h"
 #include "scene/scene_file.h"
 #include "scene/scene_tilemap.h"
 #include "script/script_registry.h"
 #include "script_compiler.h"
-#include "texture_compiler.h"
 #include "tiled/tiled_map_internal.h"
 #include "world/world_build.h"
 
@@ -1218,6 +1220,94 @@ static int add_lighting(const CompiledScene* scene)
     return 1;
 }
 
+// --- HLODs ------------------------------------------------------------------------------------------------------------
+
+typedef struct
+{
+    HlodScene* hlod;
+    HlodProgress progress;
+    SDL_AtomicInt is_done;
+    HlodBuildResult result;
+} HlodTask;
+
+static int SDLCALL build_hlod(void* context)
+{
+    HlodTask* task = context;
+    task->result = hlod_scene_build(task->hlod, &task->progress);
+    SDL_SetAtomicInt(&task->is_done, 1);
+    return 0;
+}
+
+// The ones next to the scene, once they're brought up to date : only what changed since is built again.
+static int add_hlods(const CompiledScene* compiled)
+{
+    if (!compiled->scene->hlod.enabled || project->settings.render_path == RENDER_PATH_2D)
+    {
+        return 0;
+    }
+
+    HlodTask task;
+    SDL_zero(task);
+    task.hlod = hlod_scene_create(compiled->world, compiled->scene, compiled->path);
+    SDL_Thread* thread = SDL_CreateThread(build_hlod, "hlods", &task);
+    int shown = -5;
+
+    while (!SDL_GetAtomicInt(&task.is_done))
+    {
+        int done = SDL_GetAtomicInt(&task.progress.done);
+        int total = SDL_GetAtomicInt(&task.progress.total);
+
+        int percent = total > 0 ? done * 100 / total : -1;
+
+        if (percent / 5 != shown / 5) // a line each : not too many
+        {
+            progress(85, "HLODs of %s : %d proxies out of %d", compiled->path, done, total);
+            shown = percent;
+        }
+
+        SDL_Delay(20);
+    }
+
+    SDL_WaitThread(thread, NULL);
+    hlod_scene_free(task.hlod);
+
+    char path[PATH_SIZE];
+    char name[SCENE_PATH_SIZE + 32];
+    hlod_scene_path(compiled->path, path, sizeof(path));
+
+    if (task.result == HLOD_BUILD_FAILED || (task.result == HLOD_BUILD_DONE && !hlod_build_commit(path)))
+    {
+        warn("the HLODs of '%s' couldn't be built : it has none.", compiled->path);
+        return 0;
+    }
+
+    HlodFile* file = hlod_file_open(path);
+
+    if (!file)
+    {
+        warn("the HLODs of '%s' can't be read : it has none.", compiled->path);
+        return 0;
+    }
+
+    const HlodHeader* header = hlod_file_header(file);
+    size_t size = hlod_header_size(header);
+    pak_writer_add(writer, PAK_HLOD, compiled->path, SDL_memcpy(SDL_malloc(size), header, size), size, NULL);
+
+    for (int n = 0; n < header->node_count; n++)
+    {
+        HlodMesh* mesh = hlod_nodes(header)[n].kind == HLOD_NODE_PROXY ? hlod_file_read(file, n) : NULL;
+
+        if (mesh)
+        {
+            SDL_snprintf(name, sizeof(name), "%s%%%d", compiled->path, n);
+            pak_writer_add(writer, PAK_HLOD_PROXY, name, mesh, (size_t)hlod_nodes(header)[n].size, NULL);
+        }
+    }
+
+    hlod_file_close(file);
+    return 1;
+}
+
 static void add_scene(const CompiledScene* compiled)
 {
     size_t tail = sizeof(Scene) - offsetof(Scene, count);
@@ -1226,6 +1316,7 @@ static void add_scene(const CompiledScene* compiled)
     stored.object_count = compiled->object_count;
     stored.level_mesh_count = (int32_t)compiled->mesh_count;
     stored.has_lighting = add_lighting(compiled);
+    stored.has_hlod = add_hlods(compiled);
 
     // The Scene's tail right after the header, whatever its alignment.
     Blob blob = { 0 };

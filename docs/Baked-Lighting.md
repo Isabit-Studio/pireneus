@@ -65,7 +65,7 @@ The Bistro's interior (1 million triangles, 8 texels per meter, 256 samples, Ryz
 
 What gets baked:
 
-- Editable meshes and models, unless hidden, 2D, or moving (dynamic or kinematic bodies, characters).
+- Editable meshes and models that are [static](HLOD#static), unless hidden, 2D, or left out with their **Lightmaps** box.
 - [Terrains](Terrain#baked-lighting), a mesh per chunk.
 - Tool materials (nodraw, clip) neither block nor bounce light.
 - Material assets bounce their base color; bake again after changing one. On a mesh's faces, what they emit isn't

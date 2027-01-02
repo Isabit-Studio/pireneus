@@ -18,6 +18,7 @@
 - [macOS](macOS)
 - [Projects, assets, scenes](Projects-Assets-and-Scenes)
 - [World partition](World-Partition)
+- [HLOD and mesh baking](HLOD)
 - [Physics and play mode](Physics-and-Play-Mode)
 - [Scripting](Scripting)
 - [Audio](Audio)

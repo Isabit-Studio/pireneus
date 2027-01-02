@@ -258,6 +258,13 @@ void editor_draw_main_menu(void)
             draw_primitives_menu(ICON_SHAPES "  Flat Primitives", "");
             draw_primitives_menu(ICON_SHAPES "  Smooth Primitives", SCENE_BUILTIN_SMOOTH);
 
+            ImGui::Separator();
+
+            if (ImGui::MenuItem("Bake Into One Model...", NULL, false, bake_selection_possible()))
+            {
+                bake_selection_open();
+            }
+
             ImGui::EndMenu();
         }
 
