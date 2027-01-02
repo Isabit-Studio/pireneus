@@ -41,6 +41,51 @@ int terrain_count_plants(const Terrain* terrain, int type)
     return count;
 }
 
+static uint32_t hash_bytes(uint32_t hash, const void* data, size_t size)
+{
+    const uint8_t* bytes = data;
+
+    for (size_t i = 0; i < size; i++)
+    {
+        hash = (hash ^ bytes[i]) * 16777619u;
+    }
+
+    return hash;
+}
+
+uint32_t terrain_hash_plants(const Terrain* terrain, int chunk, int type)
+{
+    const TerrainChunk* plants = &terrain->data[chunk];
+    const TerrainPlantType* kind = &terrain->plant_types[type];
+    uint32_t hash = hash_bytes(2166136261u, kind->model, SDL_strlen(kind->model) + 1);
+    int count = 0;
+    hash = hash_bytes(hash, &kind->sink, sizeof(kind->sink));
+
+    for (int i = 0; i < plants->plant_count; i++)
+    {
+        const TerrainPlant* plant = &plants->plants[i];
+
+        if (plant->type == type)
+        {
+            hash = hash_bytes(hash, plant->position, sizeof(plant->position));
+            hash = hash_bytes(hash, &plant->scale, sizeof(plant->scale));
+            hash = hash_bytes(hash, plant->up, sizeof(plant->up));
+            hash = hash_bytes(hash, &plant->turn, sizeof(plant->turn));
+            count++;
+        }
+    }
+
+    return count > 0 ? SDL_max(hash, 1u) : 0u;
+}
+
+uint32_t terrain_plants_bake_key(const char* object_name, int chunk, int type, uint32_t hash)
+{
+    const int32_t place[2] = { chunk, type };
+    uint32_t key = hash_bytes(2166136261u, object_name, SDL_strlen(object_name) + 1);
+    key = hash_bytes(key, place, sizeof(place));
+    return hash_bytes(key, &hash, sizeof(hash));
+}
+
 float terrain_plant_spacing(const TerrainPlantType* type)
 {
     return PACKING * 10.0f / SDL_sqrtf(SDL_max(type->density, 0.001f)); // the density is for 10 m x 10 m
@@ -333,7 +378,10 @@ void terrain_settle_plants(Terrain* terrain, const int lo[3], const int hi[3], T
                         continue;
                     }
 
-                    chunk->plants[i--] = chunk->plants[--chunk->plant_count];
+                    // The others stay in order : what's baked of them goes by it.
+                    chunk->plant_count--;
+                    SDL_memmove(&chunk->plants[i], &chunk->plants[i + 1], sizeof(TerrainPlant) * (size_t)(chunk->plant_count - i));
+                    i--;
 
                     if (target >= 0)
                     {
@@ -759,33 +807,34 @@ int terrain_erase_plants(Terrain* terrain, const TerrainSowing* sowing, TerrainP
                 int index = terrain_chunk_index(terrain, x, y, z);
                 TerrainChunk* chunk = &terrain->data[index];
                 int before = removed;
+                int count = chunk->plant_count;
+                int kept = 0;
 
-                for (int i = 0; i < chunk->plant_count; i++)
+                // The others stay in order : what's baked of them goes by it.
+                for (int i = 0; i < count; i++)
                 {
                     const TerrainPlant* plant = &chunk->plants[i];
+                    int is_erased = (int)(sowing->types >> plant->type & 1u);
 
-                    if (!(sowing->types >> plant->type & 1u))
-                    {
-                        continue;
-                    }
-
-                    if (!sowing->everywhere)
+                    if (is_erased && !sowing->everywhere)
                     {
                         float distance = vec3_length(vec3_sub(vec3(plant->position[0], plant->position[1], plant->position[2]), sowing->center));
 
-                        if (distance >= sowing->radius || next_float(&random) >= sowing->strength * weight_at(distance, sowing->radius, sowing->falloff))
-                        {
-                            continue;
-                        }
+                        is_erased = distance < sowing->radius && next_float(&random) < sowing->strength * weight_at(distance, sowing->radius, sowing->falloff);
                     }
 
-                    if (removed++ == before)
+                    if (!is_erased)
                     {
+                        chunk->plants[kept++] = *plant;
+                    }
+                    else if (removed++ == before)
+                    {
+                        // Nothing has moved yet.
                         terrain_remember_chunk(terrain, patch, index, 1);
                     }
-
-                    chunk->plants[i--] = chunk->plants[--chunk->plant_count];
                 }
+
+                chunk->plant_count = kept;
 
                 if (removed > before)
                 {

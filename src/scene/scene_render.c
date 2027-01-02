@@ -1079,7 +1079,7 @@ static int draw_3d(const Render3DCamera* camera, int width, int height, int capt
         }
 
         // Whatever stands for the ground, its vegetation isn't in it : it has its own way to be seen from afar.
-        scene_vegetation_add(terrains[i].terrain, &matrices[object], &view);
+        scene_vegetation_add(&scene->objects[object], terrains[i].terrain, &matrices[object], &view);
     }
 
     for (int i = 0; i < light_count; i++)

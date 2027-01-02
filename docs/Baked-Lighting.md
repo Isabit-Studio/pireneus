@@ -57,7 +57,7 @@ The Bistro's interior (1 million triangles, 8 texels per meter, 256 samples, Ryz
 - The result is saved next to the scene, `Assets/Scenes/<scene>.bake`, and loaded with it.
 - Settings: **Project Settings > Lighting**: what bakes, texels per meter, page size, samples, anti-aliasing
   samples, crispness, grain, bounces, static sun shadows, probe spacing (min and max), rays per probe, culling
-  cell size. **Bake lightmaps** off lights the static geometry with the probes too.
+  cell size, and how much memory the lightmaps of the vegetation may take. **Bake lightmaps** off lights the static geometry with the probes too.
 - **Object > Adaptive Probe Volume** chooses where the probes go: see [Volumes](#volumes).
 - **Lighting > Show probes** draws the probes, in the color of their light. Red: buried in geometry.
 - To check a bake (texel density, pages, what the probes give, where they are buried): the
@@ -66,13 +66,13 @@ The Bistro's interior (1 million triangles, 8 texels per meter, 256 samples, Ryz
 What gets baked:
 
 - Editable meshes and models that are [static](HLOD#static), unless hidden, 2D, or left out with their **Lightmaps** box.
-- [Terrains](Terrain#baked-lighting), a mesh per chunk.
+- [Terrains](Terrain#baked-lighting), a mesh per chunk, and their [vegetation](Terrain#baked-lighting), a lightmap per plant.
 - [Impostors](Impostors#with-baked-lighting) hold their object's light: they're baked again after the lighting.
 - Tool materials (nodraw, clip) neither block nor bounce light.
 - Material assets bounce their base color; bake again after changing one. On a mesh's faces, what they emit isn't
   baked, and their cutouts block light as if they were solid: put the material on the whole object for both.
 - Alpha-tested materials (foliage) are lit but don't block light: the baker can't see their holes. Their
-  shadows stay realtime, in the sun's shadow maps.
+  shadows stay realtime, in the sun's shadow maps. A terrain's plants let half of it through instead.
 
 ## Adaptive probe volume
 
@@ -238,6 +238,7 @@ shadows included; what moves gets it from the probes.
 - Files from before model lightmaps (`PIRBAKE1`) are still read: their lightmaps, without sun shadows.
 - Files from before the bicubic filtering (`PIRBAKE1` to `PIRBAKE3`) don't have the charts' rectangles: it may bleed from a
   chart to the next one, until the next bake.
+- Files from before the vegetation's lightmaps (`PIRBAKE1` to `PIRBAKE4`) are still read: the probes light it.
 - Files from before the adaptive probe volume (`PIRBAKE1`, `PIRBAKE2`) lose their probes, and with them the
   use of the sun's baked shadows, until the next bake. Their lightmaps still work.
 - Occlusion culling only hides objects from the camera: their shadows are still drawn. It adds to the
@@ -246,7 +247,7 @@ shadows included; what moves gets it from the probes.
 ## API
 
 ```c
-BakeJob* job = bake_start(meshes, mesh_count, lights, light_count, volumes, volume_count, &settings);  // copies its inputs
+BakeJob* job = bake_start(meshes, mesh_count, crowds, crowd_count, lights, light_count, volumes, volume_count, &settings); // copies its inputs
 bake_update(job);                             // every frame, before begin_frame() : the graphics card's work
 float progress = bake_progress(job, &stage);  // and bake_device(job) : what it runs on
 BakeResult* result = bake_finish(job);        // when bake_done(job) ; NULL if cancelled
@@ -259,12 +260,20 @@ bake_probe_volume(result, &volume);           // the GPU buffer's contents and l
 bake_probe_layout(result, probes, &probe_count, bricks, &brick_count); // where they are, to show them
 bake_probes_cover_scene(result);              // 0 : the volumes leave some static geometry out
 bake_object_visible(result, key, point);
+
+const BakeCrowdGroup* group = bake_find_crowd_group(result, key); // which crowd, and where its places start
+const BakeCrowdLightmaps* crowd = bake_crowd(result, group->crowd); // its vertices' UVs, and each place's corner in a page
 ```
 
 `BakeMesh` gives a static object's triangles, in its GPU mesh's vertex order (lightmap UVs are per
 vertex), the chart of each vertex, and its parts (`BakePart`: a submesh's range, whether it gets a
 lightmap, whether it blocks light). `EditMeshGpu` and `ModelData::vertex_charts` keep those on the CPU for
 this. The sun's `BakeLight` asks for its static shadows with `static_shadows`.
+
+`BakeCrowd`: one mesh in thousands of places (vegetation). It's traced as an instance: its triangles are there once,
+whatever the device. It's unwrapped once too, and each of its places gets a rectangle of its own in pages that only crowds
+have, which are filled one at a time (`bake_crowd.c`). Its places go by groups, each with a key: one that isn't found any more
+at runtime, as its places changed, is lit by the probes alone. `render3d` takes it as `Render3DDrawOptions::crowd_lightmap`.
 
 `BakeVolume`: a volume's type, box and levels of density. None: the whole scene.
 

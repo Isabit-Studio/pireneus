@@ -434,6 +434,8 @@ void editor_draw_project_settings(bool* open)
                 changed = true;
             }
 
+            changed |= ImGui::SliderInt("Vegetation", &b->crowd_memory, 0, 1024, b->crowd_memory > 0 ? "%d MB" : "Probes only");
+            ImGui::SetItemTooltip("What the lightmaps of the terrains' vegetation may take. They're as dense as the others, or less if they wouldn't fit");
             changed |= ImGui::SliderInt("Samples", &b->samples, 8, 1024);
             ImGui::SetItemTooltip("Rays per texel : less noise, for the indirect light most of all");
             changed |= ImGui::SliderInt("Anti-aliasing samples", &b->aa_samples, 1, 256);

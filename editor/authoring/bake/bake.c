@@ -30,7 +30,6 @@
 #define DILATION_PASSES 4
 #define DILATED_VALIDITY 0.002f
 #define CULLING_RAYS 48
-#define MAX_PAGES 256
 
 // An orthonormal basis around n (Duff et al.).
 static void basis(V3 n, V3* t, V3* b)
@@ -361,25 +360,28 @@ static int ray_triangle(V3 origin, V3 direction, const Triangle* t, float max_t,
     return 1;
 }
 
-// The closest hit, or with `any`, whether something that occludes is closer than max_t.
-static int trace(const Scene* scene, V3 origin, V3 direction, float max_t, int any, Hit* out_hit)
+static V3 inverse_direction(V3 direction)
+{
+    return v3(1.0f / (SDL_fabsf(direction.x) > 1e-12f ? direction.x : 1e-12f),
+        1.0f / (SDL_fabsf(direction.y) > 1e-12f ? direction.y : 1e-12f),
+        1.0f / (SDL_fabsf(direction.z) > 1e-12f ? direction.z : 1e-12f));
+}
+
+// A hit closer than `hit`, among a scene's own triangles ; with `any`, whether there's one that occludes.
+static int trace_triangles(const Scene* scene, V3 origin, V3 direction, int any, Hit* hit_closest)
 {
     if (scene->node_count == 0)
     {
         return 0;
     }
 
-    V3 inverse = v3(1.0f / (SDL_fabsf(direction.x) > 1e-12f ? direction.x : 1e-12f),
-        1.0f / (SDL_fabsf(direction.y) > 1e-12f ? direction.y : 1e-12f),
-        1.0f / (SDL_fabsf(direction.z) > 1e-12f ? direction.z : 1e-12f));
+    V3 inverse = inverse_direction(direction);
 
     int stack[MAX_BVH_DEPTH + 2];
     int top = 0;
     stack[top++] = 0;
     int found = 0;
-    Hit best;
-    best.t = max_t;
-    best.triangle = -1;
+    Hit best = *hit_closest;
 
     while (top > 0)
     {
@@ -413,6 +415,7 @@ static int trace(const Scene* scene, V3 origin, V3 direction, float max_t, int a
 
                     best = hit;
                     best.triangle = i;
+                    best.place = -1;
                     found = 1;
                 }
             }
@@ -440,12 +443,114 @@ static int trace(const Scene* scene, V3 origin, V3 direction, float max_t, int a
         }
     }
 
+    *hit_closest = best;
+    return found;
+}
+
+static V3 transform_direction(const float m[12], V3 d)
+{
+    return v3(m[0] * d.x + m[1] * d.y + m[2] * d.z, m[4] * d.x + m[5] * d.y + m[6] * d.z, m[8] * d.x + m[9] * d.y + m[10] * d.z);
+}
+
+// The same among the crowds : through the tree of their places, then each one's own. Distances along a ray are the same in
+// its space, where the direction isn't one meter long any more.
+static int trace_places(const Scene* scene, V3 origin, V3 direction, int any, Hit* closest)
+{
+    const Scene* tree = scene->place_tree;
+    V3 inverse = inverse_direction(direction);
+    int stack[MAX_BVH_DEPTH + 2];
+    int top = 0;
+    stack[top++] = 0;
+    int found = 0;
+
+    while (top > 0)
+    {
+        const Node* node = &tree->nodes[stack[--top]];
+        float entry;
+
+        if (!ray_box(origin, inverse, node, closest->t, &entry))
+        {
+            continue;
+        }
+
+        for (int i = node->first; node->count > 0 && i < node->first + node->count; i++)
+        {
+            const Place* place = &scene->places[i];
+            const float start[3] = { origin.x, origin.y, origin.z };
+
+            if (trace_triangles(&scene->crowds[place->crowd], transform_point(place->to_local, start), transform_direction(place->to_local, direction), any, closest))
+            {
+                closest->place = i;
+                found = 1;
+
+                if (any)
+                {
+                    return 1;
+                }
+            }
+        }
+
+        if (node->count == 0)
+        {
+            float t_left, t_right;
+            int left_hit = ray_box(origin, inverse, &tree->nodes[node->first], closest->t, &t_left);
+            int right_hit = ray_box(origin, inverse, &tree->nodes[node->first + 1], closest->t, &t_right);
+            int left_last = left_hit && right_hit && t_left >= t_right;
+
+            if (left_last)
+            {
+                stack[top++] = node->first;
+            }
+
+            if (right_hit)
+            {
+                stack[top++] = node->first + 1;
+            }
+
+            if (left_hit && !left_last)
+            {
+                stack[top++] = node->first;
+            }
+        }
+    }
+
+    return found;
+}
+
+// The closest hit, or with `any`, whether something that occludes is closer than max_t.
+static int trace(const Scene* scene, V3 origin, V3 direction, float max_t, int any, Hit* out_hit)
+{
+    Hit best = { max_t, 0.0f, 0.0f, -1, -1 };
+    int found = trace_triangles(scene, origin, direction, any, &best);
+
+    if (scene->place_tree && !(found && any))
+    {
+        found |= trace_places(scene, origin, direction, any, &best);
+    }
+
     if (found && out_hit)
     {
         *out_hit = best;
     }
 
     return found;
+}
+
+// The triangle that was hit, and its normal in the world.
+static const Triangle* hit_surface(const Scene* scene, const Hit* hit, V3* out_normal)
+{
+    if (hit->place < 0)
+    {
+        *out_normal = scene->triangles[hit->triangle].normal;
+        return &scene->triangles[hit->triangle];
+    }
+
+    const Place* place = &scene->places[hit->place];
+    const Triangle* t = &scene->crowds[place->crowd].triangles[hit->triangle];
+    const float* m = place->normals;
+    V3 n = t->normal;
+    *out_normal = normalize(v3(m[0] * n.x + m[1] * n.y + m[2] * n.z, m[3] * n.x + m[4] * n.y + m[5] * n.z, m[6] * n.x + m[7] * n.y + m[8] * n.z));
+    return t;
 }
 
 // --- Lighting -----------------------------------------------------------------------------------
@@ -662,19 +767,38 @@ static V3 sampled_direct_light(const Scene* scene, V3 p, V3 n, Random* random)
 static V3 radiance(const Scene* scene, V3 origin, V3 direction, int bounces, Random* random, V3* sky, int* out_inside)
 {
     Hit hit;
+    const Triangle* t = NULL;
+    V3 n = v3(0.0f, 0.0f, 0.0f);
 
-    if (!trace(scene, origin, direction, 1e30f, 0, &hit))
+    for (int layer = 0;; layer++)
     {
-        if (sky)
+        if (!trace(scene, origin, direction, 1e30f, 0, &hit))
         {
-            *sky = v3(1.0f, 1.0f, 1.0f);
+            if (sky)
+            {
+                *sky = v3(1.0f, 1.0f, 1.0f);
+            }
+
+            return sky_radiance(scene, direction);
         }
 
-        return sky_radiance(scene, direction);
-    }
+        t = hit_surface(scene, &hit, &n);
 
-    const Triangle* t = &scene->triangles[hit.triangle];
-    V3 n = t->normal;
+        if (t->see_through <= 0.0f)
+        {
+            break;
+        }
+
+        // Leaves : both of their sides are the outside, and some of the light goes on between them.
+        n = dot(n, direction) > 0.0f ? mul(n, -1.0f) : n;
+
+        if (layer == MAX_LAYERS || random_float(random) >= t->see_through)
+        {
+            break;
+        }
+
+        origin = add(origin, mul(direction, hit.t + 1e-4f));
+    }
 
     if (dot(n, direction) > 0.0f)
     {
@@ -774,33 +898,11 @@ void run_parallel(BakeJob* job, WorkFunction function, void* context, int count,
 
 // --- Lightmaps : charts, packing, texels -----------------------------------------------------------
 
-typedef struct
-{
-    int mesh;
-    int part;
-    int chart;
-    V3 origin, u, v;     // the chart's plane
-    float min[2], max[2]; // in meters, on that plane
-    float density;       // texels per meter, this chart's
-    int width, height;   // texels ; 1 : narrower than a texel that way, all of it read at the texel's center
-    int page, x, y;      // placement
-    int* triangles;      // first indices of its triangles in the mesh's index array
-    int triangle_count;
-    int triangle_capacity;
-} Chart;
-
-typedef struct
-{
-    int page;
-    int x, y;            // the next free spot on the current shelf
-    int height;          // the current shelf's
-} Shelf;
-
 // No padding around the charts : their UVs run from the center of their first texel to (at most) that of
 // their last, so filtering never reads outside them. A chart narrower than a texel one way is one texel
 // that way, read at its center (a strip, or a dot) : such detail is most of a large modelled scene, and a
 // padded texel or two of it would cost ten times as much.
-static void chart_size(Chart* chart, float density, int page)
+void chart_size(Chart* chart, float density, int page)
 {
     float extent = SDL_max(chart->max[0] - chart->min[0], chart->max[1] - chart->min[1]);
     chart->density = density;
@@ -824,7 +926,7 @@ static void chart_texel(const Chart* chart, const float q[2], float out[2])
 }
 
 // Places the charts on the shelves of the current page ; 0 if they don't all fit.
-static int pack_charts(Chart** charts, int count, int page, Shelf* shelf)
+int pack_charts(Chart** charts, int count, int page, Shelf* shelf)
 {
     for (int c = 0; c < count; c++)
     {
@@ -852,7 +954,7 @@ static int pack_charts(Chart** charts, int count, int page, Shelf* shelf)
     return 1;
 }
 
-static int compare_charts(const void* a, const void* b)
+int compare_charts(const void* a, const void* b)
 {
     const Chart* ca = *(const Chart* const*)a;
     const Chart* cb = *(const Chart* const*)b;
@@ -942,6 +1044,7 @@ static int mesh_parts(const BakeMesh* mesh, BakePart* whole, const BakePart** ou
     whole->index_count = mesh->index_count;
     whole->lightmapped = 1;
     whole->occludes = mesh->occludes;
+    whole->see_through = 0.0f;
     *out_parts = whole;
     return 1;
 }
@@ -1080,7 +1183,8 @@ static void add_chart_texels(BakeJob* job, const Chart* chart, ChartScratch* scr
                 surface_triangle->corners[k][a] = dot(d, surface->axes[a]);
             }
 
-            surface_triangle->normals[k] = pack_normal(dot(n[k], n[k]) > 1e-12f ? normalize(n[k]) : face);
+            V3 normal = dot(n[k], n[k]) > 1e-12f ? normalize(n[k]) : face;
+            surface_triangle->normals[k] = pack_normal(v3(dot(normal, surface->axes[0]), dot(normal, surface->axes[1]), dot(normal, surface->axes[2])));
         }
 
         const float* a = surface_triangle->corners[0];
@@ -1280,32 +1384,20 @@ static float chart_angle(const float* points, int count)
     return best_angle;
 }
 
-static int build_lightmaps(BakeJob* job)
+Chart* gather_charts(const BakeMesh* meshes, int mesh_count, int* out_count)
 {
-    const BakeSettings* settings = &job->scene.settings;
-    int page = settings->page_size;
     int chart_capacity = 0;
     int chart_count = 0;
     Chart* charts = NULL;
-    BakeResult* result = job->result;
 
-    // The charts : their triangles, gathered by the chart of their first vertex, part by part (a part's
-    // charts all land on one page : it's drawn with one texture).
-    for (int m = 0; m < job->mesh_count; m++)
+    // Their triangles, gathered by the chart of their first vertex, part by part (a part's charts all land on
+    // one page : it's drawn with one texture).
+    for (int m = 0; m < mesh_count; m++)
     {
-        const BakeMesh* mesh = &job->meshes[m];
+        const BakeMesh* mesh = &meshes[m];
         BakePart whole;
         const BakePart* parts = NULL;
         int part_count = mesh_parts(mesh, &whole, &parts);
-        BakeObjectEntry* entry = &result->objects[m];
-
-        entry->part_count = part_count;
-        entry->part_pages = SDL_malloc(sizeof(int) * (size_t)part_count);
-
-        for (int p = 0; p < part_count; p++)
-        {
-            entry->part_pages[p] = -1;
-        }
 
         if (!mesh->vertex_charts)
         {
@@ -1374,14 +1466,14 @@ static int build_lightmaps(BakeJob* job)
         SDL_free(table);
     }
 
-    // Each chart's plane and size.
+    // Each chart's plane, and what it spans there.
     float* points = NULL;
     int point_capacity = 0;
 
     for (int c = 0; c < chart_count; c++)
     {
         Chart* chart = &charts[c];
-        const BakeMesh* mesh = &job->meshes[chart->mesh];
+        const BakeMesh* mesh = &meshes[chart->mesh];
         V3 normal = v3(0.0f, 0.0f, 0.0f);
 
         for (int t = 0; t < chart->triangle_count; t++)
@@ -1427,11 +1519,93 @@ static int build_lightmaps(BakeJob* job)
                 chart->max[a] = SDL_max(chart->max[a], q[a]);
             }
         }
-
-        chart_size(chart, settings->texels_per_meter, page);
     }
 
     SDL_free(points);
+    *out_count = chart_count;
+    return charts;
+}
+
+void free_charts(Chart* charts, int count)
+{
+    for (int c = 0; c < count; c++)
+    {
+        SDL_free(charts[c].triangles);
+    }
+
+    SDL_free(charts);
+}
+
+void chart_vertex(const Chart* chart, const BakeMesh* mesh, uint32_t vertex, float out_uv[2], uint16_t out_rect[4])
+{
+    float q[2], texel[2];
+    project(chart, mesh_position(mesh, vertex), q);
+    chart_texel(chart, q, texel);
+    out_uv[0] = (float)chart->x + texel[0];
+    out_uv[1] = (float)chart->y + texel[1];
+    out_rect[0] = (uint16_t)chart->x;
+    out_rect[1] = (uint16_t)chart->y;
+    out_rect[2] = (uint16_t)(chart->x + chart->width - 1);
+    out_rect[3] = (uint16_t)(chart->y + chart->height - 1);
+}
+
+int add_texels(BakeJob* job, const Chart* charts, int count)
+{
+    int largest = 1;
+
+    for (int c = 0; c < count; c++)
+    {
+        largest = SDL_max(largest, charts[c].width * charts[c].height);
+    }
+
+    ChartScratch scratch;
+    SDL_zero(scratch);
+    scratch.best = SDL_malloc(sizeof(float) * (size_t)largest);
+    scratch.found = SDL_malloc(sizeof(Texel) * (size_t)largest);
+    scratch.counts = SDL_malloc(sizeof(int) * (size_t)largest);
+    job->surface_charts = SDL_malloc(sizeof(SurfaceChart) * (size_t)SDL_max(1, count));
+
+    for (int c = 0; c < count && !SDL_GetAtomicInt(&job->cancel); c++)
+    {
+        if (charts[c].page >= 0)
+        {
+            add_chart_texels(job, &charts[c], &scratch);
+        }
+    }
+
+    SDL_free(scratch.best);
+    SDL_free(scratch.found);
+    SDL_free(scratch.counts);
+    SDL_free(scratch.covers);
+    return !SDL_GetAtomicInt(&job->cancel);
+}
+
+static int build_lightmaps(BakeJob* job)
+{
+    const BakeSettings* settings = &job->scene.settings;
+    int page = settings->page_size;
+    BakeResult* result = job->result;
+    int chart_count = 0;
+    Chart* charts = gather_charts(job->meshes, job->mesh_count, &chart_count);
+
+    for (int m = 0; m < job->mesh_count; m++)
+    {
+        BakePart whole;
+        const BakePart* parts = NULL;
+        BakeObjectEntry* entry = &result->objects[m];
+        entry->part_count = mesh_parts(&job->meshes[m], &whole, &parts);
+        entry->part_pages = SDL_malloc(sizeof(int) * (size_t)entry->part_count);
+
+        for (int p = 0; p < entry->part_count; p++)
+        {
+            entry->part_pages[p] = -1;
+        }
+    }
+
+    for (int c = 0; c < chart_count; c++)
+    {
+        chart_size(&charts[c], settings->texels_per_meter, page);
+    }
 
     // Packing. A part's charts all land on one page (it's drawn with one texture) : parts are gathered onto
     // pages, then each page's charts are shelf-packed together, tallest first. Packed part by part, every
@@ -1570,6 +1744,7 @@ static int build_lightmaps(BakeJob* job)
 
     result->page_size = page;
     result->page_count = page_count;
+    job->map_page_count = page_count;
     result->pages = SDL_calloc((size_t)SDL_max(1, page_count) * (size_t)page * (size_t)page * 4, sizeof(uint16_t));
 
     // Each vertex's UV in its page.
@@ -1612,59 +1787,19 @@ static int build_lightmaps(BakeJob* job)
             for (int k = 0; k < 3; k++)
             {
                 uint32_t index = mesh->indices[chart->triangles[t] + k];
-
-                float q[2], texel[2];
-                project(chart, mesh_position(mesh, index), q);
-                chart_texel(chart, q, texel);
-                entry->uvs[index * 2 + 0] = ((float)chart->x + texel[0]) / (float)page;
-                entry->uvs[index * 2 + 1] = ((float)chart->y + texel[1]) / (float)page;
-
-                uint16_t* rect = &entry->rects[(size_t)index * 4];
-                rect[0] = (uint16_t)chart->x;
-                rect[1] = (uint16_t)chart->y;
-                rect[2] = (uint16_t)(chart->x + chart->width - 1);
-                rect[3] = (uint16_t)(chart->y + chart->height - 1);
+                float uv[2];
+                chart_vertex(chart, mesh, index, uv, &entry->rects[(size_t)index * 4]);
+                entry->uvs[index * 2 + 0] = uv[0] / (float)page;
+                entry->uvs[index * 2 + 1] = uv[1] / (float)page;
             }
         }
     }
 
     // The texels : each one's closest point on its chart (within reach, so that filtering at the edges reads
     // the chart's own light).
-    int largest = 1;
-
-    for (int c = 0; c < chart_count; c++)
-    {
-        largest = SDL_max(largest, charts[c].width * charts[c].height);
-    }
-
-    ChartScratch scratch;
-    SDL_zero(scratch);
-    scratch.best = SDL_malloc(sizeof(float) * (size_t)largest);
-    scratch.found = SDL_malloc(sizeof(Texel) * (size_t)largest);
-    scratch.counts = SDL_malloc(sizeof(int) * (size_t)largest);
-    job->surface_charts = SDL_malloc(sizeof(SurfaceChart) * (size_t)SDL_max(1, chart_count));
-
-    for (int c = 0; c < chart_count && !SDL_GetAtomicInt(&job->cancel); c++)
-    {
-        if (charts[c].page >= 0)
-        {
-            add_chart_texels(job, &charts[c], &scratch);
-        }
-    }
-
-    SDL_free(scratch.best);
-    SDL_free(scratch.found);
-    SDL_free(scratch.counts);
-    SDL_free(scratch.covers);
-
-    for (int c = 0; c < chart_count; c++)
-    {
-        SDL_free(charts[c].triangles);
-    }
-
-    SDL_free(charts);
-
-    return !SDL_GetAtomicInt(&job->cancel);
+    int added = add_texels(job, charts, chart_count);
+    free_charts(charts, chart_count);
+    return added;
 }
 
 // Whether a point of the sun's disk, from two numbers in [0, 1), is seen past the static geometry.
@@ -1785,6 +1920,8 @@ static void surface_point(const BakeJob* job, const Texel* texel, const float u[
         normal = add(normal, mul(unpack_normal(triangle->normals[k]), l[k]));
     }
 
+    normal = add(add(mul(chart->axes[0], normal.x), mul(chart->axes[1], normal.y)), mul(chart->axes[2], normal.z));
+
     V3 face = normalize(cross(sub(corners[1], corners[0]), sub(corners[2], corners[0])));
     normal = normalize(normal);
     *out_position = position;
@@ -1792,6 +1929,20 @@ static void surface_point(const BakeJob* job, const Texel* texel, const float u[
 
     // Shading normals turned away from the face (smoothed over a sharp edge) would sample inside.
     *out_normal = dot(normal, face) < 0.2f ? face : normal;
+}
+
+float crowd_openness(const BakeJob* job, int crowd, V3 position, V3 normal, Random* random)
+{
+    enum { RAYS = 32 };
+    V3 origin = add(position, mul(normal, RAY_OFFSET * 4.0f));
+    int open = 0;
+
+    for (int i = 0; i < RAYS; i++)
+    {
+        open += !trace(&job->scene.crowds[crowd], origin, cosine_sample(normal, random), 1e30f, 1, NULL);
+    }
+
+    return (float)open / (float)RAYS;
 }
 
 // Irradiance / PI at a texel : the baked lights' direct light, and the mean radiance of cosine-distributed
@@ -1924,7 +2075,7 @@ static int chart_neighbor(const BakeJob* job, const Texel* texel, int dx, int dy
         return -1;
     }
 
-    int other = job->texel_map[((size_t)texel->page * (size_t)size + (size_t)y) * (size_t)size + (size_t)x];
+    int other = job->texel_map[((size_t)(texel->page - job->map_first_page) * (size_t)size + (size_t)y) * (size_t)size + (size_t)x];
     return other >= 0 && job->texels[other].chart == texel->chart ? other : -1;
 }
 
@@ -2040,7 +2191,7 @@ static void denoise_texel(void* context, int index, Random* random)
                 continue;
             }
 
-            int other = job->texel_map[((size_t)texel->page * (size_t)size + (size_t)y) * (size_t)size + (size_t)x];
+            int other = job->texel_map[((size_t)(texel->page - job->map_first_page) * (size_t)size + (size_t)y) * (size_t)size + (size_t)x];
 
             if (other < 0 || !job->valid[other])
             {
@@ -2201,15 +2352,17 @@ static int next_device(BakeJob* job)
 static void fill_lightmaps(BakeJob* job, size_t map_size)
 {
     int gathered = 0;
+    float base = job->light_base;
+    float span = job->light_span;
 
     while (!gathered && job->device != BAKE_DEVICE_CPU && !SDL_GetAtomicInt(&job->cancel))
     {
-        gathered = bake_gpu_texels(job, 0.0f, 0.55f) || !next_device(job);
+        gathered = bake_gpu_texels(job, base, span * 0.92f) || !next_device(job);
     }
 
     if (!gathered)
     {
-        run_parallel(job, bake_texel, job, job->texel_count, "Lightmaps", 0.0f, 0.55f);
+        run_parallel(job, bake_texel, job, job->texel_count, "Lightmaps", base, span * 0.92f);
     }
 
     if (SDL_GetAtomicInt(&job->cancel))
@@ -2223,27 +2376,30 @@ static void fill_lightmaps(BakeJob* job, size_t map_size)
     for (int i = 0; i < job->texel_count; i++)
     {
         const Texel* texel = &job->texels[i];
-        job->texel_map[((size_t)texel->page * (size_t)size + (size_t)texel->y) * (size_t)size + (size_t)texel->x] = i;
+        job->texel_map[((size_t)(texel->page - job->map_first_page) * (size_t)size + (size_t)texel->y) * (size_t)size + (size_t)texel->x] = i;
     }
 
     fill_invalid_texels(job);
 
+    finish_crowd_texels(job);
+
     for (int pass = 0; pass < DENOISE_PASSES; pass++)
     {
         job->filter_step = 1 << pass;
-        run_parallel(job, denoise_texel, job, job->texel_count, "Denoising", 0.55f + 0.04f * (float)pass / DENOISE_PASSES, 0.04f / DENOISE_PASSES);
+        run_parallel(job, denoise_texel, job, job->texel_count, "Denoising",
+            base + span * (0.92f + 0.06f * (float)pass / DENOISE_PASSES), span * 0.06f / DENOISE_PASSES);
         float* swap = job->indirect;
         job->indirect = job->denoised;
         job->denoised = swap;
     }
 
-    run_parallel(job, finish_texel, job, job->texel_count, "Finishing", 0.59f, 0.01f);
+    run_parallel(job, finish_texel, job, job->texel_count, "Finishing", base + span * 0.98f, span * 0.02f);
 }
 
-static void bake_lightmaps(BakeJob* job)
+void bake_lightmaps(BakeJob* job)
 {
     size_t count = (size_t)SDL_max(1, job->texel_count);
-    size_t map_size = (size_t)job->result->page_count * (size_t)job->result->page_size * (size_t)job->result->page_size;
+    size_t map_size = (size_t)job->map_page_count * (size_t)job->result->page_size * (size_t)job->result->page_size;
     job->direct = SDL_calloc(count, sizeof(float) * 4);
     job->indirect = SDL_calloc(count, sizeof(float) * 4);
     job->denoised = SDL_calloc(count, sizeof(float) * 4);
@@ -2272,6 +2428,10 @@ static void bake_lightmaps(BakeJob* job)
 
 // --- The probe volume ---------------------------------------------------------------------------
 
+// Positions are integers here, in finest spacings from the volume's origin : a brick of level l has its
+// probes 3^l apart and is 3^(l + 1) wide, so that probes shared by several bricks have the same position.
+static const int level_step[BAKE_MAX_PROBE_LEVELS + 1] = { 1, 3, 9, 27, 81 };
+
 static void scene_bounds(const Scene* scene, float out_min[3], float out_max[3])
 {
     for (int a = 0; a < 3; a++)
@@ -2291,11 +2451,51 @@ static void scene_bounds(const Scene* scene, float out_min[3], float out_max[3])
             out_max[a] = SDL_max(out_max[a], hi[a]);
         }
     }
+
+    for (int a = 0; scene->place_tree && a < 3; a++)
+    {
+        out_min[a] = SDL_min(out_min[a], scene->place_tree->nodes[0].min[a]);
+        out_max[a] = SDL_max(out_max[a], scene->place_tree->nodes[0].max[a]);
+    }
 }
 
-// Positions are integers here, in finest spacings from the volume's origin : a brick of level l has its
-// probes 3^l apart and is 3^(l + 1) wide, so that probes shared by several bricks have the same position.
-static const int level_step[BAKE_MAX_PROBE_LEVELS + 1] = { 1, 3, 9, 27, 81 };
+// Whether there are probes around all of the vegetation. It's given none of its own : the ground's are there, and the
+// coarser ones above.
+static int crowds_covered(const Scene* scene, const ProbeTree* tree)
+{
+    float root = tree->spacing * (float)level_step[tree->levels];
+
+    for (int i = 0; i < scene->place_count; i++)
+    {
+        float lo[3], hi[3];
+        int cells[2][3];
+        triangle_bounds(&scene->place_tree->triangles[i], lo, hi);
+
+        for (int a = 0; a < 3; a++)
+        {
+            cells[0][a] = (int)SDL_floorf((lo[a] - tree->origin[a]) / root);
+            cells[1][a] = (int)SDL_floorf((hi[a] - tree->origin[a]) / root);
+
+            if (cells[0][a] < 0 || cells[1][a] >= tree->cells[a])
+            {
+                return 0;
+            }
+        }
+
+        for (int c = 0; c < 8; c++)
+        {
+            int cell = (cells[c >> 2 & 1][2] * tree->cells[1] + cells[c >> 1 & 1][1]) * tree->cells[0] + cells[c & 1][0];
+
+            if (tree->roots[cell] == BAKE_NO_BRICK)
+            {
+                return 0;
+            }
+        }
+    }
+
+    return 1;
+}
+
 
 static uint32_t new_brick(ProbeTree* tree, int level, const int origin[3])
 {
@@ -2899,7 +3099,7 @@ static int build_probes(BakeJob* job)
         printf("Too many probes %.2f m apart for this scene : baked %.2f m apart.\n", (double)asked_spacing, (double)spacing);
     }
 
-    job->result->probes_cover = covered;
+    job->result->probes_cover = covered && crowds_covered(scene, tree);
 
     list_nodes(tree);
     return 1;
@@ -2926,7 +3126,9 @@ static int buried(const Scene* scene, V3 p, float margin, float* out_distance, V
         V3 d = sphere_direction(i, BURIED_RAYS, 0.0f);
         Hit hit;
 
-        if (trace(scene, p, d, 1e30f, 0, &hit) && dot(scene->triangles[hit.triangle].normal, d) > 0.0f)
+        V3 n;
+
+        if (trace(scene, p, d, 1e30f, 0, &hit) && hit_surface(scene, &hit, &n)->see_through <= 0.0f && dot(n, d) > 0.0f)
         {
             backfaces++;
 
@@ -3327,9 +3529,10 @@ static void trace_culling_cell(void* context, int index, Random* random)
             }
 
             d = mul(d, 1.0f / distance);
-            Hit hit;
+            Hit hit = { distance + 1e-3f, 0.0f, 0.0f, -1, -1 };
 
-            if (!trace(scene, from, d, distance + 1e-3f, 0, &hit) || scene->triangles[hit.triangle].object == m || hit.t >= distance - 1e-3f)
+            // Nothing is hidden behind vegetation.
+            if (!trace_triangles(scene, from, d, 0, &hit) || scene->triangles[hit.triangle].object == m || hit.t >= distance - 1e-3f)
             {
                 visible = 1;
             }
@@ -3426,6 +3629,7 @@ void bake_default_settings(BakeSettings* out_settings)
     SDL_zerop(out_settings);
     out_settings->texels_per_meter = 8.0f;
     out_settings->page_size = 1024;
+    out_settings->crowd_memory = 128;
     out_settings->samples = 256;
     out_settings->aa_samples = 64;
     out_settings->sharpness_enabled = 1;
@@ -3440,6 +3644,177 @@ void bake_default_settings(BakeSettings* out_settings)
     out_settings->culling_cell = 4.0f;
     out_settings->sun_shadows = 1;
     out_settings->sky_intensity = 1.0f;
+}
+
+static void add_triangles(Scene* scene, const BakeMesh* mesh, int object)
+{
+    V3 tint = v3(mesh->albedo[0], mesh->albedo[1], mesh->albedo[2]);
+    BakePart whole;
+    const BakePart* parts = NULL;
+    int part_count = mesh_parts(mesh, &whole, &parts);
+
+    for (int pi = 0; pi < part_count; pi++)
+    for (int i = parts[pi].first_index; i + 2 < parts[pi].first_index + parts[pi].index_count; i += 3)
+    {
+        V3 a = mesh_position(mesh, mesh->indices[i]);
+        V3 b = mesh_position(mesh, mesh->indices[i + 1]);
+        V3 c = mesh_position(mesh, mesh->indices[i + 2]);
+        V3 n = cross(sub(b, a), sub(c, a));
+
+        if (dot(n, n) < 1e-16f)
+        {
+            continue;
+        }
+
+        Triangle* t = &scene->triangles[scene->triangle_count++];
+        t->v0 = a;
+        t->e1 = sub(b, a);
+        t->e2 = sub(c, a);
+        t->normal = normalize(n);
+
+        for (int k = 0; k < 3; k++)
+        {
+            const MeshVertex* vertex = &mesh->vertices[mesh->indices[i + k]];
+            V3 color = v3(SDL_clamp(vertex->r, 0.0f, 1.0f), SDL_clamp(vertex->g, 0.0f, 1.0f), SDL_clamp(vertex->b, 0.0f, 1.0f));
+            t->albedo[k] = mul(hadamard(color, tint), 0.98f); // nothing reflects everything
+        }
+
+        t->emissive = v3(mesh->emissive[0], mesh->emissive[1], mesh->emissive[2]);
+        t->object = object;
+        t->occludes = parts[pi].occludes;
+        t->see_through = parts[pi].see_through;
+    }
+}
+
+static int build_tree(Scene* scene)
+{
+    scene->nodes = SDL_malloc(sizeof(Node) * (size_t)SDL_max(1, scene->triangle_count * 2));
+    scene->node_count = scene->triangle_count > 0 ? 1 : 0;
+
+    return scene->nodes && (scene->triangle_count == 0 || build_node(scene, 0, 0, scene->triangle_count, 0));
+}
+
+// A place's matrices, from the one that leads to the world. 0 if it has no inverse.
+static int set_place(Place* place, const float m[12])
+{
+    V3 a = v3(m[0], m[1], m[2]), b = v3(m[4], m[5], m[6]), c = v3(m[8], m[9], m[10]);
+    V3 cofactors[3] = { cross(b, c), cross(c, a), cross(a, b) };
+    float determinant = dot(a, cofactors[0]);
+
+    if (SDL_fabsf(determinant) < 1e-18f)
+    {
+        return 0;
+    }
+
+    SDL_memcpy(place->to_world, m, sizeof(place->to_world));
+
+    for (int row = 0; row < 3; row++)
+    {
+        for (int k = 0; k < 3; k++)
+        {
+            place->to_local[row * 4 + k] = component(cofactors[k], row) / determinant;
+            place->normals[row * 3 + k] = component(cofactors[row], k);
+        }
+
+        place->to_local[row * 4 + 3] = -(place->to_local[row * 4] * m[3] + place->to_local[row * 4 + 1] * m[7] + place->to_local[row * 4 + 2] * m[11]);
+    }
+
+    return 1;
+}
+
+static int build_places(BakeJob* job)
+{
+    Scene* scene = &job->scene;
+    int capacity = 0;
+    scene->crowds = SDL_calloc((size_t)SDL_max(1, job->crowd_count), sizeof(Scene));
+    scene->crowd_count = job->crowd_count;
+
+    for (int c = 0; c < job->crowd_count; c++)
+    {
+        const BakeCrowd* crowd = &job->crowds[c];
+        scene->crowds[c].triangles = SDL_malloc(sizeof(Triangle) * (size_t)SDL_max(1, crowd->mesh.index_count / 3));
+        add_triangles(&scene->crowds[c], &crowd->mesh, 0);
+        capacity += crowd->count;
+
+        if (!build_tree(&scene->crowds[c]))
+        {
+            return 0;
+        }
+    }
+
+    Place* places = SDL_malloc(sizeof(Place) * (size_t)SDL_max(1, capacity));
+    Scene* tree = SDL_calloc(1, sizeof(Scene));
+    scene->places = SDL_malloc(sizeof(Place) * (size_t)SDL_max(1, capacity));
+    tree->triangles = SDL_calloc((size_t)SDL_max(1, capacity), sizeof(Triangle));
+
+    for (int c = 0; c < job->crowd_count; c++)
+    {
+        const Scene* source = &scene->crowds[c];
+
+        for (int i = 0; source->triangle_count > 0 && i < job->crowds[c].count; i++)
+        {
+            Place* place = &places[tree->triangle_count];
+            V3 lo = v3(1e30f, 1e30f, 1e30f);
+            V3 hi = v3(-1e30f, -1e30f, -1e30f);
+
+            if (!set_place(place, job->crowds[c].places[i]))
+            {
+                continue;
+            }
+
+            for (int k = 0; k < 8; k++)
+            {
+                const Node* root = &source->nodes[0];
+                const float corner[3] = { k & 1 ? root->max[0] : root->min[0], k & 2 ? root->max[1] : root->min[1], k & 4 ? root->max[2] : root->min[2] };
+                V3 p = transform_point(place->to_world, corner);
+                lo = v3(SDL_min(lo.x, p.x), SDL_min(lo.y, p.y), SDL_min(lo.z, p.z));
+                hi = v3(SDL_max(hi.x, p.x), SDL_max(hi.y, p.y), SDL_max(hi.z, p.z));
+            }
+
+            // A "triangle" from one corner of its box to the other, and back.
+            Triangle* box = &tree->triangles[tree->triangle_count];
+            box->v0 = lo;
+            box->e1 = box->e2 = sub(hi, lo);
+            box->object = tree->triangle_count++;
+            place->crowd = c;
+            place->index = i;
+        }
+    }
+
+    int built = build_tree(tree);
+
+    for (int i = 0; i < tree->triangle_count; i++)
+    {
+        scene->places[i] = places[tree->triangles[i].object];
+    }
+
+    SDL_free(places);
+    scene->place_count = tree->triangle_count;
+    scene->place_tree = tree;
+    return built;
+}
+
+static void free_scene(Scene* scene)
+{
+    for (int c = 0; c < scene->crowd_count; c++)
+    {
+        SDL_free(scene->crowds[c].triangles);
+        SDL_free(scene->crowds[c].nodes);
+    }
+
+    if (scene->place_tree)
+    {
+        SDL_free(scene->place_tree->triangles);
+        SDL_free(scene->place_tree->nodes);
+        SDL_free(scene->place_tree);
+    }
+
+    SDL_free(scene->crowds);
+    SDL_free(scene->places);
+    SDL_free(scene->lights);
+    SDL_free(scene->light_clearance);
+    SDL_free(scene->triangles);
+    SDL_free(scene->nodes);
 }
 
 static int build_scene(BakeJob* job)
@@ -3457,48 +3832,17 @@ static int build_scene(BakeJob* job)
 
     for (int m = 0; m < job->mesh_count; m++)
     {
-        const BakeMesh* mesh = &job->meshes[m];
-        V3 tint = v3(mesh->albedo[0], mesh->albedo[1], mesh->albedo[2]);
-        BakePart whole;
-        const BakePart* parts = NULL;
-        int part_count = mesh_parts(mesh, &whole, &parts);
-
-        for (int pi = 0; pi < part_count; pi++)
-        for (int i = parts[pi].first_index; i + 2 < parts[pi].first_index + parts[pi].index_count; i += 3)
-        {
-            V3 a = mesh_position(mesh, mesh->indices[i]);
-            V3 b = mesh_position(mesh, mesh->indices[i + 1]);
-            V3 c = mesh_position(mesh, mesh->indices[i + 2]);
-            V3 n = cross(sub(b, a), sub(c, a));
-
-            if (dot(n, n) < 1e-16f)
-            {
-                continue;
-            }
-
-            Triangle* t = &scene->triangles[scene->triangle_count++];
-            t->v0 = a;
-            t->e1 = sub(b, a);
-            t->e2 = sub(c, a);
-            t->normal = normalize(n);
-
-            for (int k = 0; k < 3; k++)
-            {
-                const MeshVertex* vertex = &mesh->vertices[mesh->indices[i + k]];
-                V3 color = v3(SDL_clamp(vertex->r, 0.0f, 1.0f), SDL_clamp(vertex->g, 0.0f, 1.0f), SDL_clamp(vertex->b, 0.0f, 1.0f));
-                t->albedo[k] = mul(hadamard(color, tint), 0.98f); // nothing reflects everything
-            }
-
-            t->emissive = v3(mesh->emissive[0], mesh->emissive[1], mesh->emissive[2]);
-            t->object = m;
-            t->occludes = parts[pi].occludes;
-        }
+        add_triangles(scene, &job->meshes[m], m);
     }
 
-    scene->nodes = SDL_malloc(sizeof(Node) * (size_t)SDL_max(1, scene->triangle_count * 2));
-    scene->node_count = scene->triangle_count > 0 ? 1 : 0;
+    int has_places = 0;
 
-    return scene->triangle_count == 0 || build_node(scene, 0, 0, scene->triangle_count, 0);
+    for (int c = 0; c < job->crowd_count; c++)
+    {
+        has_places |= job->crowds[c].count > 0 && job->crowds[c].mesh.index_count > 0;
+    }
+
+    return build_tree(scene) && (!has_places || build_places(job));
 }
 
 static void bake_probes(BakeJob* job)
@@ -3523,13 +3867,18 @@ static int SDLCALL bake_thread(void* data)
 
     job->stage = "Preparing";
 
-    if (build_scene(job) && (!job->scene.settings.lightmaps || build_lightmaps(job)) && build_probes(job))
+    if (build_scene(job) && (!job->scene.settings.lightmaps || build_lightmaps(job)) && place_crowds(job) && build_probes(job))
     {
         find_fixtures(&job->scene);
 
         if (job->scene.settings.lightmaps)
         {
+            double crowd_share = (double)crowd_texel_count(job) / (double)SDL_max(1, crowd_texel_count(job) + job->texel_count);
+            job->light_span = 0.6f * (1.0f - (float)crowd_share);
             bake_lightmaps(job);
+            job->light_base = job->light_span;
+            job->light_span = 0.6f - job->light_base;
+            light_crowds(job);
         }
 
         bake_probes(job);
@@ -3563,8 +3912,42 @@ static int SDLCALL bake_thread(void* data)
     return 0;
 }
 
-BakeJob* bake_start(const BakeMesh* meshes, int mesh_count, const BakeLight* lights, int light_count, const BakeVolume* volumes, int volume_count,
-    const BakeSettings* settings)
+static void copy_mesh(BakeMesh* copy, const BakeMesh* mesh)
+{
+    *copy = *mesh;
+    copy->vertices = SDL_malloc(sizeof(MeshVertex) * (size_t)SDL_max(1, mesh->vertex_count));
+    SDL_memcpy((void*)copy->vertices, mesh->vertices, sizeof(MeshVertex) * (size_t)mesh->vertex_count);
+    copy->indices = SDL_malloc(sizeof(uint32_t) * (size_t)SDL_max(1, mesh->index_count));
+    SDL_memcpy((void*)copy->indices, mesh->indices, sizeof(uint32_t) * (size_t)mesh->index_count);
+
+    if (mesh->vertex_charts)
+    {
+        copy->vertex_charts = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, mesh->vertex_count));
+        SDL_memcpy((void*)copy->vertex_charts, mesh->vertex_charts, sizeof(int) * (size_t)mesh->vertex_count);
+    }
+
+    if (mesh->parts && mesh->part_count > 0)
+    {
+        copy->parts = SDL_malloc(sizeof(BakePart) * (size_t)mesh->part_count);
+        SDL_memcpy((void*)copy->parts, mesh->parts, sizeof(BakePart) * (size_t)mesh->part_count);
+    }
+    else
+    {
+        copy->parts = NULL;
+        copy->part_count = 0;
+    }
+}
+
+static void free_mesh(BakeMesh* mesh)
+{
+    SDL_free((void*)mesh->vertices);
+    SDL_free((void*)mesh->indices);
+    SDL_free((void*)mesh->vertex_charts);
+    SDL_free((void*)mesh->parts);
+}
+
+BakeJob* bake_start(const BakeMesh* meshes, int mesh_count, const BakeCrowd* crowds, int crowd_count, const BakeLight* lights, int light_count,
+    const BakeVolume* volumes, int volume_count, const BakeSettings* settings)
 {
     BakeJob* job = SDL_calloc(1, sizeof(BakeJob));
     job->scene.settings = *settings;
@@ -3584,29 +3967,23 @@ BakeJob* bake_start(const BakeMesh* meshes, int mesh_count, const BakeLight* lig
 
     for (int m = 0; m < mesh_count; m++)
     {
-        BakeMesh* copy = &job->meshes[m];
-        *copy = meshes[m];
-        copy->vertices = SDL_malloc(sizeof(MeshVertex) * (size_t)SDL_max(1, meshes[m].vertex_count));
-        SDL_memcpy((void*)copy->vertices, meshes[m].vertices, sizeof(MeshVertex) * (size_t)meshes[m].vertex_count);
-        copy->indices = SDL_malloc(sizeof(uint32_t) * (size_t)SDL_max(1, meshes[m].index_count));
-        SDL_memcpy((void*)copy->indices, meshes[m].indices, sizeof(uint32_t) * (size_t)meshes[m].index_count);
+        copy_mesh(&job->meshes[m], &meshes[m]);
+    }
 
-        if (meshes[m].vertex_charts)
-        {
-            copy->vertex_charts = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, meshes[m].vertex_count));
-            SDL_memcpy((void*)copy->vertex_charts, meshes[m].vertex_charts, sizeof(int) * (size_t)meshes[m].vertex_count);
-        }
+    job->crowds = SDL_calloc((size_t)SDL_max(1, crowd_count), sizeof(BakeCrowd));
+    job->crowd_count = crowd_count;
 
-        if (meshes[m].parts && meshes[m].part_count > 0)
-        {
-            copy->parts = SDL_malloc(sizeof(BakePart) * (size_t)meshes[m].part_count);
-            SDL_memcpy((void*)copy->parts, meshes[m].parts, sizeof(BakePart) * (size_t)meshes[m].part_count);
-        }
-        else
-        {
-            copy->parts = NULL;
-            copy->part_count = 0;
-        }
+    for (int c = 0; c < crowd_count; c++)
+    {
+        static const float identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+        BakeCrowd* copy = &job->crowds[c];
+        *copy = crowds[c];
+        copy_mesh(&copy->mesh, &crowds[c].mesh);
+        SDL_memcpy(copy->mesh.model, identity, sizeof(identity));
+        copy->places = SDL_malloc(sizeof(float) * 12 * (size_t)SDL_max(1, copy->count));
+        SDL_memcpy((void*)copy->places, crowds[c].places, sizeof(float) * 12 * (size_t)copy->count);
+        copy->groups = SDL_malloc(sizeof(BakeCrowdGroup) * (size_t)SDL_max(1, copy->group_count));
+        SDL_memcpy((void*)copy->groups, crowds[c].groups, sizeof(BakeCrowdGroup) * (size_t)copy->group_count);
     }
 
     job->scene.lights = SDL_malloc(sizeof(BakeLight) * (size_t)SDL_max(1, light_count));
@@ -3725,19 +4102,22 @@ BakeResult* bake_finish(BakeJob* job)
 
     for (int m = 0; m < job->mesh_count; m++)
     {
-        SDL_free((void*)job->meshes[m].vertices);
-        SDL_free((void*)job->meshes[m].indices);
-        SDL_free((void*)job->meshes[m].vertex_charts);
-        SDL_free((void*)job->meshes[m].parts);
+        free_mesh(&job->meshes[m]);
     }
 
+    for (int c = 0; c < job->crowd_count; c++)
+    {
+        free_mesh(&job->crowds[c].mesh);
+        SDL_free((void*)job->crowds[c].places);
+        SDL_free((void*)job->crowds[c].groups);
+    }
+
+    free_crowds(job);
+    SDL_free(job->crowds);
     SDL_free(job->meshes);
-    SDL_free(job->scene.lights);
+    free_scene(&job->scene);
     SDL_free(job->volumes);
     SDL_free(job->probe_volumes);
-    SDL_free(job->scene.light_clearance);
-    SDL_free(job->scene.triangles);
-    SDL_free(job->scene.nodes);
     SDL_free(job->texels);
     SDL_free(job->surface_charts);
     SDL_free(job->surface_triangles);

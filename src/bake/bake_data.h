@@ -42,6 +42,44 @@ int bake_object_lightmap(const BakeResult* result, int object, int vertex_count,
 // (Render3DLightmap::rects). NULL : not known (an older bake).
 const uint16_t* bake_object_lightmap_rects(const BakeResult* result, int object);
 
+// Crowds : the same mesh in many places, vegetation. Each place has a rectangle of its own in a page, and they're all laid
+// out the same way : an UV per vertex does for all of them.
+
+// A place's light.
+typedef struct
+{
+    uint16_t page;               // BAKE_NO_PAGE : none, the probes light it
+    uint16_t x, y;               // its rectangle's corner, in texels
+    uint16_t unused;
+    uint16_t up[4];              // halves, for what stands for it from afar : what its faces turned up have on average, and how
+    uint16_t down[4];            // much of the sun reaches it (fourth) ; those turned down. Up : its own, not the world's
+} BakeCrowdLight;
+
+#define BAKE_NO_PAGE 0xFFFFu
+
+// Places that were baked together : a terrain's chunk. Found by their key, as long as they're the same.
+typedef struct
+{
+    uint32_t key;
+    int32_t crowd;
+    int32_t first;               // in the crowd
+    int32_t count;
+} BakeCrowdGroup;
+
+typedef struct
+{
+    uint32_t key;                // its mesh's : bake_key() of the model's path
+    int32_t vertex_count;        // the same
+    int32_t count;               // places
+    const float* uvs;            // per vertex, in texels from a rectangle's corner ; NULL : it has no lightmaps
+    const uint16_t* rects;       // the same for bake_object_lightmap_rects()
+    const BakeCrowdLight* lights; // per place ; NULL with `uvs`
+} BakeCrowdLightmaps;
+
+int bake_crowd_count(const BakeResult* result);
+const BakeCrowdLightmaps* bake_crowd(const BakeResult* result, int index);
+const BakeCrowdGroup* bake_find_crowd_group(const BakeResult* result, uint32_t key); // NULL : not baked
+
 // Whether the sun's shadows from the static geometry were baked : in the pages' alpha and the probes'
 // (BakeProbeVolume). `out_direction` : toward the sun,
 // as it was then. Only right while the sun stays there.
@@ -111,6 +149,16 @@ typedef struct
 
 typedef struct
 {
+    uint32_t key;
+    int32_t vertex_count;
+    int32_t count;
+    uint32_t uvs_offset;         // 0 : no lightmaps
+    uint32_t rects_offset;
+    uint32_t lights_offset;
+} BakeCompiledCrowd;
+
+typedef struct
+{
     BakeProbeVolume probes;
     int32_t has_probes;
     int32_t probes_cover;
@@ -129,6 +177,10 @@ typedef struct
     uint32_t objects_offset;           // BakeCompiledObject
     uint32_t culling_offset;
     uint32_t reflection_probes_offset; // BakeReflectionProbe
+    int32_t crowd_count;
+    int32_t crowd_group_count;
+    uint32_t crowds_offset;            // BakeCompiledCrowd
+    uint32_t crowd_groups_offset;      // BakeCrowdGroup
 } BakeCompiledHeader;
 
 BakeResult* bake_from_compiled(void* blob, size_t size); // takes the blob (SDL_free()d with the result) ; NULL if it's no such thing

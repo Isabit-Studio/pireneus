@@ -100,6 +100,7 @@ typedef struct
     float impostor_distance; // meters ; 0 : as soon as its images are as sharp as the view
     float draw_distance;     // meters : farther, it isn't there at all ; 0 : as far as the camera sees
     int casts_shadows;
+    int no_lightmaps;        // once baked, lit by the probes alone
 
     // How it's sown. Changing these leaves those that are already there as they are, but for `sink`.
     float density;           // for 100 m2, at most

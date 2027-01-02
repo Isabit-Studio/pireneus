@@ -29,6 +29,7 @@ void bake_free(BakeResult* result)
 
     if (result->storage)
     {
+        SDL_free(result->crowds);
         SDL_free(result->objects);
         SDL_free(result->storage);
         SDL_free(result);
@@ -41,6 +42,16 @@ void bake_free(BakeResult* result)
         SDL_free(result->objects[i].rects);
         SDL_free(result->objects[i].part_pages);
     }
+
+    for (int i = 0; i < result->crowd_count; i++)
+    {
+        SDL_free((void*)result->crowds[i].uvs);
+        SDL_free((void*)result->crowds[i].rects);
+        SDL_free((void*)result->crowds[i].lights);
+    }
+
+    SDL_free(result->crowds);
+    SDL_free(result->crowd_groups);
 
     for (int i = 0; i < result->reflection_probe_count; i++)
     {
@@ -168,6 +179,38 @@ const uint16_t* bake_object_lightmap_rects(const BakeResult* result, int i)
     return i >= 0 && i < result->object_count ? result->objects[i].rects : NULL;
 }
 
+int bake_crowd_count(const BakeResult* result)
+{
+    return result->crowd_count;
+}
+
+const BakeCrowdLightmaps* bake_crowd(const BakeResult* result, int index)
+{
+    return &result->crowds[index];
+}
+
+const BakeCrowdGroup* bake_find_crowd_group(const BakeResult* result, uint32_t key)
+{
+    int lo = 0;
+    int hi = result->crowd_group_count;
+
+    while (lo < hi)
+    {
+        int middle = (lo + hi) / 2;
+
+        if (result->crowd_groups[middle].key < key)
+        {
+            lo = middle + 1;
+        }
+        else
+        {
+            hi = middle;
+        }
+    }
+
+    return lo < result->crowd_group_count && result->crowd_groups[lo].key == key ? &result->crowd_groups[lo] : NULL;
+}
+
 int bake_sun_shadows(const BakeResult* result, float out_direction[3])
 {
     if (!result->has_sun)
@@ -275,6 +318,24 @@ BakeResult* bake_from_compiled(void* blob, size_t size)
         entry->part_pages = objects[i].part_count > 0 ? (int*)(bytes + objects[i].part_pages_offset) : NULL;
         entry->uvs = objects[i].part_count > 0 ? (float*)(bytes + objects[i].uvs_offset) : NULL;
         entry->rects = objects[i].rects_offset > 0 ? (uint16_t*)(bytes + objects[i].rects_offset) : NULL;
+    }
+
+    const BakeCompiledCrowd* crowds = (const BakeCompiledCrowd*)(bytes + header->crowds_offset);
+    result->crowds = SDL_calloc((size_t)SDL_max(1, header->crowd_count), sizeof(BakeCrowdLightmaps));
+    result->crowd_count = header->crowd_count;
+    result->crowd_groups = (BakeCrowdGroup*)(bytes + header->crowd_groups_offset);
+    result->crowd_group_count = header->crowd_group_count;
+
+    for (int i = 0; i < header->crowd_count; i++)
+    {
+        BakeCrowdLightmaps* crowd = &result->crowds[i];
+        int has_lightmaps = crowds[i].uvs_offset > 0;
+        crowd->key = crowds[i].key;
+        crowd->vertex_count = crowds[i].vertex_count;
+        crowd->count = crowds[i].count;
+        crowd->uvs = has_lightmaps ? (const float*)(bytes + crowds[i].uvs_offset) : NULL;
+        crowd->rects = has_lightmaps ? (const uint16_t*)(bytes + crowds[i].rects_offset) : NULL;
+        crowd->lights = has_lightmaps ? (const BakeCrowdLight*)(bytes + crowds[i].lights_offset) : NULL;
     }
 
     return result;

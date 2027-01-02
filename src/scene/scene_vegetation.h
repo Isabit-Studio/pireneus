@@ -25,8 +25,10 @@ void scene_vegetation_clear(void); // the GPU must be idle
 // Tells the streaming how closely it's seen. After scene_detail_begin().
 void scene_vegetation_want(const Terrain* terrain, const Mat4* matrix, const SceneView* view);
 
-// Gives all of it to render3d.h. After scene_detail_begin() ; `matrix` : the terrain's, from the camera's origin.
-void scene_vegetation_add(const Terrain* terrain, const Mat4* matrix, const SceneView* view);
+// Gives all of it to render3d.h. After scene_detail_begin() ; `object` : whose terrain it is ; `matrix` : its, from the
+// camera's origin. Those that are in the lighting in use (scene/scene_lighting.h) are drawn with it, chunk by chunk : where
+// some were added or removed since, the probes light them until it's baked again.
+void scene_vegetation_add(const SceneObject* object, const Terrain* terrain, const Mat4* matrix, const SceneView* view);
 
 // An object that looks like a plant of that type : for what only knows objects (scene/scene_impostor.h).
 void scene_vegetation_object(const TerrainPlantType* type, SceneObject* out_object);

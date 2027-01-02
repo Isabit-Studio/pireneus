@@ -1184,9 +1184,14 @@ static float halton(uint32_t index, uint32_t base)
     return result;
 }
 
+int r3_sun_shadows_baked(void)
+{
+    return has_probe_volume && probe_volume.sun_shadows;
+}
+
 int r3_sun_caster(const R3Draw* draw)
 {
-    return !draw->no_shadows && !(draw->static_shadow && has_probe_volume && probe_volume.sun_shadows);
+    return !draw->no_shadows && !(draw->static_shadow && r3_sun_shadows_baked());
 }
 
 static void render_shadows(R3PassConstants* constants, const Cascade* cascades, int cascade_count)

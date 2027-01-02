@@ -1300,6 +1300,20 @@ static CompiledModel* find_baked_model(const CompiledScene* scene, uint32_t key,
     return NULL;
 }
 
+// The same for one of its crowds : vegetation. NULL : the model isn't there any more, or it changed since.
+static CompiledModel* find_crowd_model(const BakeCrowdLightmaps* crowd)
+{
+    for (int m = 0; m < model_count; m++)
+    {
+        if (models[m].loaded && bake_key(models[m].path) == crowd->key)
+        {
+            return models[m].data.vertex_count == crowd->vertex_count ? &models[m] : NULL;
+        }
+    }
+
+    return NULL;
+}
+
 static void load_lighting(CompiledScene* scene)
 {
     char relative[ASSET_PATH_SIZE];
@@ -1338,6 +1352,53 @@ static void load_lighting(CompiledScene* scene)
             model->has_lightmap = 1;
         }
     }
+
+    for (int i = 0; scene->bake && i < scene->bake->crowd_count; i++)
+    {
+        CompiledModel* model = scene->bake->crowds[i].uvs ? find_crowd_model(&scene->bake->crowds[i]) : NULL;
+
+        if (model)
+        {
+            model->has_lightmap = 1;
+        }
+    }
+}
+
+static void add_crowds(const BakeResult* bake, Blob* blob, BakeCompiledHeader* header)
+{
+    BakeCompiledCrowd* crowds = SDL_calloc((size_t)SDL_max(1, bake->crowd_count), sizeof(BakeCompiledCrowd));
+
+    for (int i = 0; i < bake->crowd_count; i++)
+    {
+        const BakeCrowdLightmaps* crowd = &bake->crowds[i];
+        const CompiledModel* model = find_crowd_model(crowd);
+
+        if (!model || !model->sources)
+        {
+            continue; // no vertex : it's nothing's
+        }
+
+        crowds[i].key = crowd->key;
+        crowds[i].vertex_count = model->vertex_count;
+        crowds[i].count = crowd->count;
+
+        if (crowd->uvs)
+        {
+            float* uvs = reorder(model, crowd->uvs, sizeof(float) * 2);
+            uint16_t* rects = reorder(model, crowd->rects, sizeof(uint16_t) * 4);
+            crowds[i].uvs_offset = (uint32_t)blob_add(blob, uvs, sizeof(float) * 2 * (size_t)model->vertex_count);
+            crowds[i].rects_offset = (uint32_t)blob_add(blob, rects, sizeof(uint16_t) * 4 * (size_t)model->vertex_count);
+            crowds[i].lights_offset = (uint32_t)blob_add(blob, crowd->lights, sizeof(BakeCrowdLight) * (size_t)crowd->count);
+            SDL_free(uvs);
+            SDL_free(rects);
+        }
+    }
+
+    header->crowd_count = bake->crowd_count;
+    header->crowd_group_count = bake->crowd_group_count;
+    header->crowds_offset = (uint32_t)blob_add(blob, crowds, sizeof(BakeCompiledCrowd) * (size_t)bake->crowd_count);
+    header->crowd_groups_offset = (uint32_t)blob_add(blob, bake->crowd_groups, sizeof(BakeCrowdGroup) * (size_t)bake->crowd_group_count);
+    SDL_free(crowds);
 }
 
 static int add_lighting(const CompiledScene* scene)
@@ -1411,6 +1472,8 @@ static int add_lighting(const CompiledScene* scene)
 
     header.objects_offset = (uint32_t)blob_add(&blob, objects, sizeof(BakeCompiledObject) * (size_t)bake->object_count);
     SDL_free(objects);
+
+    add_crowds(bake, &blob, &header);
 
     if (bake->has_culling)
     {

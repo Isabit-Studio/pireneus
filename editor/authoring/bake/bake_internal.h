@@ -19,6 +19,8 @@
 #define BURIED_RAYS 64        // to tell whether a probe is inside geometry
 #define VIRTUAL_OFFSET 0.35f  // finest spacings : how far a buried probe may be moved out to be baked
 #define OFFSET_VALIDITY 0.05f // of those : they may have come out on the wrong side of a wall
+#define MAX_PAGES 256
+#define MAX_LAYERS 16         // leaves that a ray goes through before it has to stop at one
 #define SUN_SAMPLES 16        // rays toward the sun's disk, per probe
 
 // --- Small vector helpers ------------------------------------------------------------------------
@@ -83,6 +85,7 @@ typedef struct
     V3 emissive;
     int object;
     int occludes;
+    float see_through;  // BakePart's
 } Triangle;
 
 typedef struct
@@ -98,14 +101,30 @@ typedef struct
     float t;
     float u, v;
     int triangle;
+    int place;          // -1 : one of the scene's own ; else its crowd's, seen from there
 } Hit;
 
+// Where one of a crowd is.
 typedef struct
+{
+    float to_world[12];
+    float to_local[12];
+    float normals[9];   // its normals, to the world's
+    int crowd;
+    int index;          // in its crowd
+} Place;
+
+typedef struct Scene
 {
     Triangle* triangles;
     int triangle_count;
     Node* nodes;
     int node_count;
+    struct Scene* crowds;   // each one's triangles and their tree, in its own space
+    int crowd_count;
+    Place* places;          // all of them together, in the order of their tree's leaves
+    int place_count;
+    struct Scene* place_tree; // its "triangles" are boxes, whose bounds are the places' ; NULL : there's none
     BakeLight* lights;
     float* light_clearance; // per light, meters : what's this close to it doesn't shadow it (its own fixture)
     int light_count;
@@ -142,7 +161,7 @@ typedef struct
 typedef struct
 {
     float corners[3][3]; // on the chart's plane, and above it
-    uint32_t normals[3]; // the vertices' own, in world space (pack_normal())
+    uint32_t normals[3]; // the vertices' own, along the chart's axes (pack_normal())
 } SurfaceTriangle;
 
 typedef struct
@@ -169,6 +188,28 @@ typedef struct
     float lit_samples;   // the valid samples that looked at the lights
     float unused[3];
 } Gathered;
+
+typedef struct
+{
+    int mesh;
+    int part;
+    int chart;
+    V3 origin, u, v;     // the chart's plane
+    float min[2], max[2]; // in meters, on that plane
+    float density;       // texels per meter, this chart's
+    int width, height;   // texels ; 1 : narrower than a texel that way, all of it read at the texel's center
+    int page, x, y;      // placement
+    int* triangles;      // first indices of its triangles in the mesh's index array
+    int triangle_count;
+    int triangle_capacity;
+} Chart;
+
+typedef struct
+{
+    int page;
+    int x, y;            // the next free spot on the current shelf
+    int height;          // the current shelf's
+} Shelf;
 
 // The probe volume while it's built (see "The probe volume").
 typedef struct
@@ -227,6 +268,9 @@ struct BakeJob
     Scene scene;
     BakeMesh* meshes;   // copies
     int mesh_count;
+    BakeCrowd* crowds;  // copies
+    int crowd_count;
+    struct CrowdLayouts* crowd_layouts; // bake_crowd.c's
     SDL_Thread* thread;
     SDL_AtomicInt cancel;
     SDL_AtomicInt finished;
@@ -255,6 +299,10 @@ struct BakeJob
     float* denoised;      // the same, being written
     uint8_t* valid;       // per texel : 0, all of it is inside other geometry : its neighbors' light
     int* texel_map;       // a page's texel -> its index, -1 : none
+    int map_first_page;   // the pages being filled
+    int map_page_count;
+    float light_base;     // the progress that filling them goes through
+    float light_span;
     int filter_step;      // texels between the denoiser's taps, or the pass of the filling of invalid texels
     BakeVolume* volumes;  // copies ; none : the whole scene
     int volume_count;
@@ -264,6 +312,22 @@ struct BakeJob
 };
 
 // --- bake.c's
+
+// What a mesh is lit by : its charts, in the order of the meshes, and their planes. free_charts() them.
+Chart* gather_charts(const BakeMesh* meshes, int mesh_count, int* out_count);
+void free_charts(Chart* charts, int count);
+void chart_size(Chart* chart, float density, int page);
+int compare_charts(const void* a, const void* b); // Chart* : the tallest first
+int pack_charts(Chart** charts, int count, int page, Shelf* shelf); // 0 if they don't all fit
+
+// A vertex's place in its page, in texels, and what filtering may read there, past its chart's own corner (x, y).
+void chart_vertex(const Chart* chart, const BakeMesh* mesh, uint32_t vertex, float out_uv[2], uint16_t out_rect[4]);
+
+// Adds the texels of some charts to the job's, with their triangles. 0 if cancelled.
+int add_texels(BakeJob* job, const Chart* charts, int count);
+
+// Lights the job's texels, all in `map_page_count` pages from `map_first_page`, and writes them there.
+void bake_lightmaps(BakeJob* job);
 
 // A direction as 2 x 16 bits (octahedral), precise to a few thousandths of a degree.
 uint32_t pack_normal(V3 n);
@@ -278,7 +342,19 @@ void resolve_texel(BakeJob* job, int index, const Gathered* gathered);
 V3 probe_position(const ProbeTree* tree, const ProbeNode* node);
 void resolve_probe(ProbeNode* node, float coefficients[4][4], float sun, float validity);
 
+// How much of what's around a point of a crowd's mesh that same mesh leaves open, 0 to 1. In the crowd's space.
+float crowd_openness(const BakeJob* job, int crowd, V3 position, V3 normal, Random* random);
+
 void run_parallel(BakeJob* job, WorkFunction function, void* context, int count, const char* stage, float base, float span);
+
+// --- bake_crowd.c
+
+// Gives each of a crowd's places its rectangle, in pages after the meshes'. 0 if cancelled.
+int place_crowds(BakeJob* job);
+long long crowd_texel_count(const BakeJob* job);
+void light_crowds(BakeJob* job); // in place of the job's texels ; the progress goes on to `light_base` + `light_span`
+void finish_crowd_texels(BakeJob* job); // if the job's texels are theirs, gathered and not denoised yet : what each place has on average
+void free_crowds(BakeJob* job);
 
 // --- bake_gpu.c : on the bake's thread, except where said otherwise
 

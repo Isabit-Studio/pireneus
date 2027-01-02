@@ -83,7 +83,7 @@ typedef struct
     int (*gpu_begin_compute)(void);
     float (*gpu_end_compute)(void);
     int (*gpu_read_buffer)(GpuBuffer*, size_t, void*, size_t);
-    int (*gpu_create_static_ray_scene)(const GpuRayTriangles*, int);
+    int (*gpu_create_static_ray_scene)(const GpuRayTriangles*, int, const GpuRayPlace*, int);
     void (*gpu_destroy_static_ray_scene)(void);
 
     // Statistics : fills only what the backend knows (backend, gpu_name, gpu_frame_ms, vram_*).

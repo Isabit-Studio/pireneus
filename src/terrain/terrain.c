@@ -1241,7 +1241,7 @@ static void write_plant_type(Writer* w, const TerrainPlantType* type)
     write_bytes(w, type->impostor, sizeof(type->impostor));
     write_float(w, type->impostor_distance);
     write_float(w, type->draw_distance);
-    write_u32(w, (uint32_t)type->casts_shadows);
+    write_u32(w, (type->casts_shadows ? 1u : 0u) | (type->no_lightmaps ? 2u : 0u));
     write_float(w, type->density);
     write_float(w, type->scale[0]);
     write_float(w, type->scale[1]);
@@ -1394,7 +1394,9 @@ static void read_plant_type(Reader* r, TerrainPlantType* type)
     read_text(r, type->impostor, sizeof(type->impostor));
     type->impostor_distance = read_float(r);
     type->draw_distance = read_float(r);
-    type->casts_shadows = (int)read_u32(r);
+    uint32_t flags = read_u32(r);
+    type->casts_shadows = (flags & 1u) != 0;
+    type->no_lightmaps = (flags & 2u) != 0;
     type->density = read_float(r);
     type->scale[0] = read_float(r);
     type->scale[1] = read_float(r);

@@ -4734,21 +4734,15 @@ void vulkan_gpu_destroy_static_ray_scene(void)
     }
 }
 
-int vulkan_gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int count)
+int vulkan_gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int geometry_count, const GpuRayPlace* places, int place_count)
 {
     vulkan_gpu_destroy_static_ray_scene();
 
-    VkAccelerationStructureInstanceKHR instances[GPU_MAX_STATIC_RAY_GEOMETRIES] = { 0 };
     Structure structures[GPU_MAX_STATIC_RAY_GEOMETRIES + 1] = { 0 };
     int built = 1;
 
-    for (int i = 0; i < count && built; i++)
+    for (int i = 0; i < geometry_count && built; i++)
     {
-        instances[i].transform.matrix[0][0] = instances[i].transform.matrix[1][1] = instances[i].transform.matrix[2][2] = 1.0f;
-        instances[i].instanceCustomIndex = (uint32_t)i;
-        instances[i].mask = geometries[i].mask & 0xFF;
-        instances[i].flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
-
         if (geometries[i].triangle_count <= 0)
         {
             continue;
@@ -4779,15 +4773,25 @@ int vulkan_gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int co
 
         built = build_structure(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, &geometry, (uint32_t)geometries[i].triangle_count, &structures[i]);
         destroy_device_buffer(&positions);
-        instances[i].accelerationStructureReference = structures[i].address;
     }
 
     MappedBuffer instance_buffer = { 0 };
 
-    if (built && create_mapped_buffer(sizeof(instances), VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-        &instance_buffer))
+    if (built && create_mapped_buffer((VkDeviceSize)place_count * sizeof(VkAccelerationStructureInstanceKHR),
+        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, &instance_buffer))
     {
-        SDL_memcpy(instance_buffer.mapped, instances, sizeof(instances));
+        for (int i = 0; i < place_count; i++)
+        {
+            VkAccelerationStructureInstanceKHR instance = {
+                .instanceCustomIndex = places[i].id & 0xFFFFFF,
+                .mask = places[i].mask & 0xFF,
+                .flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR,
+                .accelerationStructureReference = structures[places[i].geometry].address
+            };
+
+            SDL_memcpy(instance.transform.matrix, places[i].transform, sizeof(instance.transform.matrix));
+            ((VkAccelerationStructureInstanceKHR*)instance_buffer.mapped)[i] = instance;
+        }
 
         VkAccelerationStructureGeometryKHR geometry = {
             .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
@@ -4798,13 +4802,13 @@ int vulkan_gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int co
             }
         };
 
-        build_structure(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &geometry, (uint32_t)count, &structures[GPU_MAX_STATIC_RAY_GEOMETRIES]);
+        build_structure(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &geometry, (uint32_t)place_count, &structures[GPU_MAX_STATIC_RAY_GEOMETRIES]);
         destroy_mapped_buffer(&instance_buffer);
     }
 
     if (!structures[GPU_MAX_STATIC_RAY_GEOMETRIES].handle)
     {
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < geometry_count; i++)
         {
             destroy_structure(&structures[i]);
         }

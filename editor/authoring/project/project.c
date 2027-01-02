@@ -193,7 +193,7 @@ int project_save(const Project* project)
     const BakeSettings* b = &project->bake;
     write_text(&w, "  \"baking\": { \"use\": %d, \"culling\": %d, \"texels_per_meter\": %g, \"page_size\": %d, \"samples\": %d, \"bounces\": %d, ",
         s->use_baked_lighting, s->occlusion_culling, b->texels_per_meter, b->page_size, b->samples, b->bounces);
-    write_text(&w, "\"device\": %d, \"aa_samples\": %d, ", (int)b->device, b->aa_samples);
+    write_text(&w, "\"device\": %d, \"aa_samples\": %d, \"vegetation_memory\": %d, ", (int)b->device, b->aa_samples, b->crowd_memory);
     write_text(&w, "\"sharpness_enabled\": %d, \"sharpness\": %g, \"grain_enabled\": %d, \"grain\": %g, ",
         b->sharpness_enabled, b->sharpness, b->grain_enabled, b->grain);
     write_text(&w, "\"lightmaps\": %d, \"probe_spacing\": %g, \"probe_levels\": %d, \"probe_rays\": %d, \"culling_cell\": %g, \"sun_shadows\": %d },\n",
@@ -464,6 +464,7 @@ int project_open(const char* path, Project* out_project)
     s->occlusion_culling = read_int(baking, "culling", s->occlusion_culling);
     b->texels_per_meter = SDL_clamp(read_float(baking, "texels_per_meter", b->texels_per_meter), 0.25f, 64.0f);
     b->page_size = SDL_clamp(read_int(baking, "page_size", b->page_size), 256, 4096);
+    b->crowd_memory = SDL_clamp(read_int(baking, "vegetation_memory", b->crowd_memory), 0, 2048);
     b->samples = SDL_clamp(read_int(baking, "samples", b->samples), 8, 4096);
     b->bounces = SDL_clamp(read_int(baking, "bounces", b->bounces), 1, 8);
     b->device = (BakeDevice)SDL_clamp(read_int(baking, "device", (int)b->device), BAKE_DEVICE_AUTO, BAKE_DEVICE_CPU);

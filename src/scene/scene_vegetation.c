@@ -7,11 +7,22 @@
 #include "renderer/gpu.h"
 #include "scene/scene_detail.h"
 #include "scene/scene_impostor.h"
+#include "scene/scene_lighting.h"
 #include "terrain/terrain_plants.h"
 
 #define RETIRE_DELAY 3      // frames : the GPU may still be drawing what was just replaced
 #define FADE_LENGTH 0.1f    // of the distance : as the objects' (scene_impostor.c)
 #define FOREVER 1e30f
+
+// What the lighting in use has of a type's plants, for one of the objects that have the terrain.
+typedef struct
+{
+    char object[64];
+    uint32_t revision;      // scene_lighting_revision()
+    int crowd;              // of the bake ; -1 : it has none of them
+    GpuBuffer* lights;      // Render3DCrowdLight ; NULL : no lightmaps
+    uint8_t* groups;        // Render3DCrowdLightmap::baked_groups
+} TypeLight;
 
 // A type's plants, on the GPU and for the culling : a group per chunk.
 typedef struct
@@ -23,6 +34,10 @@ typedef struct
     float* spheres;
     Render3DCrowdGroup* groups;
     Render3DCrowd crowd;    // members : NULL if there are none
+    int* chunks;            // each group's
+    uint32_t* hashes;       // the same : terrain_hash_plants()
+    TypeLight* lights;      // one per object that it was drawn for
+    int light_count;
 } TypePlants;
 
 typedef struct
@@ -79,6 +94,15 @@ static void retire(GpuBuffer* buffer)
 
 static void free_type(TypePlants* plants)
 {
+    for (int i = 0; i < plants->light_count; i++)
+    {
+        retire(plants->lights[i].lights);
+        SDL_free(plants->lights[i].groups);
+    }
+
+    SDL_free(plants->lights);
+    SDL_free(plants->chunks);
+    SDL_free(plants->hashes);
     retire(plants->crowd.members);
     SDL_free(plants->members);
     SDL_free(plants->spheres);
@@ -183,7 +207,6 @@ typedef struct
 {
     const Terrain* terrain;
     TypePlants* plants;
-    const int* chunks;      // each group's
     int type;
 } Placing;
 
@@ -194,11 +217,12 @@ static void place_groups(void* context, int begin, int end)
 
     for (int g = begin; g < end; g++)
     {
-        const TerrainChunk* chunk = &placing->terrain->data[placing->chunks[g]];
+        const TerrainChunk* chunk = &placing->terrain->data[plants->chunks[g]];
         Render3DCrowdGroup* group = &plants->groups[g];
         float lo[3] = { 1e30f, 1e30f, 1e30f };
         float hi[3] = { -1e30f, -1e30f, -1e30f };
         int count = 0;
+        plants->hashes[g] = terrain_hash_plants(placing->terrain, plants->chunks[g], placing->type);
         group->scale[0] = 1e30f;
         group->scale[1] = 0.0f;
 
@@ -287,10 +311,13 @@ static void place_type(Entry* entry, const Terrain* terrain, int type, const flo
         plants->members = SDL_malloc(sizeof(Render3DCrowdMember) * (size_t)count);
         plants->spheres = SDL_malloc(sizeof(float) * 4 * (size_t)count);
         plants->groups = SDL_calloc((size_t)group_count, sizeof(Render3DCrowdGroup));
+        plants->hashes = SDL_malloc(sizeof(uint32_t) * (size_t)group_count);
     }
 
-    if (plants->members && plants->spheres && plants->groups)
+    if (plants->members && plants->spheres && plants->groups && plants->hashes)
     {
+        plants->chunks = chunks;
+        chunks = NULL;
         int first = 0;
 
         for (int g = 0; g < group_count; g++)
@@ -303,7 +330,7 @@ static void place_type(Entry* entry, const Terrain* terrain, int type, const flo
             first += counts[g];
         }
 
-        Placing placing = { terrain, plants, chunks, type };
+        Placing placing = { terrain, plants, type };
         jobs_parallel_for(group_count, 8, place_groups, &placing);
         plants->count = count;
         plants->crowd.members = gpu_create_buffer(plants->members, sizeof(Render3DCrowdMember) * (size_t)count);
@@ -511,14 +538,110 @@ int scene_vegetation_add_model(const TerrainPlantType* type)
     return model && model->submesh_count > 0;
 }
 
+static void find_light(const TypePlants* plants, const SceneObject* object, int type, int vertex_count, TypeLight* light)
+{
+    const SceneLighting* lighting = scene_lighting();
+    int group_count = plants->crowd.group_count;
+    SDL_strlcpy(light->object, object->name, sizeof(light->object));
+    light->revision = scene_lighting_revision();
+    light->crowd = -1;
+
+    if (!lighting || bake_crowd_count(lighting->bake) == 0)
+    {
+        return;
+    }
+
+    Render3DCrowdLight* lights = NULL;
+    light->groups = light->groups ? light->groups : SDL_malloc((size_t)group_count);
+
+    for (int g = 0; light->groups && g < group_count; g++)
+    {
+        const Render3DCrowdGroup* group = &plants->groups[g];
+        const BakeCrowdGroup* baked = bake_find_crowd_group(lighting->bake, terrain_plants_bake_key(object->name, plants->chunks[g], type, plants->hashes[g]));
+        light->groups[g] = 0;
+
+        if (!baked || baked->count != group->count || (light->crowd >= 0 && light->crowd != baked->crowd))
+        {
+            continue;
+        }
+
+        const BakeCrowdLightmaps* crowd = bake_crowd(lighting->bake, baked->crowd);
+
+        // Another model, under the same name.
+        if (crowd->vertex_count != vertex_count)
+        {
+            continue;
+        }
+
+        light->crowd = baked->crowd;
+        light->groups[g] = 1;
+        lights = lights || !crowd->lights ? lights : SDL_calloc((size_t)plants->count, sizeof(Render3DCrowdLight));
+
+        for (int i = 0; lights && i < group->count; i++)
+        {
+            const BakeCrowdLight* from = &crowd->lights[baked->first + i];
+            Render3DCrowdLight* to = &lights[group->first + i];
+            Texture* page = from->page != BAKE_NO_PAGE && lighting->pages ? lighting->pages[from->page] : NULL;
+            to->page = page ? gpu_texture_index(page) + 1u : 0u;
+            to->corner[0] = from->x;
+            to->corner[1] = from->y;
+            SDL_memcpy(to->up, from->up, sizeof(to->up));
+            SDL_memcpy(to->down, from->down, sizeof(to->down));
+        }
+    }
+
+    light->lights = lights ? gpu_create_buffer(lights, sizeof(Render3DCrowdLight) * (size_t)plants->count) : NULL;
+    SDL_free(lights);
+}
+
+// NULL : none of them is in the lighting in use.
+static const TypeLight* type_light(TypePlants* plants, const SceneObject* object, int type, int vertex_count)
+{
+    TypeLight* light = NULL;
+
+    if (!scene_lighting_active() || !scene_lighting_bakeable(object))
+    {
+        return NULL;
+    }
+
+    for (int i = 0; i < plants->light_count && !light; i++)
+    {
+        light = SDL_strcmp(plants->lights[i].object, object->name) == 0 ? &plants->lights[i] : NULL;
+    }
+
+    if (!light)
+    {
+        TypeLight* grown = SDL_realloc(plants->lights, sizeof(TypeLight) * (size_t)(plants->light_count + 1));
+
+        if (!grown)
+        {
+            return NULL;
+        }
+
+        plants->lights = grown;
+        light = &plants->lights[plants->light_count++];
+        SDL_zerop(light);
+    }
+
+    if (light->revision != scene_lighting_revision())
+    {
+        retire(light->lights);
+        light->lights = NULL;
+        find_light(plants, object, type, vertex_count, light);
+    }
+
+    return light->crowd >= 0 ? light : NULL;
+}
+
 // One of its parts, each of its levels of detail over its own distances.
 static void add_part(const TerrainPlantType* type, const ModelAsset* model, int part, const Render3DCrowd* crowd, const Mat4* matrix, const Ranges* ranges,
-    const Render3DDrawOptions* options)
+    Render3DDrawOptions* options)
 {
     const ModelSubmesh* submesh = &model->submeshes[part];
     const MeshDetail* detail = model->detail;
     PbrMaterial material;
     plant_material(type, &model->materials[submesh->material], &material);
+    options->static_shadows = scene_lighting_shadows_baked() && material.alpha_cutoff <= 0.0f; // the bake can't see holes
 
     if (!detail)
     {
@@ -576,14 +699,14 @@ static void add_part(const TerrainPlantType* type, const ModelAsset* model, int 
     }
 }
 
-void scene_vegetation_add(const Terrain* terrain, const Mat4* matrix, const SceneView* view)
+void scene_vegetation_add(const SceneObject* object, const Terrain* terrain, const Mat4* matrix, const SceneView* view)
 {
-    const Entry* entry = find_entry(terrain);
+    Entry* entry = find_entry(terrain);
 
     for (int t = 0; entry && t < TERRAIN_MAX_PLANT_TYPES; t++)
     {
         const TerrainPlantType* type = &terrain->plant_types[t];
-        const TypePlants* plants = &entry->types[t];
+        TypePlants* plants = &entry->types[t];
         const ModelAsset* model = plants->crowd.members ? assets_model(type->model) : NULL;
 
         if (!model)
@@ -596,15 +719,36 @@ void scene_vegetation_add(const Terrain* terrain, const Mat4* matrix, const Scen
         SDL_zero(options);
         options.no_shadows = !type->casts_shadows;
 
+        int vertex_count = model->vertex_count;
+        const TypeLight* light = type_light(plants, object, t, vertex_count);
+        const SceneCrowdLightmap* baked = light ? scene_lighting_crowd(light->crowd, vertex_count, model->detail) : NULL;
+        Render3DCrowdLightmap lightmap;
+        SDL_zero(lightmap);
+        int opaque = 1;
+
+        if (baked)
+        {
+            lightmap.lights = light->lights;
+            lightmap.baked_groups = light->groups;
+            lightmap.shadowed = scene_lighting_shadows_baked();
+            lightmap.page_size = bake_page_size(scene_lighting()->bake);
+            options.crowd_lightmap = &lightmap;
+        }
+
         for (int s = 0; s < model->submesh_count; s++)
         {
+            int piece = model->detail ? model->detail->parts[s].piece : 0;
+            lightmap.uvs = baked && baked->uvs ? baked->uvs[piece] : NULL;
+            lightmap.rects = baked && baked->uvs ? baked->rects[piece] : NULL;
             add_part(type, model, s, &plants->crowd, matrix, &ranges, &options);
+            opaque &= options.static_shadows;
         }
 
         if (ranges.impostor)
         {
             Render3DImpostor draw = ranges.impostor->draw;
             draw.light = NULL;
+            options.static_shadows = opaque;
             render3d_add_impostor_crowd(&draw, matrix->m, &plants->crowd, &ranges.far, &options);
         }
     }

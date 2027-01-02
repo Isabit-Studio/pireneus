@@ -331,18 +331,27 @@ float gpu_end_compute(void);
 int gpu_read_buffer(GpuBuffer* buffer, size_t offset, void* out_data, size_t size);
 
 // A ray scene of its own for such work, apart from the frames' and there until it's destroyed : shaders trace
-// against g_tlas[GPU_STATIC_RAY_SCENE], and find a hit's entry here as its InstanceID. One at a time.
+// against g_tlas[GPU_STATIC_RAY_SCENE], and find a hit's place by its InstanceID. One at a time.
 #define GPU_STATIC_RAY_SCENE GPU_MAX_FRAMES_IN_FLIGHT
-#define GPU_MAX_STATIC_RAY_GEOMETRIES 8
+#define GPU_MAX_STATIC_RAY_GEOMETRIES 1024
+#define GPU_MAX_STATIC_RAY_PLACES (1 << 24)
 
 typedef struct
 {
     const float* positions; // 3 vertices of 3 floats per triangle, only read by the call
     int triangle_count;     // 0 : nothing there
-    uint32_t mask;          // 8 bits : a ray whose mask has none of them goes through
 } GpuRayTriangles;
 
-int gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int count); // 0 on failure
+// Where some of these triangles are : the same ones can be in many places.
+typedef struct
+{
+    float transform[12];    // 3 rows of a row-major matrix
+    int geometry;
+    uint32_t id;            // InstanceID, 24 bits
+    uint32_t mask;          // 8 bits : a ray whose mask has none of them goes through
+} GpuRayPlace;
+
+int gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int geometry_count, const GpuRayPlace* places, int place_count); // 0 on failure
 void gpu_destroy_static_ray_scene(void);
 
 #ifdef __cplusplus

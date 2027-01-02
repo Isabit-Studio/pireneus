@@ -29,6 +29,7 @@ add_library(pireneus_authoring STATIC
     authoring/physics/collision_cook.c
     authoring/bake/bake.c
     authoring/bake/bake_gpu.c
+    authoring/bake/bake_crowd.c
     authoring/bake/bake_file.c
     authoring/impostor/impostor_build.c
     authoring/impostor/impostor_capture.c

@@ -62,7 +62,7 @@ uint32_t pak_layout(void)
         sizeof(ProjectSettings), sizeof(Render3DQuality), sizeof(Render3DLook), sizeof(Render2DSettings), sizeof(Scene), sizeof(SceneObject),
         sizeof(EnvironmentData), sizeof(MaterialAsset), sizeof(PhysicsMaterial), sizeof(struct TiledMap), sizeof(PbrMaterial), sizeof(ModelSubmesh),
         sizeof(LevelMeshPart), sizeof(MeshVertex), sizeof(VertexSkin), sizeof(AnimNode), sizeof(AnimJoint), sizeof(AnimClip), sizeof(AnimTrack),
-        sizeof(BakeCompiledHeader), sizeof(BakeCompiledObject), sizeof(BakeReflectionProbe), impostor_layout(), GPU_FORMAT_BC5
+        sizeof(BakeCompiledHeader), sizeof(BakeCompiledObject), sizeof(BakeCompiledCrowd), sizeof(BakeCrowdGroup), sizeof(BakeCrowdLight), sizeof(BakeReflectionProbe), impostor_layout(), GPU_FORMAT_BC5
     };
     uint32_t hash = 2166136261u;
 

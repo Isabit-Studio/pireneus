@@ -15,6 +15,9 @@
 #include "scene/scene_lighting.h"
 #include "scene/scene_render.h"
 #include "terrain/terrain_bake.h"
+#include "terrain/terrain_plants.h"
+
+#define LEAVES_SEE_THROUGH 0.5f // of the light : the bake can't see the holes of alpha-tested vegetation, only know that there are
 
 static BakeJob* job;
 static TerrainBake* job_terrains;        // the terrains being baked
@@ -350,6 +353,144 @@ static int add_terrain(const SceneObject* object, const Mat4* matrix, BakeMesh* 
     return terrain_bake_add(job_terrains, terrain, object->name, matrix, colors, out_meshes);
 }
 
+// What every object with a model is baked from : its material, if it has one of its own.
+static const MaterialAsset* use_material(const char* path, BakeMesh* mesh)
+{
+    const MaterialAsset* material = path[0] ? asset_get_material(path) : NULL;
+    mesh->occludes = 1;
+    mesh->albedo[0] = mesh->albedo[1] = mesh->albedo[2] = 1.0f;
+
+    if (material)
+    {
+        asset_material_color(path, mesh->albedo);
+        SDL_memcpy(mesh->emissive, material->emissive, sizeof(mesh->emissive));
+        mesh->occludes = material->alpha_cutoff <= 0.0f;
+    }
+
+    return material;
+}
+
+// A model, with a part per submesh : a lightmap page each. Alpha-tested ones (foliage) don't block light : the bake can't see
+// their holes, so their shadows stay live. Returns the parts, to SDL_free().
+static BakePart* use_model(const LoadedModel* model, const MaterialAsset* material, BakeMesh* mesh)
+{
+    mesh->vertices = model->data.vertices;
+    mesh->vertex_count = model->data.vertex_count;
+    mesh->indices = model->data.indices;
+    mesh->index_count = model->data.index_count;
+    mesh->vertex_charts = model->data.vertex_charts;
+
+    BakePart* parts = (BakePart*)SDL_calloc((size_t)SDL_max(1, model->data.submesh_count), sizeof(BakePart));
+
+    for (int s = 0; s < model->data.submesh_count; s++)
+    {
+        const ModelSubmesh* submesh = &model->data.submeshes[s];
+        parts[s].first_index = submesh->first_index;
+        parts[s].index_count = submesh->index_count;
+        parts[s].lightmapped = 1;
+        parts[s].occludes = (material ? material->alpha_cutoff : model->materials[submesh->material].alpha_cutoff) <= 0.0f;
+    }
+
+    mesh->parts = parts;
+    mesh->part_count = model->data.submesh_count;
+    return parts;
+}
+
+// A terrain's plants of a type, chunk after chunk : in the order scene_vegetation.c has them. Returns whether there are any ;
+// the crowd's parts, places and groups are to SDL_free().
+static bool gather_plants(const SceneObject* object, const Terrain* terrain, int type, const Mat4* matrix, BakeCrowd* out)
+{
+    const TerrainPlantType* kind = &terrain->plant_types[type];
+    int count = kind->model[0] ? terrain_count_plants(terrain, type) : 0;
+    const LoadedModel* model = count > 0 ? asset_get_model(kind->model) : NULL;
+
+    if (!model)
+    {
+        return false;
+    }
+
+    SDL_zerop(out);
+    out->mesh.key = bake_key(kind->model);
+    BakePart* parts = use_model(model, use_material(kind->material, &out->mesh), &out->mesh);
+
+    for (int p = 0; p < out->mesh.part_count; p++)
+    {
+        parts[p].see_through = parts[p].occludes ? 0.0f : LEAVES_SEE_THROUGH;
+        parts[p].occludes = parts[p].occludes && kind->casts_shadows;
+    }
+
+    float (*places)[12] = (float (*)[12])SDL_malloc(sizeof(float) * 12 * (size_t)count);
+    BakeCrowdGroup* groups = (BakeCrowdGroup*)SDL_calloc((size_t)terrain_chunk_count(terrain), sizeof(BakeCrowdGroup));
+
+    for (int c = 0; c < terrain_chunk_count(terrain); c++)
+    {
+        const TerrainChunk* chunk = &terrain->data[c];
+        BakeCrowdGroup* group = &groups[out->group_count];
+        group->first = out->count;
+
+        for (int i = 0; i < chunk->plant_count; i++)
+        {
+            if (chunk->plants[i].type == type)
+            {
+                Mat4 m = mat4_multiply(*matrix, terrain_plant_matrix(terrain, &chunk->plants[i]));
+                SDL_memcpy(places[out->count++], m.m, sizeof(places[0]));
+            }
+        }
+
+        group->count = out->count - group->first;
+
+        if (group->count > 0)
+        {
+            group->key = terrain_plants_bake_key(object->name, c, type, terrain_hash_plants(terrain, c, type));
+            out->group_count++;
+        }
+    }
+
+    out->places = places;
+    out->groups = groups;
+    out->lightmapped = !kind->no_lightmaps;
+    return true;
+}
+
+// The vegetation of all the terrains. free_crowds() them.
+static BakeCrowd* gather_crowds(int* out_count)
+{
+    BakeCrowd* crowds = NULL;
+    *out_count = 0;
+
+    for (int i = 0; i < editor_scene.count; i++)
+    {
+        const SceneObject* object = &editor_scene.objects[i];
+        const Terrain* terrain = is_terrain(object) && scene_lighting_bakeable(object) ? asset_get_terrain(object->terrain) : NULL;
+        Mat4 matrix = world_matrix(object);
+
+        for (int t = 0; terrain && t < TERRAIN_MAX_PLANT_TYPES; t++)
+        {
+            BakeCrowd crowd;
+
+            if (gather_plants(object, terrain, t, &matrix, &crowd))
+            {
+                crowds = (BakeCrowd*)SDL_realloc(crowds, sizeof(BakeCrowd) * (size_t)(*out_count + 1));
+                crowds[(*out_count)++] = crowd;
+            }
+        }
+    }
+
+    return crowds;
+}
+
+static void free_crowds(BakeCrowd* crowds, int count)
+{
+    for (int i = 0; i < count; i++)
+    {
+        SDL_free((void*)crowds[i].mesh.parts);
+        SDL_free((void*)crowds[i].places);
+        SDL_free((void*)crowds[i].groups);
+    }
+
+    SDL_free(crowds);
+}
+
 static void start_bake(void)
 {
     if (job || editor_scene.count == 0)
@@ -419,18 +560,9 @@ static void start_bake(void)
         BakeMesh* mesh = &meshes[mesh_count];
         SDL_memcpy(mesh->model, matrix.m, sizeof(mesh->model));
         mesh->key = bake_key(object->name);
-        mesh->occludes = 1;
-        mesh->albedo[0] = mesh->albedo[1] = mesh->albedo[2] = 1.0f;
+        const MaterialAsset* material = use_material(object->override_material ? object->material : "", mesh);
 
-        const MaterialAsset* material = object->override_material && object->material[0] ? asset_get_material(object->material) : NULL;
-
-        if (material)
-        {
-            asset_material_color(object->material, mesh->albedo);
-            SDL_memcpy(mesh->emissive, material->emissive, sizeof(mesh->emissive));
-            mesh->occludes = material->alpha_cutoff <= 0.0f;
-        }
-        else if (object->override_material && !object->material[0])
+        if (object->override_material && !object->material[0])
         {
             SDL_memcpy(mesh->albedo, object->base_color, sizeof(mesh->albedo));
             SDL_memcpy(mesh->emissive, object->emissive, sizeof(mesh->emissive));
@@ -477,28 +609,7 @@ static void start_bake(void)
                 continue;
             }
 
-            mesh->vertices = model->data.vertices;
-            mesh->vertex_count = model->data.vertex_count;
-            mesh->indices = model->data.indices;
-            mesh->index_count = model->data.index_count;
-            mesh->vertex_charts = model->data.vertex_charts;
-
-            // A part per submesh : a lightmap page each. Alpha-tested ones (foliage) don't block light : the
-            // bake can't see their holes, so their shadows stay live.
-            BakePart* model_parts = (BakePart*)SDL_calloc((size_t)SDL_max(1, model->data.submesh_count), sizeof(BakePart));
-
-            for (int s = 0; s < model->data.submesh_count; s++)
-            {
-                const ModelSubmesh* submesh = &model->data.submeshes[s];
-                model_parts[s].first_index = submesh->first_index;
-                model_parts[s].index_count = submesh->index_count;
-                model_parts[s].lightmapped = 1;
-                model_parts[s].occludes = (material ? material->alpha_cutoff : model->materials[submesh->material].alpha_cutoff) <= 0.0f;
-            }
-
-            parts[mesh_count] = model_parts;
-            mesh->parts = model_parts;
-            mesh->part_count = model->data.submesh_count;
+            parts[mesh_count] = use_model(model, material, mesh);
         }
 
         mesh_count++;
@@ -533,7 +644,10 @@ static void start_bake(void)
 
     BakeVolume* volumes = (BakeVolume*)SDL_malloc(sizeof(BakeVolume) * (size_t)editor_scene.count);
     int volume_count = gather_volumes(volumes);
-    job = bake_start(meshes, mesh_count, lights, light_count, volumes, volume_count, &bake);
+    int crowd_count;
+    BakeCrowd* crowds = gather_crowds(&crowd_count);
+    job = bake_start(meshes, mesh_count, crowds, crowd_count, lights, light_count, volumes, volume_count, &bake);
+    free_crowds(crowds, crowd_count);
     SDL_free(volumes);
     SDL_snprintf(job_scene, sizeof(job_scene), "%s", editor_scene_path);
 

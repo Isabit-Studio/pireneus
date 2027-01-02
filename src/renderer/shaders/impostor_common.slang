@@ -283,6 +283,14 @@ Surface impostor_surface(Instance instance, ImpostorHit hit, float2 pixel)
         s.baked = max(light.rgb, float3(0.0, 0.0, 0.0));
         s.baked_sun = instance.lightmap.w != 0u ? saturate(light.a) : -1.0;
     }
+    else if (instance.lightmap.z != 0u)
+    {
+        // One of a crowd : what its lightmap has on average (place_member()).
+        float3 up = normalize(float3(instance.model[0].y, instance.model[1].y, instance.model[2].y));
+        float3 down_light = float3(instance.normal_matrix[0].w, instance.normal_matrix[1].w, instance.normal_matrix[2].w);
+        s.baked = lerp(down_light, instance.lightmap_transform.rgb, dot(s.normal, up) * 0.5 + 0.5);
+        s.baked_sun = instance.lightmap.w != 0u ? saturate(instance.lightmap_transform.w) : -1.0;
+    }
 
     return s;
 }

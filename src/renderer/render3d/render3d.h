@@ -236,6 +236,7 @@ typedef struct
     const Render3DSkin* skin; // NULL : the mesh as it is
     int has_skirts;          // some of its triangles only fill the cracks next to it, with the normals of the surface
                              // they go down from : seen from behind, they're still lit as that surface
+    const struct Render3DCrowdLightmap* crowd_lightmap; // a crowd's, in place of `lightmap` ; only read by the call, but for its groups
     int no_shadows;          // casts none : neither the sun's nor a light's
     float fade;              // 0 : whole. To 1 : how many of its pixels are left to what's taking its place, an impostor drawn
                              // with the same value
@@ -270,8 +271,8 @@ void render3d_add_impostor(const Render3DImpostor* impostor, const float model[1
 
 // --- Crowds ---------------------------------------------------------------------------------------------
 // The same object, tens of thousands of times : a forest, a meadow. Each of its members is a few bytes in a buffer that stays
-// as it is from frame to frame ; what the camera sees of them is found at each frame, and drawn in a few calls. They're lit
-// like what has no lightmap ; realtime GI lights them, but its rays don't see them.
+// as it is from frame to frame ; what the camera sees of them is found at each frame, and drawn in a few calls. Each may have
+// a lightmap of its own (Render3DCrowdLightmap) ; realtime GI lights them, but its rays don't see them.
 
 // Where a member is, in the crowd's space. In a gpu_create_buffer(), one after the other.
 typedef struct
@@ -299,6 +300,27 @@ typedef struct
     int group_count;
 } Render3DCrowd;
 
+// A member's light : a rectangle in a lightmap page, and for an impostor, which has no texel of it to read, what there is in
+// it on average.
+typedef struct
+{
+    uint32_t page;           // gpu_texture_index() + 1 ; 0 : none, it's lit like what has no lightmap
+    uint16_t corner[2];      // in texels
+    uint16_t up[4];          // halves : what faces its own +Y gets, and how much of the sun there is, as a lightmap's alpha
+    uint16_t down[4];        // what faces the other way does
+} Render3DCrowdLight;
+
+// What's baked of a crowd.
+typedef struct Render3DCrowdLightmap
+{
+    GpuBuffer* lights;       // a Render3DCrowdLight per member ; NULL : none
+    GpuBuffer* uvs;          // a float2 per vertex of the mesh, in texels from the corner of a member's rectangle ; not for impostors
+    GpuBuffer* rects;        // Render3DLightmap's, from that corner too
+    int page_size;           // the pages' sides, in texels
+    int shadowed;            // the sun's shadows are in the lightmaps' alpha, as with a mesh's static_shadows
+    const uint8_t* baked_groups; // a byte per group : 1 if its members are in the bake, whose shadows static_shadows is then about
+} Render3DCrowdLightmap;
+
 // How far from the camera members are drawn : they appear from appear[0] to appear[1], and leave from leave[0] to leave[1],
 // as Render3DDrawOptions::fade does ; something else that leaves over the same distances may take their place. Meters, for a
 // scale of 1 : twice as far for those that are twice as large.
@@ -311,7 +333,7 @@ typedef struct
 #define RENDER3D_ALWAYS { { -2.0f, -1.0f }, { 1e30f, 2e30f } }
 
 // Like render3d_add() : `model` is the crowd's matrix. What `crowd` points at has to stay as it is until render3d_render().
-// Of the options, only no_shadows counts.
+// Of the options, only crowd_lightmap, static_shadows and no_shadows count.
 void render3d_add_crowd(Mesh* mesh, int first_index, int index_count, const float model[16], const PbrMaterial* material, const Render3DCrowd* crowd,
     const Render3DCrowdRange* range, const Render3DDrawOptions* options);
 void render3d_add_impostor_crowd(const Render3DImpostor* impostor, const float model[16], const Render3DCrowd* crowd, const Render3DCrowdRange* range,

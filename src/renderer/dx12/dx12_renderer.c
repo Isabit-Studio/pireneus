@@ -3775,21 +3775,15 @@ void dx12_gpu_destroy_static_ray_scene(void)
     }
 }
 
-int dx12_gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int count)
+int dx12_gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int geometry_count, const GpuRayPlace* places, int place_count)
 {
     dx12_gpu_destroy_static_ray_scene();
 
-    D3D12_RAYTRACING_INSTANCE_DESC instances[GPU_MAX_STATIC_RAY_GEOMETRIES] = { 0 };
     ID3D12Resource* structures[GPU_MAX_STATIC_RAY_GEOMETRIES + 1] = { 0 };
     int built = 1;
 
-    for (int i = 0; i < count && built; i++)
+    for (int i = 0; i < geometry_count && built; i++)
     {
-        instances[i].Transform[0][0] = instances[i].Transform[1][1] = instances[i].Transform[2][2] = 1.0f;
-        instances[i].InstanceID = (UINT)i;
-        instances[i].InstanceMask = geometries[i].mask & 0xFF;
-        instances[i].Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
-
         if (geometries[i].triangle_count <= 0)
         {
             continue;
@@ -3826,20 +3820,31 @@ int dx12_gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int coun
         dx12_wait_renderer_idle(); // one at a time : it may be long
         dx12_pool_release((IUnknown*)positions);
         built = structures[i] != NULL;
-        instances[i].AccelerationStructure = built ? ID3D12Resource_GetGPUVirtualAddress(structures[i]) : 0;
     }
 
     void* mapped = NULL;
-    ID3D12Resource* instance_buffer = built ? create_upload_buffer(D3D12_HEAP_TYPE_UPLOAD, sizeof(instances), &mapped) : NULL;
+    ID3D12Resource* instance_buffer = built ? create_upload_buffer(D3D12_HEAP_TYPE_UPLOAD, (UINT64)place_count * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), &mapped) : NULL;
 
     if (instance_buffer)
     {
-        SDL_memcpy(mapped, instances, sizeof(instances));
+        for (int i = 0; i < place_count; i++)
+        {
+            ID3D12Resource* structure = structures[places[i].geometry];
+            D3D12_RAYTRACING_INSTANCE_DESC instance = {
+                .InstanceID = places[i].id & 0xFFFFFF,
+                .InstanceMask = places[i].mask & 0xFF,
+                .Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE,
+                .AccelerationStructure = structure ? ID3D12Resource_GetGPUVirtualAddress(structure) : 0
+            };
+
+            SDL_memcpy(instance.Transform, places[i].transform, sizeof(instance.Transform));
+            ((D3D12_RAYTRACING_INSTANCE_DESC*)mapped)[i] = instance;
+        }
 
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
             .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
             .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
-            .NumDescs = (UINT)count,
+            .NumDescs = (UINT)place_count,
             .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
             .InstanceDescs = ID3D12Resource_GetGPUVirtualAddress(instance_buffer)
         };
@@ -3851,7 +3856,7 @@ int dx12_gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int coun
 
     if (!structures[GPU_MAX_STATIC_RAY_GEOMETRIES])
     {
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < geometry_count; i++)
         {
             if (structures[i])
             {

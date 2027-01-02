@@ -22,6 +22,7 @@
 #define MASK_OCCLUDERS 1u
 #define MASK_OTHERS 2u
 #define LEAF 0x80000000u
+#define NONE 0xFFFFFFFFu
 
 // --- What lightmapper.slang reads
 
@@ -33,9 +34,10 @@ typedef struct
     uint32_t has_sun;
     uint32_t bounces;
     uint32_t aa_samples;
-    uint32_t occluder_count;
     uint32_t has_triangles;
-    uint32_t unused[2];
+    uint32_t places_root;     // emulation : their tree's ; NONE : there's none
+    uint32_t triangle_count;  // emulation : in leaves, what's past them are places
+    uint32_t others;          // hardware : the first of the scene's own triangles that don't occlude
     float probe_margin;       // meters
     float probe_reach;
     float probe_offset_validity;
@@ -61,7 +63,7 @@ typedef struct
     float normal[3];
     uint32_t emissive;        // RGB9E5
     uint32_t albedo[3];       // RGB10
-    uint32_t unused;
+    float see_through;
 } GpuShading;
 
 typedef struct
@@ -86,6 +88,18 @@ typedef struct
 {
     GpuChild children[2];
 } GpuNode;
+
+// Where one of a crowd is (Place).
+typedef struct
+{
+    float to_local[12];
+    float normals0[3];
+    uint32_t occluders;       // hardware : its first triangle, of those that occlude, among all of the scene's
+    float normals1[3];
+    uint32_t others;          // and of the others
+    float normals2[3];
+    uint32_t root;            // emulation : its tree's
+} GpuPlace;
 
 typedef struct
 {
@@ -129,7 +143,7 @@ typedef struct
     uint32_t first_sample;
     uint32_t sample_count;
     uint32_t batch_first;
-    uint32_t unused;
+    uint32_t places_buffer;
 } Constants;
 
 SDL_COMPILE_TIME_ASSERT(gpu_texel_size, sizeof(GpuTexel) == 32);
@@ -137,6 +151,7 @@ SDL_COMPILE_TIME_ASSERT(gpu_node_size, sizeof(GpuNode) == 64);
 SDL_COMPILE_TIME_ASSERT(gpu_light_size, sizeof(GpuLight) == 64);
 SDL_COMPILE_TIME_ASSERT(gpu_shading_size, sizeof(GpuShading) == 32);
 SDL_COMPILE_TIME_ASSERT(gpu_triangle_size, sizeof(GpuTriangle) == 48);
+SDL_COMPILE_TIME_ASSERT(gpu_place_size, sizeof(GpuPlace) == 96);
 SDL_COMPILE_TIME_ASSERT(gathered_size, sizeof(Gathered) == 64);
 SDL_COMPILE_TIME_ASSERT(probe_sums_size, sizeof(ProbeSums) == 96);
 SDL_COMPILE_TIME_ASSERT(surface_triangle_size, sizeof(SurfaceTriangle) == 48);
@@ -181,9 +196,13 @@ typedef struct BakeGpu
     Span shading;
     Span triangles;           // emulation
     Span nodes;
-    float* positions;         // hardware : 9 per triangle, those that occlude first
-    int occluder_count;
-    int triangle_count;
+    Span places;
+    float* positions;         // hardware : 9 per triangle
+    GpuRayTriangles* geometries; // in pairs, what occludes then what doesn't : the scene's own, then each crowd's
+    int geometry_count;
+    GpuRayPlace* ray_places;
+    int ray_place_count;
+    int triangle_count;       // the crowds' too, once each
 
     // The batch.
     int probes;               // 0 : texels
@@ -207,6 +226,7 @@ typedef struct BakeGpu
     GpuBuffer* shading_buffer;
     GpuBuffer* triangles_buffer;
     GpuBuffer* nodes_buffer;
+    GpuBuffer* places_buffer;
     GpuBuffer* items_buffer;
     GpuBuffer* charts_buffer;
     GpuBuffer* surface_buffer;
@@ -249,6 +269,7 @@ static void destroy_scene(BakeGpu* gpu)
     destroy_buffer(&gpu->shading_buffer);
     destroy_buffer(&gpu->triangles_buffer);
     destroy_buffer(&gpu->nodes_buffer);
+    destroy_buffer(&gpu->places_buffer);
     destroy_buffer(&gpu->sums_buffer);
     gpu->sums_capacity = 0;
     gpu_destroy_static_ray_scene();
@@ -273,7 +294,8 @@ static int create_scene(BakeGpu* gpu, int ray_tracing)
     destroy_scene(gpu);
     Span parameters = { &gpu->parameters, sizeof(gpu->parameters) };
 
-    if (!upload(&gpu->parameters_buffer, parameters) || !upload(&gpu->lights_buffer, gpu->lights) || !upload(&gpu->shading_buffer, gpu->shading))
+    if (!upload(&gpu->parameters_buffer, parameters) || !upload(&gpu->lights_buffer, gpu->lights) || !upload(&gpu->shading_buffer, gpu->shading) ||
+        !upload(&gpu->places_buffer, gpu->places))
     {
         return 0;
     }
@@ -283,12 +305,7 @@ static int create_scene(BakeGpu* gpu, int ray_tracing)
         return upload(&gpu->triangles_buffer, gpu->triangles) && upload(&gpu->nodes_buffer, gpu->nodes);
     }
 
-    const GpuRayTriangles geometries[2] = {
-        { gpu->positions, gpu->occluder_count, MASK_OCCLUDERS },
-        { gpu->positions + (size_t)gpu->occluder_count * 9, gpu->triangle_count - gpu->occluder_count, MASK_OTHERS }
-    };
-
-    return gpu_create_static_ray_scene(geometries, 2);
+    return gpu_create_static_ray_scene(gpu->geometries, gpu->geometry_count, gpu->ray_places, gpu->ray_place_count);
 }
 
 static int open_batch(BakeGpu* gpu)
@@ -345,7 +362,8 @@ static int run_slice(BakeGpu* gpu, int ray_tracing)
         .item_count = (uint32_t)SDL_min(budget, (long long)(gpu->count - gpu->item)),
         .first_sample = (uint32_t)gpu->sample,
         .sample_count = 1,
-        .batch_first = (uint32_t)gpu->first
+        .batch_first = (uint32_t)gpu->first,
+        .places_buffer = buffer_index(gpu->places_buffer)
     };
 
     if (gpu->item == 0 && budget >= gpu->count)
@@ -446,9 +464,14 @@ static void free_layout(BakeGpu* gpu)
     SDL_free((void*)gpu->shading.data);
     SDL_free((void*)gpu->triangles.data);
     SDL_free((void*)gpu->nodes.data);
+    SDL_free((void*)gpu->places.data);
     SDL_free(gpu->positions);
-    gpu->lights.data = gpu->shading.data = gpu->triangles.data = gpu->nodes.data = NULL;
+    SDL_free(gpu->geometries);
+    SDL_free(gpu->ray_places);
+    gpu->lights.data = gpu->shading.data = gpu->triangles.data = gpu->nodes.data = gpu->places.data = NULL;
     gpu->positions = NULL;
+    gpu->geometries = NULL;
+    gpu->ray_places = NULL;
 }
 
 void bake_gpu_release(BakeJob* job)
@@ -531,7 +554,6 @@ static void lay_out_parameters(BakeGpu* gpu, const Scene* scene, const ProbeTree
 {
     const BakeSettings* settings = &scene->settings;
     Parameters* p = &gpu->parameters;
-    SDL_zerop(p);
 
     for (int i = 0; i < 9; i++)
     {
@@ -551,8 +573,8 @@ static void lay_out_parameters(BakeGpu* gpu, const Scene* scene, const ProbeTree
     p->light_count = (uint32_t)scene->light_count;
     p->bounces = (uint32_t)settings->bounces;
     p->aa_samples = (uint32_t)settings->aa_samples;
-    p->occluder_count = (uint32_t)gpu->occluder_count;
     p->has_triangles = scene->triangle_count > 0;
+    p->triangle_count = (uint32_t)gpu->triangle_count;
     p->probe_margin = tree->spacing * 0.05f;
     p->probe_reach = tree->spacing * VIRTUAL_OFFSET;
     p->probe_offset_validity = OFFSET_VALIDITY;
@@ -584,60 +606,168 @@ static int lay_out_lights(BakeGpu* gpu, const Scene* scene)
 }
 
 // A child as its parent has it : leaves have no node of their own.
-static GpuChild lay_out_child(const Node* nodes, const int* places, int index)
+static GpuChild lay_out_child(const Node* nodes, const int* indices, int index, int first_leaf)
 {
     const Node* node = &nodes[index];
     GpuChild child;
     SDL_zero(child);
     SDL_memcpy(child.min, node->min, sizeof(child.min));
     SDL_memcpy(child.max, node->max, sizeof(child.max));
-    child.child = node->count > 0 ? LEAF | (uint32_t)(node->count - 1) << 29 | (uint32_t)node->first : (uint32_t)places[index];
+    child.child = node->count > 0 ? LEAF | (uint32_t)(node->count - 1) << 29 | (uint32_t)(node->first + first_leaf) : (uint32_t)indices[index];
     return child;
 }
 
-static int lay_out_tree(BakeGpu* gpu, const Scene* scene)
+static int inner_count(const Scene* tree)
 {
-    int* places = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, scene->node_count));
-    int inner = 0;
+    int count = 0;
 
-    for (int i = 0; i < scene->node_count && places; i++)
+    for (int i = 0; i < tree->node_count; i++)
     {
-        places[i] = scene->nodes[i].count > 0 ? -1 : inner++;
+        count += tree->nodes[i].count == 0;
     }
 
-    GpuNode* nodes = allocate(&gpu->nodes, (size_t)inner, sizeof(GpuNode));
-    GpuTriangle* triangles = allocate(&gpu->triangles, (size_t)scene->triangle_count, sizeof(GpuTriangle));
+    return tree->node_count > 0 ? SDL_max(1, count) : 0;
+}
 
-    if (!places || !nodes || !triangles)
+// A tree's nodes, from `first_node` (its root), whose leaves count from `first_leaf`.
+static int lay_out_tree(GpuNode* nodes, const Scene* tree, int first_node, int first_leaf)
+{
+    int* indices = SDL_malloc(sizeof(int) * (size_t)SDL_max(1, tree->node_count));
+    int next = first_node;
+
+    if (!indices)
     {
-        SDL_free(places);
         return 0;
     }
 
-    // A handful of triangles, a single leaf : both children of a root that has to be there.
-    if (inner == 0 && scene->node_count > 0)
+    for (int i = 0; i < tree->node_count; i++)
     {
-        nodes[0].children[0] = nodes[0].children[1] = lay_out_child(scene->nodes, places, 0);
+        indices[i] = tree->nodes[i].count > 0 ? -1 : next++;
     }
 
-    for (int i = 0; i < scene->node_count; i++)
+    // A handful of triangles, a single leaf : both children of a root that has to be there.
+    if (next == first_node && tree->node_count > 0)
     {
-        if (places[i] >= 0)
+        nodes[first_node].children[0] = nodes[first_node].children[1] = lay_out_child(tree->nodes, indices, 0, first_leaf);
+    }
+
+    for (int i = 0; i < tree->node_count; i++)
+    {
+        if (indices[i] >= 0)
         {
-            nodes[places[i]].children[0] = lay_out_child(scene->nodes, places, scene->nodes[i].first);
-            nodes[places[i]].children[1] = lay_out_child(scene->nodes, places, scene->nodes[i].first + 1);
+            nodes[indices[i]].children[0] = lay_out_child(tree->nodes, indices, tree->nodes[i].first, first_leaf);
+            nodes[indices[i]].children[1] = lay_out_child(tree->nodes, indices, tree->nodes[i].first + 1, first_leaf);
         }
     }
 
-    for (int i = 0; i < scene->triangle_count; i++)
+    SDL_free(indices);
+    return 1;
+}
+
+// The scene's own triangles, then the crowds'.
+static const Scene* scene_part(const Scene* scene, int part)
+{
+    return part == 0 ? scene : &scene->crowds[part - 1];
+}
+
+// For the emulation : one buffer with every tree, the scene's own first, then the places', then the crowds'.
+static int lay_out_trees(BakeGpu* gpu, const Scene* scene)
+{
+    int node_count = inner_count(scene);
+    gpu->parameters.places_root = scene->place_count > 0 ? (uint32_t)node_count : NONE;
+    int first_node = node_count + (scene->place_tree ? inner_count(scene->place_tree) : 0);
+    node_count = first_node;
+
+    for (int c = 0; c < scene->crowd_count; c++)
     {
-        copy_v3(triangles[i].v0, scene->triangles[i].v0);
-        copy_v3(triangles[i].e1, scene->triangles[i].e1);
-        copy_v3(triangles[i].e2, scene->triangles[i].e2);
-        triangles[i].occludes = scene->triangles[i].occludes != 0;
+        node_count += inner_count(&scene->crowds[c]);
     }
 
-    SDL_free(places);
+    GpuNode* nodes = allocate(&gpu->nodes, (size_t)node_count, sizeof(GpuNode));
+    GpuTriangle* triangles = allocate(&gpu->triangles, (size_t)gpu->triangle_count, sizeof(GpuTriangle));
+    uint32_t* roots = SDL_calloc((size_t)scene->crowd_count + 1, sizeof(uint32_t));
+    GpuPlace* places = (GpuPlace*)gpu->places.data;
+    int laid_out = nodes && triangles && roots;
+    int first_triangle = 0;
+
+    for (int part = 0; part <= scene->crowd_count && laid_out; part++)
+    {
+        const Scene* source = scene_part(scene, part);
+        roots[part] = part == 0 ? 0 : (uint32_t)first_node;
+        laid_out = lay_out_tree(nodes, source, (int)roots[part], first_triangle);
+        first_node += part == 0 ? 0 : inner_count(source);
+
+        for (int i = 0; i < source->triangle_count; i++)
+        {
+            GpuTriangle* out = &triangles[first_triangle++];
+            copy_v3(out->v0, source->triangles[i].v0);
+            copy_v3(out->e1, source->triangles[i].e1);
+            copy_v3(out->e2, source->triangles[i].e2);
+            out->occludes = source->triangles[i].occludes != 0;
+        }
+    }
+
+    for (int i = 0; i < scene->place_count && laid_out; i++)
+    {
+        places[i].root = roots[scene->places[i].crowd + 1];
+    }
+
+    if (laid_out && scene->place_count > 0)
+    {
+        laid_out = lay_out_tree(nodes, scene->place_tree, (int)gpu->parameters.places_root, gpu->triangle_count);
+    }
+
+    SDL_free(roots);
+    return laid_out;
+}
+
+// For the hardware : where the lists of triangles are. A hit's InstanceID is twice its place, 0 for the scene's own, and
+// one more for what doesn't occlude.
+static int lay_out_ray_places(BakeGpu* gpu, const Scene* scene, int (*firsts)[2])
+{
+    static const float identity[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+    GpuPlace* places = (GpuPlace*)gpu->places.data;
+    gpu->geometry_count = (scene->crowd_count + 1) * 2;
+    gpu->geometries = SDL_calloc((size_t)gpu->geometry_count, sizeof(GpuRayTriangles));
+    gpu->ray_places = SDL_calloc(((size_t)scene->place_count + 1) * 2, sizeof(GpuRayPlace));
+    gpu->ray_place_count = 0;
+    gpu->parameters.others = (uint32_t)firsts[0][1];
+
+    if (!gpu->geometries || !gpu->ray_places)
+    {
+        return 0;
+    }
+
+    for (int part = 0; part <= scene->crowd_count; part++)
+    {
+        int end = firsts[part][0] + scene_part(scene, part)->triangle_count;
+        gpu->geometries[part * 2] = (GpuRayTriangles){ gpu->positions + (size_t)firsts[part][0] * 9, firsts[part][1] - firsts[part][0] };
+        gpu->geometries[part * 2 + 1] = (GpuRayTriangles){ gpu->positions + (size_t)firsts[part][1] * 9, end - firsts[part][1] };
+    }
+
+    for (int i = -1; i < scene->place_count; i++)
+    {
+        int part = i < 0 ? 0 : scene->places[i].crowd + 1;
+
+        if (i >= 0)
+        {
+            places[i].occluders = (uint32_t)firsts[part][0];
+            places[i].others = (uint32_t)firsts[part][1];
+        }
+
+        for (int k = 0; k < 2; k++)
+        {
+            if (gpu->geometries[part * 2 + k].triangle_count > 0 || i < 0)
+            {
+                GpuRayPlace* place = &gpu->ray_places[gpu->ray_place_count++];
+                SDL_memcpy(place->transform, i < 0 ? identity : scene->places[i].to_world, sizeof(place->transform));
+                place->geometry = part * 2 + k;
+                place->id = (uint32_t)(i + 1) * 2u + (uint32_t)k;
+                place->mask = k == 0 ? MASK_OCCLUDERS : MASK_OTHERS;
+            }
+        }
+    }
+
     return 1;
 }
 
@@ -665,8 +795,83 @@ static int create_pipelines(BakeJob* job, int ray_tracing)
     return 1;
 }
 
-// The scene as the job's device wants it, and there. Triangles are in the tree's order for the emulation ; for
-// the hardware, in two lists, those that occlude first.
+// Each triangle's shading, and for the hardware its corners. The emulation has them in their trees' order ; the hardware,
+// in two lists per part of the scene, those that occlude first : `firsts`.
+static int lay_out_triangles(BakeGpu* gpu, const Scene* scene, int ray_tracing, int (*firsts)[2])
+{
+    GpuShading* shading = allocate(&gpu->shading, (size_t)gpu->triangle_count, sizeof(GpuShading));
+    gpu->positions = ray_tracing ? SDL_malloc(sizeof(float) * 9 * (size_t)SDL_max(1, gpu->triangle_count)) : NULL;
+    int first = 0;
+
+    if (!shading || (ray_tracing && !gpu->positions))
+    {
+        return 0;
+    }
+
+    for (int part = 0; part <= scene->crowd_count; part++)
+    {
+        const Scene* source = scene_part(scene, part);
+        int occluder_count = 0;
+
+        for (int i = 0; i < source->triangle_count; i++)
+        {
+            occluder_count += source->triangles[i].occludes != 0;
+        }
+
+        firsts[part][0] = first;
+        firsts[part][1] = first + occluder_count;
+        int next[2] = { firsts[part][0], firsts[part][1] };
+
+        for (int i = 0; i < source->triangle_count; i++)
+        {
+            const Triangle* t = &source->triangles[i];
+            int index = ray_tracing ? next[t->occludes == 0]++ : first + i;
+            copy_v3(shading[index].normal, t->normal);
+            shading[index].emissive = pack_rgb9e5(t->emissive);
+            shading[index].see_through = t->see_through;
+
+            for (int k = 0; k < 3; k++)
+            {
+                shading[index].albedo[k] = pack_rgb10(t->albedo[k]);
+            }
+
+            if (ray_tracing)
+            {
+                float* p = &gpu->positions[(size_t)index * 9];
+                copy_v3(p, t->v0);
+                copy_v3(p + 3, add(t->v0, t->e1));
+                copy_v3(p + 6, add(t->v0, t->e2));
+            }
+        }
+
+        first += source->triangle_count;
+    }
+
+    return 1;
+}
+
+static int lay_out_scene(BakeGpu* gpu, const Scene* scene, int ray_tracing)
+{
+    GpuPlace* places = allocate(&gpu->places, (size_t)scene->place_count, sizeof(GpuPlace));
+    int (*firsts)[2] = SDL_calloc((size_t)scene->crowd_count + 1, sizeof(*firsts));
+
+    for (int i = 0; i < scene->place_count && places; i++)
+    {
+        const Place* place = &scene->places[i];
+        SDL_memcpy(places[i].to_local, place->to_local, sizeof(places[i].to_local));
+        SDL_memcpy(places[i].normals0, &place->normals[0], sizeof(places[i].normals0));
+        SDL_memcpy(places[i].normals1, &place->normals[3], sizeof(places[i].normals1));
+        SDL_memcpy(places[i].normals2, &place->normals[6], sizeof(places[i].normals2));
+    }
+
+    int laid_out = places && firsts && lay_out_lights(gpu, scene) && lay_out_triangles(gpu, scene, ray_tracing, firsts) &&
+        (ray_tracing ? lay_out_ray_places(gpu, scene, firsts) : lay_out_trees(gpu, scene));
+
+    SDL_free(firsts);
+    return laid_out;
+}
+
+// The scene as the job's device wants it, and there.
 static int prepare_scene(BakeJob* job)
 {
     BakeGpu* gpu = job->gpu;
@@ -684,45 +889,19 @@ static int prepare_scene(BakeJob* job)
     }
 
     free_layout(gpu);
+    SDL_zero(gpu->parameters);
     gpu->scene_device = BAKE_DEVICE_AUTO;
-    gpu->triangle_count = scene->triangle_count;
-    gpu->occluder_count = 0;
+    gpu->triangle_count = 0;
 
-    for (int i = 0; i < scene->triangle_count; i++)
+    for (int part = 0; part <= scene->crowd_count; part++)
     {
-        gpu->occluder_count += scene->triangles[i].occludes != 0;
+        gpu->triangle_count += scene_part(scene, part)->triangle_count;
     }
 
-    GpuShading* shading = allocate(&gpu->shading, (size_t)scene->triangle_count, sizeof(GpuShading));
-    gpu->positions = ray_tracing ? SDL_malloc(sizeof(float) * 9 * (size_t)SDL_max(1, scene->triangle_count)) : NULL;
-
-    if (!shading || (ray_tracing && !gpu->positions) || !lay_out_lights(gpu, scene) || (!ray_tracing && !lay_out_tree(gpu, scene)))
+    if (!lay_out_scene(gpu, scene, ray_tracing))
     {
         printf("Not enough memory to bake with the graphics card.\n");
         return 0;
-    }
-
-    int next[2] = { 0, gpu->occluder_count };
-
-    for (int i = 0; i < scene->triangle_count; i++)
-    {
-        const Triangle* t = &scene->triangles[i];
-        int place = ray_tracing ? next[t->occludes == 0]++ : i;
-        copy_v3(shading[place].normal, t->normal);
-        shading[place].emissive = pack_rgb9e5(t->emissive);
-
-        for (int k = 0; k < 3; k++)
-        {
-            shading[place].albedo[k] = pack_rgb10(t->albedo[k]);
-        }
-
-        if (ray_tracing)
-        {
-            float* p = &gpu->positions[(size_t)place * 9];
-            copy_v3(p, t->v0);
-            copy_v3(p + 3, add(t->v0, t->e1));
-            copy_v3(p + 6, add(t->v0, t->e2));
-        }
     }
 
     lay_out_parameters(gpu, scene, &job->tree);
@@ -742,17 +921,23 @@ static int lay_out_texels(BakeJob* job)
 {
     BakeGpu* gpu = job->gpu;
     const Texel* texels = &job->texels[gpu->first];
-    const Texel* last = &texels[gpu->count - 1];
     int first_chart = texels[0].chart;
-    int chart_count = last->chart - first_chart + 1;
+    int chart_count = texels[gpu->count - 1].chart - first_chart + 1;
     int first_entry = texels[0].first;
-    int entry_count = last->first + last->count - first_entry;
+    int last_entry = first_entry;
     int first_triangle = job->surface_entries[first_entry];
     int last_triangle = first_triangle;
 
+    // The same lists may come back, for each of a crowd.
+    for (int i = 0; i < gpu->count; i++)
+    {
+        first_entry = SDL_min(first_entry, texels[i].first);
+        last_entry = SDL_max(last_entry, texels[i].first + texels[i].count - 1);
+    }
+
     GpuTexel* items = allocate(&gpu->items, (size_t)gpu->count, sizeof(GpuTexel));
     V3* charts = allocate(&gpu->charts, (size_t)chart_count * 4, sizeof(V3));
-    uint32_t* entries = allocate(&gpu->entries, (size_t)entry_count, sizeof(uint32_t));
+    uint32_t* entries = allocate(&gpu->entries, (size_t)(last_entry - first_entry + 1), sizeof(uint32_t));
 
     if (!items || !charts || !entries)
     {

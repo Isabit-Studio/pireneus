@@ -8,7 +8,8 @@
 
 #include "bake/bake_data_internal.h"
 
-#define FILE_MAGIC "PIRBAKE4"
+#define FILE_MAGIC "PIRBAKE5"
+#define FILE_MAGIC_V4 "PIRBAKE4" // no crowds
 #define FILE_MAGIC_V3 "PIRBAKE3" // no chart rectangles
 #define FILE_MAGIC_V2 "PIRBAKE2" // the probe volume : two densities, in another layout
 #define FILE_MAGIC_V1 "PIRBAKE1" // one lightmap page per object, no sun visibility
@@ -133,6 +134,26 @@ int bake_save(const BakeResult* result, const char* path)
     }
 
     put_u32(&s, (uint32_t)result->probes_cover);
+    put_u32(&s, (uint32_t)result->crowd_count);
+
+    for (int i = 0; i < result->crowd_count; i++)
+    {
+        const BakeCrowdLightmaps* crowd = &result->crowds[i];
+        put_u32(&s, crowd->key);
+        put_u32(&s, (uint32_t)crowd->vertex_count);
+        put_u32(&s, (uint32_t)crowd->count);
+        put_u32(&s, crowd->uvs != NULL);
+
+        if (crowd->uvs)
+        {
+            put(&s, crowd->uvs, sizeof(float) * 2 * (size_t)crowd->vertex_count);
+            put(&s, crowd->rects, sizeof(uint16_t) * 4 * (size_t)crowd->vertex_count);
+            put(&s, crowd->lights, sizeof(BakeCrowdLight) * (size_t)crowd->count);
+        }
+    }
+
+    put_u32(&s, (uint32_t)result->crowd_group_count);
+    put(&s, result->crowd_groups, sizeof(BakeCrowdGroup) * (size_t)result->crowd_group_count);
 
     int saved = SDL_SaveFile(path, s.data, s.size);
     SDL_free(s.data);
@@ -174,6 +195,65 @@ static int valid_probe_volume(const BakeProbeVolume* volume)
         roots <= MAX_BRICKS && volume->blocks_offset == roots * 8u && volume->probes_offset >= volume->blocks_offset && volume->probes_offset <= volume->size;
 }
 
+// An array as the file has it. NULL if it's cut short.
+static void* get_array(Stream* s, int count, size_t size)
+{
+    if (s->failed || count < 0 || (size_t)count > (s->size - s->read) / size)
+    {
+        s->failed = 1;
+        return NULL;
+    }
+
+    void* data = SDL_malloc(size * (size_t)SDL_max(1, count));
+    get(s, data, size * (size_t)count);
+    return data;
+}
+
+static void load_crowds(Stream* s, BakeResult* result)
+{
+    int count = (int)get_u32(s);
+
+    if (s->failed || count < 0 || (size_t)count > (s->size - s->read) / 16)
+    {
+        s->failed = 1;
+        return;
+    }
+
+    result->crowds = SDL_calloc((size_t)SDL_max(1, count), sizeof(BakeCrowdLightmaps));
+    result->crowd_count = count;
+
+    for (int i = 0; i < count && !s->failed; i++)
+    {
+        BakeCrowdLightmaps* crowd = &result->crowds[i];
+        crowd->key = get_u32(s);
+        crowd->vertex_count = (int32_t)get_u32(s);
+        crowd->count = (int32_t)get_u32(s);
+
+        if (get_u32(s))
+        {
+            crowd->uvs = get_array(s, crowd->vertex_count, sizeof(float) * 2);
+            crowd->rects = get_array(s, crowd->vertex_count, sizeof(uint16_t) * 4);
+            crowd->lights = get_array(s, crowd->count, sizeof(BakeCrowdLight));
+        }
+
+        for (int p = 0; p < crowd->count && crowd->lights; p++)
+        {
+            s->failed |= crowd->lights[p].page != BAKE_NO_PAGE && crowd->lights[p].page >= result->page_count;
+        }
+    }
+
+    int group_count = (int)get_u32(s);
+    result->crowd_groups = get_array(s, group_count, sizeof(BakeCrowdGroup));
+    result->crowd_group_count = s->failed ? 0 : group_count;
+
+    for (int i = 0; i < result->crowd_group_count && !s->failed; i++)
+    {
+        const BakeCrowdGroup* group = &result->crowd_groups[i];
+        s->failed = group->crowd < 0 || group->crowd >= count || group->first < 0 || group->count < 0 ||
+            group->first > result->crowds[group->crowd].count - group->count;
+    }
+}
+
 BakeResult* bake_load(const char* path)
 {
     Stream s;
@@ -188,8 +268,8 @@ BakeResult* bake_load(const char* path)
     char magic[8];
     get(&s, magic, 8);
 
-    int version = s.failed ? 0 : SDL_memcmp(magic, FILE_MAGIC, 8) == 0 ? 4 : SDL_memcmp(magic, FILE_MAGIC_V3, 8) == 0 ? 3 :
-        SDL_memcmp(magic, FILE_MAGIC_V2, 8) == 0 ? 2 : SDL_memcmp(magic, FILE_MAGIC_V1, 8) == 0 ? 1 : 0;
+    int version = s.failed ? 0 : SDL_memcmp(magic, FILE_MAGIC, 8) == 0 ? 5 : SDL_memcmp(magic, FILE_MAGIC_V4, 8) == 0 ? 4 :
+        SDL_memcmp(magic, FILE_MAGIC_V3, 8) == 0 ? 3 : SDL_memcmp(magic, FILE_MAGIC_V2, 8) == 0 ? 2 : SDL_memcmp(magic, FILE_MAGIC_V1, 8) == 0 ? 1 : 0;
 
     if (version == 0)
     {
@@ -368,6 +448,11 @@ BakeResult* bake_load(const char* path)
     if (!s.failed && s.read < s.size)
     {
         result->probes_cover = get_u32(&s) != 0;
+    }
+
+    if (version >= 5 && !s.failed)
+    {
+        load_crowds(&s, result);
     }
 
     SDL_free(s.data);

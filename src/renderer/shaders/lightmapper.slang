@@ -36,7 +36,7 @@ cbuffer Push
     uint first_sample;
     uint sample_count;
     uint batch_first;       // the batch's first item among all of the bake's
-    uint unused;
+    uint places_buffer;     // where the crowds' are
 };
 
 static const float PI = 3.14159265359;
@@ -46,13 +46,16 @@ static const float FAR = 1e30;
 static const uint BURIED_RAYS = 64u;
 static const uint SUN_SAMPLES = 16u;
 static const uint SAMPLE_TRIES = 4u;
+static const uint MAX_LAYERS = 16u;
+static const uint NONE = 0xFFFFFFFFu;
 
 // --- Parameters : mirrors Parameters in bake_gpu.c
 
 static const uint PARAMETERS_SKY = 0u;       // 9 float4
 static const uint PARAMETERS_SUN = 144u;     // xyz : toward it ; w : its disk's radius, at a distance of 1
 static const uint PARAMETERS_COUNTS = 160u;  // lights, whether the sun's shadows are baked, bounces, samples that look at the lights
-static const uint PARAMETERS_SCENE = 176u;   // triangles that occlude (hardware : they come first), whether there's any triangle
+static const uint PARAMETERS_SCENE = 176u;   // emulation : whether the scene has triangles of its own, the root of the places' tree, the number of
+                                             // triangles ; hardware : the first of its own that don't block light
 static const uint PARAMETERS_PROBES = 192u;  // margin and reach of the virtual offset, its validity, rays per probe
 
 struct Counts
@@ -155,18 +158,33 @@ float luminance(float3 c)
 
 // --- Rays
 
+// Where one of a crowd is (mirrors GpuPlace in bake_gpu.c) : 96 bytes.
+struct Place
+{
+    float4 to_local[3];
+    float3 normals0;
+    uint occluders;     // hardware : its first triangle, of those that block light ; then of the others
+    float3 normals1;
+    uint others;
+    float3 normals2;
+    uint root;          // emulation : its tree's
+};
+
+static const uint PLACE_SIZE = 96u;
+
 struct Hit
 {
     bool found;
     uint triangle;
+    uint place;          // 0 : none, it's one of the scene's own ; else its place, plus one
     float t;
     float2 barycentrics; // of its second and third corners
 };
 
 #ifdef LIGHTMAPPER_RAY_QUERY
 
-// The scene is two lists of triangles (InstanceID) : those that block light, which shadow rays keep to, then
-// the others.
+// Every part of the scene is two lists of triangles : those that block light, which shadow rays keep to, then the
+// others. Their InstanceID : twice the hit's place, and one more for the others.
 static const uint MASK_OCCLUDERS = 1u;
 
 RayDesc ray_desc(float3 origin, float3 direction, float max_t)
@@ -201,13 +219,22 @@ Hit closest_hit(float3 origin, float3 direction)
     Hit hit;
     hit.found = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
     hit.triangle = 0u;
+    hit.place = 0u;
     hit.t = FAR;
     hit.barycentrics = float2(0.0, 0.0);
 
     if (hit.found)
     {
-        uint occluders = g_buffers[parameters_buffer].Load(PARAMETERS_SCENE);
-        hit.triangle = query.CommittedPrimitiveIndex() + (query.CommittedInstanceID() != 0u ? occluders : 0u);
+        uint id = query.CommittedInstanceID();
+        hit.place = id >> 1;
+        uint first = (id & 1u) != 0u ? g_buffers[parameters_buffer].Load(PARAMETERS_SCENE + 12u) : 0u;
+
+        if (hit.place > 0u)
+        {
+            first = g_buffers[places_buffer].Load((hit.place - 1u) * PLACE_SIZE + ((id & 1u) != 0u ? 76u : 60u));
+        }
+
+        hit.triangle = query.CommittedPrimitiveIndex() + first;
         hit.t = query.CommittedRayT();
         hit.barycentrics = query.CommittedTriangleBarycentrics();
     }
@@ -222,7 +249,8 @@ Hit closest_hit(float3 origin, float3 direction)
 static const uint NODE_SIZE = 64u;
 static const uint TRIANGLE_SIZE = 48u;
 static const uint LEAF = 0x80000000u;
-static const uint STACK_SIZE = 50u; // MAX_BVH_DEPTH, and a margin
+static const uint PLACE = 0x40000000u; // on the stack : what's in a place
+static const uint STACK_SIZE = 104u;    // MAX_BVH_DEPTH, and a margin, for the places' tree and one of theirs
 
 bool ray_box(float3 origin, float3 inverse, float3 lo, float3 hi, float max_t, out float entry)
 {
@@ -234,30 +262,55 @@ bool ray_box(float3 origin, float3 inverse, float3 lo, float3 hi, float max_t, o
     return entry <= min(min(far.x, far.y), min(far.z, max_t));
 }
 
-// Goes through the tree, the nearer child first. `any` : stops at the first triangle found that blocks light.
-Hit trace(float3 origin, float3 direction, float max_t, bool any)
+float3 ray_inverse(float3 direction)
+{
+    return 1.0 / float3(abs(direction.x) > 1e-12 ? direction.x : 1e-12, abs(direction.y) > 1e-12 ? direction.y : 1e-12,
+        abs(direction.z) > 1e-12 ? direction.z : 1e-12);
+}
+
+// Goes through the tree, the nearer child first, then through that of the places, down into the tree of each one that
+// the ray meets, in its own space. Distances are the same there : the direction keeps its length. `any` : stops at the first triangle found that blocks light.
+Hit trace(float3 world_origin, float3 world_direction, float max_t, bool any)
 {
     Hit hit;
     hit.found = false;
     hit.triangle = 0u;
+    hit.place = 0u;
     hit.t = max_t;
     hit.barycentrics = float2(0.0, 0.0);
 
-    if (g_buffers[parameters_buffer].Load(PARAMETERS_SCENE + 4u) == 0u)
+    uint3 scene = g_buffers[parameters_buffer].Load3(PARAMETERS_SCENE);
+
+    if (scene.x == 0u && scene.y == NONE)
     {
         return hit;
     }
 
-    float3 inverse = 1.0 / float3(abs(direction.x) > 1e-12 ? direction.x : 1e-12, abs(direction.y) > 1e-12 ? direction.y : 1e-12,
-        abs(direction.z) > 1e-12 ? direction.z : 1e-12);
+    float3 origin = world_origin;
+    float3 direction = world_direction;
+    float3 inverse = ray_inverse(direction);
 
     uint stack[STACK_SIZE];
-    stack[0] = 0u;
-    uint top = 0u;
-    uint current = 0u;
+    stack[0] = scene.y;
+    uint top = scene.x != 0u && scene.y != NONE ? 1u : 0u;
+    uint current = scene.x != 0u ? 0u : scene.y;
+    uint place = 0u;  // the one it's in, plus one
+    uint outside = 0u; // and where the stack goes back to the world
 
     for (;;)
     {
+        if ((current & (LEAF | PLACE)) == PLACE)
+        {
+            place = (current & ~PLACE) + 1u;
+            outside = top;
+            Place p = g_buffers[places_buffer].Load<Place>((place - 1u) * PLACE_SIZE);
+            origin = float3(dot(p.to_local[0], float4(world_origin, 1.0)), dot(p.to_local[1], float4(world_origin, 1.0)), dot(p.to_local[2], float4(world_origin, 1.0)));
+            direction = float3(dot(p.to_local[0].xyz, world_direction), dot(p.to_local[1].xyz, world_direction), dot(p.to_local[2].xyz, world_direction));
+            inverse = ray_inverse(direction);
+            current = p.root;
+            continue;
+        }
+
         if ((current & LEAF) == 0u)
         {
             uint address = current * NODE_SIZE;
@@ -287,6 +340,17 @@ Hit trace(float3 origin, float3 direction, float max_t, bool any)
         {
             uint first = current & 0x1FFFFFFFu;
             uint count = ((current >> 29) & 3u) + 1u;
+
+            // Past the triangles : places.
+            if (first >= scene.z)
+            {
+                for (uint i = 0u; i < count; i++)
+                {
+                    stack[top++] = PLACE | (first - scene.z + i);
+                }
+
+                count = 0u;
+            }
 
             for (uint i = first; i < first + count; i++)
             {
@@ -320,6 +384,7 @@ Hit trace(float3 origin, float3 direction, float max_t, bool any)
                 {
                     hit.found = true;
                     hit.triangle = i;
+                    hit.place = place;
                     hit.t = t;
                     hit.barycentrics = float2(u, v);
 
@@ -334,6 +399,14 @@ Hit trace(float3 origin, float3 direction, float max_t, bool any)
         if (top == 0u)
         {
             return hit;
+        }
+
+        if (place > 0u && top == outside)
+        {
+            place = 0u;
+            origin = world_origin;
+            direction = world_direction;
+            inverse = ray_inverse(direction);
         }
 
         current = stack[--top];
@@ -360,6 +433,7 @@ struct TriangleShading
     float3 normal;
     uint emissive;      // RGB9E5
     uint albedo[3];     // RGB10
+    float see_through;  // BakePart's
 };
 
 static const uint SHADING_SIZE = 32u;
@@ -374,9 +448,22 @@ float3 unpack_rgb9e5(uint c)
     return float3(float(c & 511u), float((c >> 9) & 511u), float((c >> 18) & 511u)) * exp2(float(c >> 27) - 24.0);
 }
 
-float3 triangle_normal(uint triangle)
+float3 hit_normal(Hit hit)
 {
-    return asfloat(g_buffers[shading_buffer].Load3(triangle * SHADING_SIZE));
+    float3 n = asfloat(g_buffers[shading_buffer].Load3(hit.triangle * SHADING_SIZE));
+
+    if (hit.place == 0u)
+    {
+        return n;
+    }
+
+    Place p = g_buffers[places_buffer].Load<Place>((hit.place - 1u) * PLACE_SIZE);
+    return normalize(float3(dot(p.normals0, n), dot(p.normals1, n), dot(p.normals2, n)));
+}
+
+float hit_see_through(Hit hit)
+{
+    return asfloat(g_buffers[shading_buffer].Load(hit.triangle * SHADING_SIZE + 28u));
 }
 
 float3 sky_radiance(float3 n)
@@ -559,6 +646,15 @@ float3 radiance(float3 origin, float3 direction, Counts counts, inout uint rando
     for (uint bounce = 0u; bounce < counts.bounces; bounce++)
     {
         Hit hit = closest_hit(origin, direction);
+        float see_through = hit.found ? hit_see_through(hit) : 0.0;
+
+        // Leaves : some of the light goes on between them.
+        for (uint layer = 0u; layer < MAX_LAYERS && see_through > 0.0 && random_float(random) < see_through; layer++)
+        {
+            origin += direction * (hit.t + 1e-4);
+            hit = closest_hit(origin, direction);
+            see_through = hit.found ? hit_see_through(hit) : 0.0;
+        }
 
         if (!hit.found)
         {
@@ -566,9 +662,15 @@ float3 radiance(float3 origin, float3 direction, Counts counts, inout uint rando
             return result + throughput * sky_radiance(direction);
         }
 
-        uint4 head = g_buffers[shading_buffer].Load4(hit.triangle * SHADING_SIZE);
+        uint emissive = g_buffers[shading_buffer].Load(hit.triangle * SHADING_SIZE + 12u);
         uint3 colors = g_buffers[shading_buffer].Load3(hit.triangle * SHADING_SIZE + 16u);
-        float3 n = asfloat(head.xyz);
+        float3 n = hit_normal(hit);
+
+        // And both of their sides are the outside.
+        if (see_through > 0.0 && dot(n, direction) > 0.0)
+        {
+            n = -n;
+        }
 
         if (dot(n, direction) > 0.0)
         {
@@ -579,7 +681,7 @@ float3 radiance(float3 origin, float3 direction, Counts counts, inout uint rando
         float3 albedo = unpack_rgb10(colors.x) * (1.0 - hit.barycentrics.x - hit.barycentrics.y) +
             unpack_rgb10(colors.y) * hit.barycentrics.x + unpack_rgb10(colors.z) * hit.barycentrics.y;
         float3 p = origin + direction * hit.t;
-        result += throughput * unpack_rgb9e5(head.w);
+        result += throughput * unpack_rgb9e5(emissive);
         throughput *= albedo;
         result += throughput * sampled_direct_light(p, n, counts.lights, random);
 
@@ -746,7 +848,8 @@ void surface_point(TexelItem texel, float2 u, inout uint random, out float3 posi
 
     position = chart.origin + corners[0] * l.x + corners[1] * l.y + corners[2] * l.z;
     face = normalize(cross(corners[1] - corners[0], corners[2] - corners[0]));
-    normal = normalize(unpack_normal(t.normals[0]) * l.x + unpack_normal(t.normals[1]) * l.y + unpack_normal(t.normals[2]) * l.z);
+    float3 n = unpack_normal(t.normals[0]) * l.x + unpack_normal(t.normals[1]) * l.y + unpack_normal(t.normals[2]) * l.z;
+    normal = normalize(chart.u * n.x + chart.v * n.y + chart.w * n.z);
 
     // Shading normals turned away from the face (smoothed over a sharp edge) would sample inside.
     if (dot(normal, face) < 0.2)
@@ -856,7 +959,7 @@ bool buried(float3 p, float margin, out float nearest, out float3 exit)
         float3 d = sphere_direction(i, BURIED_RAYS, 0.0);
         Hit hit = closest_hit(p, d);
 
-        if (hit.found && dot(triangle_normal(hit.triangle), d) > 0.0)
+        if (hit.found && hit_see_through(hit) <= 0.0 && dot(hit_normal(hit), d) > 0.0)
         {
             backfaces++;
 

@@ -16,6 +16,8 @@ typedef struct
 static SceneLighting current;
 static ObjectLightmap* lightmaps; // one per baked object, in the bake's order
 static int lightmap_count;
+static SceneCrowdLightmap* crowds; // one per baked crowd
+static uint32_t revision = 1;
 static int active;
 static int sun_shadows;           // still valid
 static int culling;
@@ -23,6 +25,8 @@ static int culling_cell;
 
 static void release(void)
 {
+    revision++;
+
     if (!current.bake)
     {
         return;
@@ -44,6 +48,19 @@ static void release(void)
         SDL_free(lightmaps[i].lightmaps);
     }
 
+    for (int i = 0; i < bake_crowd_count(current.bake); i++)
+    {
+        // NULL after the last one.
+        for (int p = 0; crowds[i].uvs && crowds[i].uvs[p]; p++)
+        {
+            gpu_destroy_buffer(crowds[i].uvs[p]);
+            gpu_destroy_buffer(crowds[i].rects[p]);
+        }
+
+        SDL_free(crowds[i].uvs);
+        SDL_free(crowds[i].rects);
+    }
+
     for (int i = 0; current.pages && i < bake_page_count(current.bake); i++)
     {
         if (current.pages[i])
@@ -62,7 +79,9 @@ static void release(void)
     SDL_free(current.pages);
     SDL_free(current.reflections);
     SDL_free(lightmaps);
+    SDL_free(crowds);
     lightmaps = NULL;
+    crowds = NULL;
     lightmap_count = 0;
     active = 0;
     SDL_zero(current);
@@ -77,6 +96,7 @@ void scene_lighting_set(const SceneLighting* lighting)
         current = *lighting;
         lightmap_count = bake_object_count(current.bake);
         lightmaps = SDL_calloc((size_t)SDL_max(1, lightmap_count), sizeof(ObjectLightmap));
+        crowds = SDL_calloc((size_t)SDL_max(1, bake_crowd_count(current.bake)), sizeof(SceneCrowdLightmap));
     }
 }
 
@@ -313,6 +333,41 @@ int scene_lighting_mesh_options(const SceneObject* object, uint32_t key, int ver
     }
 
     return id;
+}
+
+const SceneCrowdLightmap* scene_lighting_crowd(int crowd, int vertex_count, const MeshDetail* detail)
+{
+    const BakeCrowdLightmaps* baked = bake_crowd(current.bake, crowd);
+    SceneCrowdLightmap* lightmap = &crowds[crowd];
+
+    if (baked->vertex_count != vertex_count)
+    {
+        return NULL;
+    }
+
+    lightmap->baked = baked;
+
+    if (baked->uvs && !lightmap->uvs)
+    {
+        int piece_count = detail ? detail->piece_count : 1;
+        lightmap->uvs = SDL_calloc((size_t)piece_count + 1, sizeof(GpuBuffer*));
+        lightmap->rects = SDL_calloc((size_t)piece_count + 1, sizeof(GpuBuffer*));
+
+        for (int p = 0; p < piece_count; p++)
+        {
+            size_t first = detail ? (size_t)detail->pieces[p].first_vertex : 0;
+            size_t count = (size_t)(detail ? detail->pieces[p].vertex_count : vertex_count);
+            lightmap->uvs[p] = gpu_create_buffer(baked->uvs + first * 2, sizeof(float) * 2 * count);
+            lightmap->rects[p] = gpu_create_buffer(baked->rects + first * 4, sizeof(uint16_t) * 4 * count);
+        }
+    }
+
+    return lightmap;
+}
+
+uint32_t scene_lighting_revision(void)
+{
+    return revision;
 }
 
 int scene_lighting_visible(int id)

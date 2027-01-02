@@ -101,6 +101,7 @@ The brush fills up to the type's density, then stops: going over the same place 
 | **Slopes**, and the four layers | Where it grows |
 | **Into the ground** | How deep it's sunk, for the roots of a tree on a slope |
 | **Casts shadows** | Better without, for grass |
+| **Lightmaps** | Each plant gets a small one of its own when the lighting is baked. Off: the probes light them |
 | **Gone from** | Farther, it isn't drawn at all: for grass |
 | **Impostor from** | *Automatic*: as soon as the images are as sharp as the view |
 | **Collision** | None, a trunk (a capsule), or the model's convex hull, for rocks |
@@ -162,6 +163,24 @@ bounced on other objects, occlusion culling.
 - **Large terrains need fewer texels per meter.** A chunk of 1 m voxels is 32 m wide: at 8 texels per meter, 256 x 256
   texels when it's flat. A bake is limited to 256 pages: lower the texels per meter, or make the pages larger (**Project
   Settings > Lighting**).
+
+### Vegetation
+
+Plants are baked too: they shadow the ground, light bounces on them, and each one has its own small lightmap, grass included.
+
+- They're as dense as the other lightmaps, as far as **Project Settings > Lighting > Vegetation** allows (128 MB by
+  default): past it, all of them are made coarser together. What would still not fit, or a type without **Lightmaps**, is lit
+  by the probes. 0 MB: all of them are.
+- **Impostors** have their plant's light, averaged: what comes from above, what comes from below, and how much of the sun.
+- **Sowing, erasing or sculpting** after a bake only takes their baked light from the plants of that type in the chunks it
+  changes: the probes light them until the next bake. Undoing gives it back. The ground keeps the shadows of erased plants
+  until then.
+- **Opaque plants** leave the sun's shadow maps once baked. Leaves cut out by their texture stay in them, with sharp shadows:
+  the baker can't see their holes, and lets half of the light through instead.
+
+A forest of 1 km x 1 km (40,000 trees, 5,000 rocks, 350,000 tufts of grass) bakes in 22 s at 1 texel per meter and 64
+samples, on a Radeon RX 6900 XT. Drawing it then takes about 3.4 ms of the card's time instead of 6.3 ms, nearly all of it
+saved on shadow maps.
 
 ### For another baker
 
@@ -228,7 +247,9 @@ It's the whole terrain or nothing: what the player stands on is always drawn wit
 - A terrain is entirely in memory: up to 192 KB per chunk the ground goes through. There's no streaming.
 - Details smaller than a voxel can't be sculpted, and a thin wall needs at least two voxels.
 - 16 types of vegetation, and 1,048,576 plants, all types together.
-- Plants have no lightmap: the sun and the probes light them. They don't cast baked shadows, and light doesn't bounce on them.
+- Plants aren't part of the baked occlusion culling: they never hide anything in it.
+- With lightmaps, a terrain of more than about 1,000 chunks can fill the graphics card's table of resources (8192 entries):
+  a message says so, and DirectX 12 may stop there. Use larger voxels, or turn off its **Lightmaps**.
 - Plants don't move in the wind, and scripts can't sow them nor find which one they hit: a hit is the terrain's.
 - [HLODs](HLOD) and the terrain's own impostor don't include its plants, which are still drawn over them.
 - A terrain's body is static: it can't be dynamic, kinematic, nor a 2D one.

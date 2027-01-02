@@ -37,6 +37,7 @@ typedef struct
     float longest;           // what a meter of its space is, at most
     R3DrawKind kind;         // its whole members' ; R3_MASKED for those that fade
     int casts_shadows;
+    const uint8_t* baked_groups; // those whose sun shadows are baked ; NULL : none
 
     int any_draw;            // an instance of its own, for the shadows ; -1 : it has none
     List cascades[R3_MAX_CASCADES];
@@ -109,6 +110,7 @@ static Crowd* add_crowd(Mesh* mesh, int first_index, int index_count, const floa
     crowd->crowd = members;
     crowd->range = *range;
     crowd->casts_shadows = !(options && options->no_shadows);
+    crowd->baked_groups = options && options->static_shadows && options->crowd_lightmap ? options->crowd_lightmap->baked_groups : NULL;
     crowd->any_draw = -1;
     SDL_memcpy(crowd->model, model, sizeof(crowd->model));
 
@@ -121,7 +123,7 @@ static Crowd* add_crowd(Mesh* mesh, int first_index, int index_count, const floa
 }
 
 // What its shaders find in the instance : place_member().
-static void fill_crowd(Crowd* crowd, const float model[16], int triangles)
+static void fill_crowd(Crowd* crowd, const float model[16], int triangles, const Render3DDrawOptions* options)
 {
     R3Instance* instance = &crowd->instance;
     r3_fill_matrices(instance, model);
@@ -131,6 +133,22 @@ static void fill_crowd(Crowd* crowd, const float model[16], int triangles)
     instance->geometry[3] |= R3_FLAG_CROWD;
     instance->textures2[1] = (uint32_t)triangles;
     instance->lightmap[0] = gpu_buffer_index(crowd->crowd->members);
+
+    const Render3DCrowdLightmap* lightmap = options ? options->crowd_lightmap : NULL;
+    int is_impostor = (instance->geometry[3] & R3_FLAG_IMPOSTOR) != 0;
+
+    if (lightmap && lightmap->lights && (is_impostor || (lightmap->uvs && lightmap->rects)))
+    {
+        instance->lightmap[2] = gpu_buffer_index(lightmap->lights) + 1u;
+        instance->lightmap[3] = (uint32_t)lightmap->page_size | (r3.quality.lightmap_bicubic ? 1u << 16 : 0u) | (lightmap->shadowed ? 1u << 17 : 0u);
+
+        if (!is_impostor)
+        {
+            instance->textures2[2] = gpu_buffer_index(lightmap->uvs);
+            instance->textures2[3] = gpu_buffer_index(lightmap->rects);
+        }
+    }
+
     instance->lightmap_transform[0] = crowd->range.appear[0];
     instance->lightmap_transform[1] = crowd->range.appear[1];
     instance->lightmap_transform[2] = crowd->range.leave[0];
@@ -146,7 +164,7 @@ void render3d_add_crowd(Mesh* mesh, int first_index, int index_count, const floa
     if (crowd)
     {
         r3_fill_material(&crowd->instance, material);
-        fill_crowd(crowd, model, index_count / 3);
+        fill_crowd(crowd, model, index_count / 3, options);
     }
 }
 
@@ -158,8 +176,14 @@ void render3d_add_impostor_crowd(const Render3DImpostor* impostor, const float m
     if (crowd)
     {
         r3_fill_impostor(&crowd->instance, impostor);
-        fill_crowd(crowd, model, 1);
+        fill_crowd(crowd, model, 1, options);
     }
+}
+
+// Into the sun's shadow maps.
+static int group_casts(const Crowd* crowd, int group)
+{
+    return crowd->casts_shadows && !(crowd->baked_groups && crowd->baked_groups[group] && r3_sun_shadows_baked());
 }
 
 // --- Culling ------------------------------------------------------------------------------------------
@@ -353,7 +377,7 @@ static void cull_crowd(const Crowd* crowd, const float camera_planes[5][4], cons
 
         for (int c = 0; c < cascades; c++)
         {
-            sides[c] = crowd->casts_shadows ? sphere_side(cascade_planes[c], 6, center, radius) : -1;
+            sides[c] = group_casts(crowd, g) ? sphere_side(cascade_planes[c], 6, center, radius) : -1;
             sides[c] = sides[c] >= 0 && !make_room(&found_casters[c], group->count) ? -1 : sides[c];
             seen |= sides[c] >= 0;
         }
@@ -492,8 +516,13 @@ float r3_crowds_top(Vec3 direction)
 
     for (int i = 0; i < crowd_count; i++)
     {
-        for (int g = 0; crowds[i].casts_shadows && g < crowds[i].crowd->group_count; g++)
+        for (int g = 0; g < crowds[i].crowd->group_count; g++)
         {
+            if (!group_casts(&crowds[i], g))
+            {
+                continue;
+            }
+
             const float* sphere = crowds[i].crowd->groups[g].sphere;
             top = SDL_max(top, vec3_dot(to_world(&crowds[i], sphere), direction) + sphere[3] * crowds[i].longest);
         }
@@ -504,14 +533,18 @@ float r3_crowds_top(Vec3 direction)
 
 int r3_crowds_cast_shadows(void)
 {
-    int casts = 0;
-
     for (int i = 0; i < crowd_count; i++)
     {
-        casts |= crowds[i].casts_shadows;
+        for (int g = 0; g < crowds[i].crowd->group_count; g++)
+        {
+            if (group_casts(&crowds[i], g))
+            {
+                return 1;
+            }
+        }
     }
 
-    return casts;
+    return 0;
 }
 
 static int in_reach(Vec3 center, float radius, const float reach[4])

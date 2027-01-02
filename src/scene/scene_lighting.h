@@ -53,6 +53,18 @@ int scene_lighting_has_mesh(const SceneObject* object, uint32_t key); // whether
 int scene_lighting_mesh_options(const SceneObject* object, uint32_t key, int vertex_count, const TerrainLightmapSource* sources,
     int source_count, Render3DDrawOptions* out_options);
 
+// The same for the plants of a terrain (BakeCrowd) : a type's, whose light is in the bake.
+typedef struct
+{
+    const BakeCrowdLightmaps* baked;
+    GpuBuffer** uvs;          // per piece of its mesh ; NULL : it has no lightmaps
+    GpuBuffer** rects;
+} SceneCrowdLightmap;
+
+// NULL : its model isn't the one that was baked. `crowd` : of the bake in use (BakeCrowdGroup::crowd).
+const SceneCrowdLightmap* scene_lighting_crowd(int crowd, int vertex_count, const MeshDetail* detail);
+uint32_t scene_lighting_revision(void); // another one for each bake that's put in use, and for none
+
 int scene_lighting_shadows_baked(void); // whether the sun's shadows on static objects, and theirs, all are (Render3DDrawOptions::static_shadows)
 int scene_lighting_light_baked_out(const SceneObject* object); // a light that's all in the bake
 

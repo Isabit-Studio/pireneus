@@ -40,6 +40,8 @@ typedef struct
     int index_count;
     int lightmapped;         // 0 : no lightmap (the probes light it)
     int occludes;            // 0 : only lit, never blocks light (glass, alpha-tested foliage...)
+    float see_through;       // 0 : solid, and what sees its back is inside something ; else leaves, seen from both sides,
+                             // and how much of the light that bounces around goes through them
 } BakePart;
 
 // A static object : its triangles, in the GPU mesh's own vertex order (lightmap UVs are per vertex).
@@ -58,6 +60,18 @@ typedef struct
     const BakePart* parts;   // NULL : one part, the whole mesh, with `occludes`
     int part_count;
 } BakeMesh;
+
+// The same static object, in thousands of places : vegetation. However many there are, its triangles are there once. Each
+// place has a small lightmap of its own, as detailed as BakeSettings::crowd_memory lets them be.
+typedef struct
+{
+    BakeMesh mesh;           // all of its parts are lightmapped ; its key is BakeCrowdLightmaps', its matrix isn't used
+    const float (*places)[12]; // to world space : 3 rows each, scaled the same along its three axes
+    int count;
+    int lightmapped;         // 0 : it only blocks and bounces light
+    const BakeCrowdGroup* groups; // all of its places, in order ; their `crowd` isn't used
+    int group_count;
+} BakeCrowd;
 
 typedef enum
 {
@@ -97,6 +111,7 @@ typedef struct
                              // shadows then stay realtime, probes are too coarse for them
     float texels_per_meter;  // lightmap density
     int page_size;           // lightmap pages, texels per side
+    int crowd_memory;        // MB that the crowds' lightmaps may take : they're less dense than the others' if needed
     int samples;             // rays per texel
     int aa_samples;          // how many of them also look at the baked lights and the sun : what smooths
                              // direct shadows' edges. At most `samples`
@@ -137,8 +152,8 @@ typedef struct
 typedef struct BakeJob BakeJob;
 
 // No volume : the whole scene, with all of the settings' densities (as one BAKE_VOLUME_SCENE).
-BakeJob* bake_start(const BakeMesh* meshes, int mesh_count, const BakeLight* lights, int light_count, const BakeVolume* volumes, int volume_count,
-    const BakeSettings* settings);
+BakeJob* bake_start(const BakeMesh* meshes, int mesh_count, const BakeCrowd* crowds, int crowd_count, const BakeLight* lights, int light_count,
+    const BakeVolume* volumes, int volume_count, const BakeSettings* settings);
 // Does what the bake waits for from the graphics card, for a few dozen milliseconds : to be called regularly,
 // between frames, on the renderer's thread. Without it, a bake on the graphics card doesn't advance.
 void bake_update(BakeJob* job);

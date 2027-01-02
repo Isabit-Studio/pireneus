@@ -202,7 +202,8 @@ R3DrawKind r3_instance_kind(const R3Instance* instance);
 void r3_crowds_begin(void);
 void r3_crowds_destroy(void);
 float r3_crowds_top(Vec3 direction);  // how far they go that way ; -1e30 : there are none
-int r3_crowds_cast_shadows(void);
+int r3_sun_shadows_baked(void);      // whether what has static_shadows is left out of the cascades
+int r3_crowds_cast_shadows(void);   // the sun's
 void r3_crowds_prepare(const Mat4* view_projection, const float cascade_planes[][6][4], int cascades, Render3DStats* stats);
 void r3_crowds_draw(R3PassConstants* constants, R3DrawKind kind); // from the camera, the pipeline bound
 int r3_crowds_draw_cascade(R3PassConstants* constants, int cascade, R3DrawKind kind); // how many casters

@@ -1299,6 +1299,16 @@ static void draw_plant_settings(TerrainPlantType* type)
             type->casts_shadows = shadows;
         }
 
+        bool lightmaps = type->no_lightmaps == 0;
+
+        if (ImGui::Checkbox("Lightmaps", &lightmaps))
+        {
+            type->no_lightmaps = !lightmaps;
+        }
+
+        ImGui::SetItemTooltip("When the lighting is baked, each of them gets a small lightmap of its own. Off : the probes light them,\n"
+            "which leaves more room for the other types (Project settings > Baking > Vegetation)");
+
         ImGui::DragFloat("Gone from", &type->draw_distance, 1.0f, 0.0f, 20000.0f, type->draw_distance > 0.0f ? "%.0f m" : "Never");
         ImGui::SetItemTooltip("Farther, it isn't drawn at all : for grass. The larger ones are seen from farther");
         ImGui::DragFloat("Impostor from", &type->impostor_distance, 0.5f, 0.0f, 20000.0f, type->impostor_distance > 0.0f ? "%.0f m" : "Automatic");

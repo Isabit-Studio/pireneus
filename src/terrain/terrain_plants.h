@@ -24,6 +24,11 @@ void terrain_plant_rotation(const TerrainPlant* plant, float out_rotation[4]);
 // Where its model goes, local : its scale, its rotation, and how far its type sinks into the ground.
 Mat4 terrain_plant_matrix(const Terrain* terrain, const TerrainPlant* plant);
 
+// What tells whether a chunk's plants of a type are still those that the lighting was baked with : a hash of them, 0 if
+// there are none, and the key they're found by then, for the terrain of an object.
+uint32_t terrain_hash_plants(const Terrain* terrain, int chunk, int type);
+uint32_t terrain_plants_bake_key(const char* object_name, int chunk, int type, uint32_t hash);
+
 // The closest it may be to another of its type, in meters : what its density comes to.
 float terrain_plant_spacing(const TerrainPlantType* type);
 

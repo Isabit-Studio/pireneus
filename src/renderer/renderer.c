@@ -483,10 +483,10 @@ int gpu_read_buffer(GpuBuffer* buffer, size_t offset, void* out_data, size_t siz
     return buffer && size > 0 && gpu_compute_supported() && backend->gpu_read_buffer(buffer, offset, out_data, size);
 }
 
-int gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int count)
+int gpu_create_static_ray_scene(const GpuRayTriangles* geometries, int geometry_count, const GpuRayPlace* places, int place_count)
 {
-    return gpu_compute_supported() && gpu_raytracing_supported() && count > 0 && count <= GPU_MAX_STATIC_RAY_GEOMETRIES &&
-        backend->gpu_create_static_ray_scene(geometries, count);
+    return gpu_compute_supported() && gpu_raytracing_supported() && geometry_count > 0 && geometry_count <= GPU_MAX_STATIC_RAY_GEOMETRIES &&
+        place_count > 0 && place_count <= GPU_MAX_STATIC_RAY_PLACES && backend->gpu_create_static_ray_scene(geometries, geometry_count, places, place_count);
 }
 
 void gpu_destroy_static_ray_scene(void)

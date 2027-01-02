@@ -34,6 +34,11 @@ struct BakeResult
     BakeObjectEntry* objects;
     int object_count;
 
+    BakeCrowdLightmaps* crowds;    // what they point at is owned, but in a compiled game
+    int crowd_count;
+    BakeCrowdGroup* crowd_groups;  // by key
+    int crowd_group_count;
+
     int has_sun;              // the sun's static shadows : the pages' alpha, and the probes'
     float sun_direction[3];   // toward the sun, as it was baked
 

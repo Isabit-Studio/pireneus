@@ -47,6 +47,19 @@ static void add_types(Terrain* terrain)
     rock->slope[1] = 60.0f;
 }
 
+// Of a type in every chunk : what its baked light is found by.
+static uint64_t hash_type(const Terrain* terrain, int type)
+{
+    uint64_t hash = 14695981039346656037ull;
+
+    for (int c = 0; c < terrain_chunk_count(terrain); c++)
+    {
+        hash = (hash ^ terrain_hash_plants(terrain, c, type)) * 1099511628211ull;
+    }
+
+    return hash;
+}
+
 static uint64_t hash_plants(const Terrain* terrain)
 {
     uint64_t hash = 14695981039346656037ull;
@@ -233,7 +246,16 @@ static void test_kind(int kind)
         sowing.radius = 20.0f;
         sowing.strength = 1.0f;
         int rocks = terrain_count_plants(terrain, 3);
-        int erased = terrain_erase_plants(terrain, &sowing, NULL);
+        uint64_t trees_hash = hash_type(terrain, 0);
+        uint64_t rocks_hash = hash_type(terrain, 3);
+        int erased = terrain_erase_plants(terrain, &sowing, &patch);
+        CHECK(hash_type(terrain, 0) != trees_hash, "%s : erased trees keep their baked light", kind_names[kind]);
+        CHECK(hash_type(terrain, 3) == rocks_hash, "%s : erasing trees takes the rocks' baked light", kind_names[kind]);
+        terrain_swap_patch(terrain, &patch);
+        CHECK(hash_type(terrain, 0) == trees_hash, "%s : undoing doesn't give their baked light back", kind_names[kind]);
+        terrain_swap_patch(terrain, &patch);
+        CHECK(hash_type(terrain, 0) != trees_hash, "%s : redoing doesn't erase them again", kind_names[kind]);
+        terrain_free_patch(&patch);
         CHECK(erased > 0 && terrain_count_plants(terrain, 3) == rocks, "%s : erasing isn't right", kind_names[kind]);
         sowing.radius = 20.0f;
         sowing.seed = 9;

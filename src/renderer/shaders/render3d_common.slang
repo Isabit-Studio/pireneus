@@ -168,10 +168,26 @@ float2 load_lightmap_uv(Instance instance, uint index)
     return uv * instance.lightmap_transform.xy + instance.lightmap_transform.zw;
 }
 
+static const uint CROWD_FLAG = 128u;
+
 // The texels its triangles may read, the same for all three vertices : the first and the last one, each x | y << 16.
 uint2 load_lightmap_rect(Instance instance, uint index)
 {
-    return instance.lightmap.z >= 3u ? g_buffers[NonUniformResourceIndex(instance.lightmap.z - 3u)].Load2(index * 8u) : uint2(0u, 0xFFFFFFFFu);
+    if (instance.lightmap.z < 3u)
+    {
+        return uint2(0u, 0xFFFFFFFFu);
+    }
+
+    uint2 rect = g_buffers[NonUniformResourceIndex(instance.lightmap.z - 3u)].Load2(index * 8u);
+
+    // A crowd's are from the corner of each member's own.
+    if ((instance.geometry.w & CROWD_FLAG) != 0u)
+    {
+        uint2 corner = uint2(round(instance.lightmap_transform.zw / instance.lightmap_transform.xy));
+        rect += corner.x | corner.y << 16;
+    }
+
+    return rect;
 }
 
 // Bilinear filtering is creased along the texels' centers, which draws their grid all over soft shadows. A cubic
@@ -232,18 +248,28 @@ static const uint FRAME_CAMERA_OFFSET = 256u;
 
 static const uint IMPOSTOR_FLAG = 16u;
 static const uint FADE_SECOND_FLAG = 32u;
-static const uint CROWD_FLAG = 128u;
-static const uint CROWD_MEMBER_SIZE = 24u;
+static const uint CROWD_MEMBER_SIZE = 24u; // Render3DCrowdLight's too
 
 float crowd_rotation(uint bits)
 {
     return float(int(bits << 16) >> 16) / 32767.0;
 }
 
+// Not f16tof32() : to SPIR-V, Slang turns it into 16-bit types, hence the Int16 and Float16 capabilities, whose
+// device features not every GPU has. This one is a plain instruction, that Vulkan always has.
+float4 unpack_halves(uint2 packed)
+{
+    return float4(unpackHalf2x16ToFloat(packed.x), unpackHalf2x16ToFloat(packed.y));
+}
+
 // Makes a crowd's instance that of one of its members (Render3DCrowdMember) : where it is, and how much it has faded at that
 // distance. In a crowd's instance, lightmap.x is the members' buffer ; y the list that the camera sees, in the frame's
 // buffer : params2.x is the pass's own, if it has one. lightmap_transform : from where to where it appears, then leaves ;
-// what's twice as large does twice as far.
+// what's twice as large does twice as far. lightmap.z : the members' lights (Render3DCrowdLight), a buffer, plus one ; w, those
+// lightmaps' size, whether they're bicubic (bit 16) and whether their alpha counts (17). A mesh's textures2.z and w : its UVs
+// and its rectangles in them.
+//
+// An impostor's light comes out in lightmap_transform for what faces up, and in normal_matrix's w for what faces down.
 void place_member(inout Instance instance, uint place)
 {
     uint list = asuint(params2.x) != 0u ? asuint(params2.x) : instance.lightmap.y;
@@ -275,8 +301,38 @@ void place_member(inout Instance instance, uint place)
 
     // Never nothing : that would be a whole one.
     instance.geometry.w |= appearing ? (uint(max(fade, 1.0)) << 8) | FADE_SECOND_FLAG : uint(fade) << 8;
+    uint lights = instance.lightmap.z;
+    uint format = instance.lightmap.w;
     instance.lightmap = uint4(0u, 0u, 0u, 0u);
     instance.textures2.y = 0u;
+
+    if (lights == 0u)
+    {
+        return;
+    }
+
+    uint4 light = g_buffers[NonUniformResourceIndex(lights - 1u)].Load4(member);
+    uint counts = (format >> 17) & 1u;
+
+    if (light.x == 0u)
+    {
+        return;
+    }
+
+    if ((instance.geometry.w & IMPOSTOR_FLAG) != 0u)
+    {
+        float4 down = unpack_halves(g_buffers[NonUniformResourceIndex(lights - 1u)].Load2(member + 16u));
+        instance.lightmap = uint4(0u, light.x - 1u, 1u, counts);
+        instance.lightmap_transform = unpack_halves(light.zw);
+        instance.normal_matrix[0].w = down.x;
+        instance.normal_matrix[1].w = down.y;
+        instance.normal_matrix[2].w = down.z;
+        return;
+    }
+
+    float scale = 1.0 / float(format & 0xFFFFu);
+    instance.lightmap = uint4(instance.textures2.z, light.x - 1u, (format & 0x10000u) != 0u ? instance.textures2.w + 3u : 1u, counts);
+    instance.lightmap_transform = float4(scale, scale, float2(float(light.y & 0xFFFFu), float(light.y >> 16)) * scale);
 }
 
 Instance load_instance_alone(uint draw)
@@ -840,13 +896,6 @@ struct ProbeSample
     float sun;         // visibility of the sun past the static geometry
     float weight;      // 0 : outside the volume, the rest is meaningless
 };
-
-// Not f16tof32() : to SPIR-V, Slang turns it into 16-bit types, hence the Int16 and Float16 capabilities, whose
-// device features not every GPU has. This one is a plain instruction, that Vulkan always has.
-float4 unpack_halves(uint2 packed)
-{
-    return float4(unpackHalf2x16ToFloat(packed.x), unpackHalf2x16ToFloat(packed.y));
-}
 
 // The finest brick at a point.
 struct ProbeBrick
