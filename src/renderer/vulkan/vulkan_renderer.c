@@ -3423,6 +3423,11 @@ Texture* vulkan_gpu_create_texture(const GpuTextureDesc* desc)
     if (desc->usage & GPU_USAGE_RENDER_TARGET)
     {
         usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+
+        if (texture->samples == 1)
+        {
+            usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT; // gpu_read_texture()
+        }
     }
 
     if (desc->usage & GPU_USAGE_DEPTH_TARGET)
