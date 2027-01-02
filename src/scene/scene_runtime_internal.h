@@ -9,8 +9,10 @@
 #include "scene/scene_runtime.h"
 #include "scene/scene_streaming.h"
 #include "script/pireneus_script.h"
+#include "terrain/terrain.h"
 
 #define RUNTIME_MAX_SOUNDS 64 // as many as the audio can play at once
+#define RUNTIME_MAX_TERRAINS 16 // changed while playing
 
 typedef struct
 {
@@ -20,6 +22,13 @@ typedef struct
     int is_component;        // the object's Audio Source
     uint16_t generation;
 } RuntimeSound;
+
+// What a terrain was before scripts changed it : assets outlive the scene, and in the editor they're what's being made.
+typedef struct
+{
+    char path[SCENE_PATH_SIZE];
+    TerrainPatch patch;
+} RuntimeTerrain;
 
 typedef struct
 {
@@ -52,6 +61,8 @@ typedef struct
     int has_view;
 
     RuntimeSound sounds[RUNTIME_MAX_SOUNDS];
+    RuntimeTerrain terrains[RUNTIME_MAX_TERRAINS];
+    int terrain_count;
 
     // What to draw again (scene_runtime_changes()).
     uint8_t is_changed[SCENE_MAX_OBJECTS];
@@ -95,5 +106,7 @@ void streaming_remove_source(ObjectId object);
 
 SoundId runtime_play_sound(ObjectId object, const char* path, float volume, unsigned flags, int is_component);
 RuntimeSound* runtime_find_sound(SoundId sound); // NULL : it's no longer there
+
+TerrainPatch* runtime_terrain_patch(const char* path); // where to keep what's about to change ; NULL : no room for another terrain
 
 #endif // _SCENE_RUNTIME_INTERNAL_H_

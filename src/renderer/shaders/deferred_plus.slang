@@ -145,6 +145,8 @@ VisibleSurface visible_surface(Frame frame, uint id, int2 pixel, float2 ndc)
     surface_input.uv = uv0 * l.x + uv1 * l.y + uv2 * l.z;
     surface_input.uv_ddx = uv0 * bary.ddx.x + uv1 * bary.ddx.y + uv2 * bary.ddx.z;
     surface_input.uv_ddy = uv0 * bary.ddy.x + uv1 * bary.ddy.y + uv2 * bary.ddy.z;
+    surface_input.position_ddx = w0 * bary.ddx.x + w1 * bary.ddx.y + w2 * bary.ddx.z;
+    surface_input.position_ddy = w0 * bary.ddy.x + w1 * bary.ddy.y + w2 * bary.ddy.z;
     surface_input.lightmap_uv = float2(0.0, 0.0);
     surface_input.lightmap_rect = load_lightmap_rect(instance, i0);
     float lightmap_scale = 0.0;

@@ -133,6 +133,15 @@ void hit_surface(GiHit hit, float3 direction, out float3 position, out float3 no
 
     float2 uv = (v0.uv * l.x + v1.uv * l.y + v2.uv * l.z) * instance.uv_transform.xy + instance.uv_transform.zw;
     float4 vertex_color = v0.color * l.x + v1.color * l.y + v2.color * l.z;
+
+    if ((instance.geometry.w & TERRAIN_FLAG) != 0u)
+    {
+        float3 p = v0.position * l.x + v1.position * l.y + v2.position * l.z;
+        albedo = terrain_albedo(instance, p, normalize(v0.normal * l.x + v1.normal * l.y + v2.normal * l.z), vertex_color, 3.0);
+        emissive = float3(0.0, 0.0, 0.0);
+        return;
+    }
+
     albedo = ((instance.geometry.w & 2u) != 0u ? float3(1.0, 1.0, 1.0) : vertex_color.rgb) * instance.base_color.rgb;
 
     if (instance.textures.x != NO_TEXTURE)

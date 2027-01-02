@@ -137,6 +137,8 @@ typedef struct
     Texture* metallic_roughness_texture; // G = roughness, B = metallic
     Texture* emissive_texture;
     Texture* occlusion_texture;
+    GpuBuffer* terrain_layers;       // a terrain's (scene/scene_terrain.h), in place of all the above ; NULL : it isn't one.
+                                     // Vertex colors are then how much of each layer there is
 } PbrMaterial;
 
 void render3d_default_material(PbrMaterial* out_material);

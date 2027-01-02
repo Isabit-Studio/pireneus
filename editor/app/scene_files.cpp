@@ -134,6 +134,7 @@ void editor_new_scene(void)
     editor_clear_history();
     level_editor_reset();
     tilemap_editor_reset();
+    terrain_editor_reset();
     lighting_scene_loaded();
     scene_render_clear();
     editor_dirty = 1;
@@ -159,7 +160,7 @@ bool editor_save_scene(void)
         return false;
     }
 
-    if (!tilemap_save_all())
+    if (!tilemap_save_all() || !terrain_save_all())
     {
         return false; // it said which one
     }
@@ -197,6 +198,7 @@ bool editor_load_scene(const char* relative_path)
     editor_clear_history();
     level_editor_reset();
     tilemap_editor_reset();
+    terrain_editor_reset();
     lighting_scene_loaded();
     scene_render_clear();
     editor_dirty = 0;

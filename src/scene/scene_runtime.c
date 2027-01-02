@@ -439,6 +439,44 @@ int scene_runtime_start(Scene* scene, const char* path, const ProjectSettings* s
     return 1;
 }
 
+TerrainPatch* runtime_terrain_patch(const char* path)
+{
+    for (int i = 0; i < play.terrain_count; i++)
+    {
+        if (SDL_strcmp(play.terrains[i].path, path) == 0)
+        {
+            return &play.terrains[i].patch;
+        }
+    }
+
+    if (play.terrain_count == RUNTIME_MAX_TERRAINS)
+    {
+        return NULL;
+    }
+
+    RuntimeTerrain* added = &play.terrains[play.terrain_count++];
+    SDL_zerop(added);
+    SDL_snprintf(added->path, sizeof(added->path), "%s", path);
+    return &added->patch;
+}
+
+static void restore_terrains(void)
+{
+    for (int i = 0; i < play.terrain_count; i++)
+    {
+        Terrain* terrain = assets_terrain(play.terrains[i].path);
+
+        if (terrain)
+        {
+            terrain_swap_patch(terrain, &play.terrains[i].patch);
+        }
+
+        terrain_free_patch(&play.terrains[i].patch);
+    }
+
+    play.terrain_count = 0;
+}
+
 void scene_runtime_stop(void)
 {
     if (!play.scene)
@@ -448,6 +486,7 @@ void scene_runtime_stop(void)
 
     script_runtime_clear();
     streaming_stop();
+    restore_terrains();
     audio_stop_all();
     SDL_memset(play.dying, 0, sizeof(play.dying));
 

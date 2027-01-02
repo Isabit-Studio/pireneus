@@ -25,6 +25,8 @@ contacts.
   automatic mode, it comes from the model, the editable mesh or the sprite:
   - a static editable mesh gets an exact collider (its triangles);
   - a dynamic one gets its convex hull.
+- **[Terrains](Terrain)**: always static, one triangle mesh per chunk, made again when it's sculpted. Planets pull the dynamic
+  bodies around them in place of the world's gravity: `physics_gravity_at()`.
 - **Cooked geometry**: hulls and triangle meshes come from `asset_get_collision()`. The editor cooks them
   (`editor/authoring/physics/collision_cook.c`); a game's pack already has them. A hull has 44 vertices at most: Box3D
   numbers its half-edges on 8 bits.
@@ -45,6 +47,7 @@ rides moving platforms.
 - **Slopes**: gravity is cancelled on walkable slopes, so the character doesn't slide.
 - **Standing on objects**: the character pushes back on the dynamic objects it stands on.
 - **Jumping**: a cooldown separates two jumps.
+- **Planets**: up is against the gravity where it stands (`gravity_at()`): it walks all around a [planet](Terrain#planets).
 
 ## Play mode (editor)
 

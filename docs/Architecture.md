@@ -47,7 +47,7 @@ table of functions (`AssetSource`) with two implementations:
 | `platforms` | Platform abstraction. Window and event loop (`platforms_window.h`), keyboard by scancode (`platforms_input.h`), user folders (`platforms_paths.h`). SDL3 (`sdl/`) and UWP (`uwp/`) implementations, and what macOS needs beyond SDL (`apple/`). |
 | `renderer` | The RHI (`renderer.h`) and its dispatch to the backends (`renderer.c`, `renderer_backend.h`). The `vulkan/`, `dx12/` and `metal/` backends, the bindless GPU layer (`gpu.h`), the sprite batch, the Slang shaders, the 2D renderer (`render2d/`) and the 3D renderer, Forward+ and Deferred+ (`render3d/`). |
 | `assets` | What a path refers to (`assets.h`), packs (`pak.h`), materials. |
-| `scene` | Scenes and everything done with one: its data (`scene.h`), camera (`scene_view`), drawing (`scene_render`), baked lighting (`scene_lighting`), tilemaps (`scene_tilemap`), animations (`scene_animation`), playing it (`scene_runtime`), and loading it around the players (`scene_streaming`). |
+| `scene` | Scenes and everything done with one: its data (`scene.h`), camera (`scene_view`), drawing (`scene_render`), baked lighting (`scene_lighting`), tilemaps (`scene_tilemap`), terrains (`scene_terrain`), animations (`scene_animation`), playing it (`scene_runtime`), and loading it around the players (`scene_streaming`). |
 | `world` | The grid of a [partitioned world](World-Partition): its cells, and which ones are wanted. |
 | `bake` | Baked lighting's data: finding a lightmap, a probe, what's visible from a cell. |
 | `animation` | [Skeletal animation](Animation): rigs, clips, animators. |
@@ -55,6 +55,7 @@ table of functions (`AssetSource`) with two implementations:
 | `script` | [Scripts](Scripting): the API (`pireneus_script.h`), the classes there are, those of the scene being played, and the engine's own (`builtin/`). |
 | `audio` | Clips, 2D and 3D voices, buses. |
 | `tiled` | Tile maps in memory, and their culled drawing. |
+| `terrain` | [Terrains](Terrain): their volume, its brushes, its meshes. |
 | `project` | `ProjectSettings`: what a game is configured with. |
 | `jobs` | A thread pool for work done every frame. |
 | `math` | Header-only 3D math (`math3d.h`): `Vec3`, row-major `Mat4`, projections; 64-bit positions (`world_position.h`). |
@@ -74,6 +75,7 @@ unique across the two.
 | `world` | From a scene to the world that's played: placed scenes, cells. |
 | `script` | A project's scripts: its `Scripts` folder, templates, where they're compiled. |
 | `tiled` | Tiled maps: loading, editing, saving. |
+| `terrain` | Terrains: generating, loading, saving, baking. |
 | `meshedit` | The level editor's editable polygon meshes, their triangles, their GPU version. |
 | `bake` | The lighting baker, and `.bake` files. |
 | `physics` | Collision geometry (hulls, triangle meshes) cooked for Box3D. |

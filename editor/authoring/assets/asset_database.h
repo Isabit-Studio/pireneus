@@ -10,6 +10,7 @@
 #include "assets/assets.h"
 #include "renderer/render3d/render3d.h"
 #include "renderer/renderer.h"
+#include "terrain/terrain.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -30,6 +31,7 @@ typedef enum
     ASSET_SKYBOX,
     ASSET_SCENE,
     ASSET_TILEMAP,
+    ASSET_TERRAIN,
     ASSET_MATERIAL,
     ASSET_PHYSICS_MATERIAL,
     ASSET_OTHER,
@@ -98,6 +100,11 @@ AudioClip* asset_get_audio(const char* path);
 // Tiled maps can be edited in place : what's drawn follows. asset_set_tilemap() replaces one, taking ownership of `map`.
 TiledMap* asset_get_tilemap(const char* path);
 void asset_set_tilemap(const char* path, TiledMap* map);
+
+// Terrains too (terrain/terrain.h). asset_swap_terrain() replaces one, taking ownership of `terrain`, and gives the one
+// that was there (NULL : none).
+Terrain* asset_get_terrain(const char* path);
+Terrain* asset_swap_terrain(const char* path, Terrain* terrain);
 
 // The assets made in the editor (see material.h). What's set is what everything using them gets from then
 // on, whether it's saved or not. NULL if there's no such asset, or it can't be read.

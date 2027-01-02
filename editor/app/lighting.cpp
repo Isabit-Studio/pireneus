@@ -14,8 +14,10 @@
 #include "renderer/render3d/render3d.h"
 #include "scene/scene_lighting.h"
 #include "scene/scene_render.h"
+#include "terrain/terrain_bake.h"
 
 static BakeJob* job;
+static TerrainBake* job_terrains;        // the terrains being baked
 static char job_scene[ASSET_PATH_SIZE];  // the scene being baked
 
 static char baked_scene[ASSET_PATH_SIZE]; // the scene the lighting in use belongs to ; "" : none is
@@ -307,6 +309,47 @@ static int gather_volumes(BakeVolume* out)
     return count;
 }
 
+// What's drawn of an object that would have several : see scene_render.
+static bool is_terrain(const SceneObject* object)
+{
+    return object->terrain[0] && !object->mesh && !object->model[0];
+}
+
+// How many meshes an object is for the baker, at most.
+static int count_bake_meshes(const SceneObject* object)
+{
+    const Terrain* terrain = is_terrain(object) && scene_lighting_bakeable(object) ? asset_get_terrain(object->terrain) : NULL;
+    return terrain ? terrain_chunk_count(terrain) : 1;
+}
+
+static int add_terrain(const SceneObject* object, const Mat4* matrix, BakeMesh* out_meshes)
+{
+    const Terrain* terrain = asset_get_terrain(object->terrain);
+    float colors[TERRAIN_LAYERS][3];
+
+    if (!terrain)
+    {
+        return 0;
+    }
+
+    for (int l = 0; l < TERRAIN_LAYERS; l++)
+    {
+        float average[3] = { 1.0f, 1.0f, 1.0f };
+
+        if (terrain->layers[l].material[0])
+        {
+            asset_material_color(terrain->layers[l].material, average);
+        }
+
+        for (int c = 0; c < 3; c++)
+        {
+            colors[l][c] = terrain->layers[l].color[c] * average[c];
+        }
+    }
+
+    return terrain_bake_add(job_terrains, terrain, object->name, matrix, colors, out_meshes);
+}
+
 static void start_bake(void)
 {
     if (job || editor_scene.count == 0)
@@ -319,10 +362,18 @@ static void start_bake(void)
     edit_mesh_gpu_clear();
 
     const ProjectSettings* settings = &editor_project.settings;
-    BakeMesh* meshes = (BakeMesh*)SDL_calloc((size_t)editor_scene.count, sizeof(BakeMesh));
-    uint32_t** filtered = (uint32_t**)SDL_calloc((size_t)editor_scene.count, sizeof(uint32_t*));
+    int capacity = 0;
+
+    for (int i = 0; i < editor_scene.count; i++)
+    {
+        capacity += count_bake_meshes(&editor_scene.objects[i]);
+    }
+
+    BakeMesh* meshes = (BakeMesh*)SDL_calloc((size_t)capacity, sizeof(BakeMesh));
+    job_terrains = terrain_bake_create();
+    uint32_t** filtered = (uint32_t**)SDL_calloc((size_t)capacity, sizeof(uint32_t*));
     BakeLight* lights = (BakeLight*)SDL_calloc((size_t)editor_scene.count + 1, sizeof(BakeLight));
-    BakePart** parts = (BakePart**)SDL_calloc((size_t)editor_scene.count, sizeof(BakePart*));
+    BakePart** parts = (BakePart**)SDL_calloc((size_t)capacity, sizeof(BakePart*));
     int mesh_count = 0;
     int light_count = 0;
 
@@ -356,6 +407,12 @@ static void start_bake(void)
 
         if (!scene_lighting_bakeable(object))
         {
+            continue;
+        }
+
+        if (is_terrain(object))
+        {
+            mesh_count += add_terrain(object, &matrix, &meshes[mesh_count]);
             continue;
         }
 
@@ -487,7 +544,7 @@ static void start_bake(void)
     }
 
     SDL_free(parts);
-
+    terrain_bake_started(job_terrains);
     SDL_free(filtered);
     SDL_free(meshes);
     SDL_free(lights);
@@ -498,6 +555,8 @@ static void start_bake(void)
 static void finish_bake(void)
 {
     BakeResult* result = bake_finish(job);
+    terrain_bake_finish(job_terrains, result);
+    job_terrains = NULL;
     job = NULL;
 
     if (!result)
@@ -915,6 +974,8 @@ void lighting_shutdown(void)
     {
         bake_cancel(job);
         bake_free(bake_finish(job));
+        terrain_bake_finish(job_terrains, NULL);
+        job_terrains = NULL;
         job = NULL;
     }
 

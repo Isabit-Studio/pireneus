@@ -13,6 +13,7 @@
 //     play_mode.cpp               playing the scene, exactly as a game does
 //     level_editor.cpp            meshes : Hammer-style level editing
 //     tilemap_editor.cpp          tilemaps
+//     terrain_editor.cpp          terrains : plains, planets, floating islands
 //     lighting.cpp                baking the lighting
 //     world.cpp                   the scenes placed in this one, and its partition
 //     build_game.cpp              making a standalone game
@@ -143,6 +144,7 @@ SceneObject* editor_add_reflection_probe(void);
 SceneObject* editor_add_probe_volume(int type); // SceneProbeVolume
 SceneObject* editor_add_sprite(const char* sprite_path);
 SceneObject* editor_add_tilemap(const char* map_path);
+SceneObject* editor_add_terrain(const char* terrain_path); // a static collider
 SceneObject* editor_add_mesh(EditMesh* mesh, const char* name); // takes the mesh ; a static collider, at the origin
 void editor_delete_selected(void);
 void editor_duplicate_selected(void);   // copies, moved aside
@@ -163,7 +165,7 @@ void editor_fix_selection(void);                 // after objects were added or 
 
 // --- Files (scene_files.cpp) ---
 void editor_new_scene(void);
-bool editor_save_scene(void);      // and the tilemaps changed with it ; false : it couldn't be
+bool editor_save_scene(void);      // and the tilemaps and terrains changed with it ; false : it couldn't be
 bool editor_load_scene(const char* relative_path);
 int editor_create_scene_file(const char* relative_path); // a new scene's file, without opening it ; 0 on failure
 void editor_apply_settings(void);  // after the project's settings changed (editor.cpp)
@@ -288,6 +290,20 @@ bool tilemap_save_all(void);
 void tilemap_editor_reset(void);               // another scene : forgets what wasn't saved
 bool tilemap_component(SceneObject* object);   // the inspector's
 
+// --- Terrains (terrain_editor.cpp) ---
+// The same as for tilemaps : while one is being edited, the view is the terrain editor's.
+bool terrain_editing(void);
+void terrain_set_editing(bool editing);        // the selected object's ; leaves it when nothing's selected
+void terrain_request_new(int kind);            // a TerrainKind : opens the window that makes one
+void terrain_editor_update(void);              // every frame
+void terrain_draw_menu(void);                  // the items of the "Terrain" menu
+bool terrain_viewport(const SceneView* view, bool hovered); // like level_viewport()
+bool terrain_undo(bool redo);                  // false : it isn't for the terrains
+bool terrain_modified(void);                   // some aren't saved
+bool terrain_save_all(void);
+void terrain_editor_reset(void);               // another scene : forgets what wasn't saved
+bool terrain_component(SceneObject* object);   // the inspector's
+
 // --- Building the game (build_game.cpp) ---
 void build_game_update(void);
 void build_game_shutdown(void);
@@ -342,6 +358,7 @@ void editor_draw_materials_panel(bool* open);
 void editor_draw_asset_browser(bool* open);
 void editor_draw_2d_views(bool* open);
 void editor_draw_tilemap_panel(bool* open);
+void editor_draw_terrain_panel(bool* open);
 void editor_draw_project_settings(bool* open);
 bool editor_draw_bake_effects(BakeSettings* bake); // crispness and grain, in the settings and the Lighting menu ; true : changed
 void editor_draw_build_panel(bool* open);

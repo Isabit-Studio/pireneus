@@ -31,6 +31,7 @@
 #include "scene/scene_lighting.h"
 #include "scene/scene_render.h"
 #include "scene/scene_runtime.h"
+#include "scene/scene_terrain.h"
 #include "script/script_registry.h"
 
 #define MAX_FRAME_TIME 0.1f // a slower frame slows the game down, rather than making it jump
@@ -189,6 +190,7 @@ static void frame(void)
     const float area[4] = { 0.0f, 0.0f, (float)width, (float)height };
     find_camera(&camera);
     world_follow_origin(&view_origin, camera.eye);
+    camera.view_distance = SDL_max(camera.view_distance, scene_terrain_view_distance(&scene, camera.eye));
     scene_view_compute(&view, &camera, view_origin, area, width, height);
     scene_runtime_set_view(&view);
 

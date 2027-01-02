@@ -80,6 +80,7 @@ typedef enum
     PAK_MATERIAL,           // a MaterialAsset
     PAK_PHYSICS_MATERIAL,   // a PhysicsMaterial
     PAK_TILEMAP,            // a TiledMap, and its layers' tiles
+    PAK_TERRAIN,            // terrain_serialize()'s : its meshes and collisions are made from it
     PAK_AUDIO,              // PakEntry::info : a PakAudioFormat, and for samples their rate and channels
     PAK_MODEL,              // a PakModel
     PAK_LEVEL_MESH,         // a PakLevelMesh, by "<scene>#<handle>"

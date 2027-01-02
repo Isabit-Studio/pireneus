@@ -135,12 +135,14 @@ struct Instance
 {
     float4 model[3];
     float4 normal_matrix[3];
-    uint4 geometry;      // x : vertices ; y : indices ; z : first index ; w : flags (1 = alpha masked, 2 = no vertex colors)
+    uint4 geometry;      // x : vertices ; y : indices ; z : first index ; w : flags (1 = alpha masked, 2 = no vertex colors,
+                         // 4 = normal Y down, 8 = a terrain : its vertex colors are its layers' weights)
     float4 base_color;
     float4 emissive;     // w : metallic
     float4 surface;      // x : roughness ; y : normal scale ; z : occlusion strength ; w : alpha cutoff
     uint4 textures;      // x : base color ; y : normal ; z : metallic-roughness ; w : emissive
-    uint4 textures2;     // x : occlusion ; y : not a texture, where its vertices start in their buffer (bytes)
+    uint4 textures2;     // x : occlusion ; not textures : y where its vertices start in their buffer (bytes) ;
+                         // z a terrain's layers (TerrainLayer), a buffer
     float4 uv_transform; // xy : scale ; zw : offset
     uint4 lightmap;      // x : its UVs (a float2 per vertex) ; y : its texture ; z : 0 if it has none, 1 : bilinear,
                          // 2 : bicubic, from 3 : bicubic within its charts, whose rectangles are in the buffer z - 3 ;
@@ -1004,6 +1006,8 @@ struct SurfaceInput
     float2 uv_ddy;
     float2 lightmap_uv;      // if the instance has a lightmap
     uint2 lightmap_rect;     // load_lightmap_rect()
+    float3 position_ddx;     // the position's, for textures projected on it (terrains)
+    float3 position_ddy;
 };
 
 struct Surface
@@ -1020,6 +1024,192 @@ struct Surface
     float baked_sun;         // the sun's static shadows from it, < 0 if it has none
 };
 
+// --- Terrains ---------------------------------------------------------------------------------------
+//
+// No UVs : each layer's textures are projected along the terrain's three axes, and blended by where the surface
+// faces. They're fixed to the terrain, wherever it goes.
+
+static const uint TERRAIN_FLAG = 8u;
+static const uint TERRAIN_LAYERS = 4u;
+
+// Mirrors GpuLayer in scene/scene_terrain.c.
+struct TerrainLayer
+{
+    float4 color;    // w : the normal map's strength
+    float4 params;   // x : repeats per meter ; y : roughness ; z : metallic ; w : variation
+    uint4 textures;  // base color, normal, metallic-roughness, occlusion
+    uint4 flags;     // x : 1 if the normal map's green points down
+};
+
+// A direction or an offset of the world's, in the object's space : its columns may be scaled, not skewed.
+float3 to_object_direction(Instance instance, float3 d)
+{
+    float3 x = float3(instance.model[0].x, instance.model[1].x, instance.model[2].x);
+    float3 y = float3(instance.model[0].y, instance.model[1].y, instance.model[2].y);
+    float3 z = float3(instance.model[0].z, instance.model[1].z, instance.model[2].z);
+    return float3(dot(x, d) / dot(x, x), dot(y, d) / dot(y, y), dot(z, d) / dot(z, z));
+}
+
+// The opposite of normal_to_world().
+float3 to_object_normal(Instance instance, float3 n)
+{
+    float3 x = float3(instance.model[0].x, instance.model[1].x, instance.model[2].x);
+    float3 y = float3(instance.model[0].y, instance.model[1].y, instance.model[2].y);
+    float3 z = float3(instance.model[0].z, instance.model[1].z, instance.model[2].z);
+    return normalize(float3(dot(x, n), dot(y, n), dot(z, n)));
+}
+
+float3 to_object(Instance instance, float3 world)
+{
+    return to_object_direction(instance, world - float3(instance.model[0].w, instance.model[1].w, instance.model[2].w));
+}
+
+// How much each axis' projection counts. Sharp : most places only need one.
+float3 terrain_projection(float3 normal)
+{
+    float3 w = pow(abs(normal), float3(6.0, 6.0, 6.0));
+    w = max(w / (w.x + w.y + w.z) - 0.04, float3(0.0, 0.0, 0.0));
+    return w / (w.x + w.y + w.z);
+}
+
+// Large and medium stains, in place of the same color everywhere : about 1 on average.
+float terrain_stains(float3 p, float3 projection)
+{
+    float3 a = p * 0.045 + 17.3;
+    float3 b = p * 0.31 + 5.7;
+    float large = value_noise(a.zy) * projection.x + value_noise(a.xz) * projection.y + value_noise(a.xy) * projection.z;
+    float medium = value_noise(b.zy) * projection.x + value_noise(b.xz) * projection.y + value_noise(b.xy) * projection.z;
+    return 0.62 + 0.46 * large + 0.30 * medium;
+}
+
+// In place of a texture, for layers that have none : grains, that fade where they'd be smaller than a pixel.
+float terrain_grain(float3 p, float3 projection, float footprint)
+{
+    float3 a = p * 2.3 + 3.1;
+    float3 b = p * 9.7 + 8.9;
+    float coarse = value_noise(a.zy) * projection.x + value_noise(a.xz) * projection.y + value_noise(a.xy) * projection.z;
+    float fine = value_noise(b.zy) * projection.x + value_noise(b.xz) * projection.y + value_noise(b.xy) * projection.z;
+    return 1.0 + 0.45 * (coarse - 0.5) * saturate(1.5 - footprint * 2.3) + 0.35 * (fine - 0.5) * saturate(1.5 - footprint * 9.7);
+}
+
+// A projection's UV : images stand upright on the sides, and +X is to the right from above.
+float2 terrain_uv(float3 p, int axis)
+{
+    return axis == 0 ? float2(p.z, -p.y) : axis == 1 ? float2(p.x, p.z) : float2(p.x, -p.y);
+}
+
+struct TerrainSurface
+{
+    float3 albedo;
+    float metallic;
+    float roughness;
+    float occlusion;
+    float3 normal;   // the object's space
+};
+
+float4 sample_terrain(uint texture, float2 uv, float2 uv_ddx, float2 uv_ddy)
+{
+    return g_textures[NonUniformResourceIndex(texture)].SampleGrad(g_sampler_anisotropic, uv, uv_ddx, uv_ddy);
+}
+
+TerrainSurface terrain_evaluate(Instance instance, float3 p, float3 p_ddx, float3 p_ddy, float3 normal, float4 weights)
+{
+    TerrainSurface s;
+    s.albedo = float3(0.0, 0.0, 0.0);
+    s.metallic = 0.0;
+    s.roughness = 0.0;
+    s.occlusion = 0.0;
+
+    float3 projection = terrain_projection(normal);
+    float3 slope = float3(0.0, 0.0, 0.0); // what the normal maps add to the normal
+    float stains = terrain_stains(p, projection);
+    float grain = terrain_grain(p, projection, max(length(p_ddx), length(p_ddy)));
+    weights = max(weights, float4(0.0, 0.0, 0.0, 0.0));
+    weights /= max(dot(weights, float4(1.0, 1.0, 1.0, 1.0)), 1e-4);
+
+    for (uint l = 0u; l < TERRAIN_LAYERS; l++)
+    {
+        float weight = weights[l];
+
+        if (weight < 0.004)
+        {
+            continue;
+        }
+
+        TerrainLayer layer = g_buffers[NonUniformResourceIndex(instance.textures2.z)].Load<TerrainLayer>(l * 64u);
+        float3 albedo = float3(0.0, 0.0, 0.0);
+        float2 rough_metal = float2(0.0, 0.0);
+        float occlusion = 0.0;
+
+        for (int axis = 0; axis < 3; axis++)
+        {
+            float w = projection[axis];
+
+            if (w <= 0.0)
+            {
+                continue;
+            }
+
+            float2 uv = terrain_uv(p, axis) * layer.params.x;
+            float2 uv_ddx = terrain_uv(p_ddx, axis) * layer.params.x;
+            float2 uv_ddy = terrain_uv(p_ddy, axis) * layer.params.x;
+
+            albedo += w * (layer.textures.x != NO_TEXTURE ? sample_terrain(layer.textures.x, uv, uv_ddx, uv_ddy).rgb : float3(1.0, 1.0, 1.0));
+            rough_metal += w * (layer.textures.z != NO_TEXTURE ? sample_terrain(layer.textures.z, uv, uv_ddx, uv_ddy).gb : float2(1.0, 1.0));
+            occlusion += w * (layer.textures.w != NO_TEXTURE ? sample_terrain(layer.textures.w, uv, uv_ddx, uv_ddy).r : 1.0);
+
+            if (layer.textures.y != NO_TEXTURE)
+            {
+                float2 tn = sample_terrain(layer.textures.y, uv, uv_ddx, uv_ddy).xy * 2.0 - 1.0;
+                tn.y = layer.flags.x != 0u ? -tn.y : tn.y;
+                tn *= layer.color.w * weight * w / max(sqrt(saturate(1.0 - dot(tn, tn))), 0.2);
+
+                // Along the image's right, and its top.
+                slope += axis == 0 ? float3(0.0, tn.y, tn.x) : axis == 1 ? float3(tn.x, 0.0, -tn.y) : float3(tn.x, tn.y, 0.0);
+            }
+        }
+
+        albedo *= layer.textures.x != NO_TEXTURE ? 1.0 : lerp(1.0, grain, layer.params.w);
+        s.albedo += weight * albedo * layer.color.rgb * lerp(1.0, stains, layer.params.w);
+        s.roughness += weight * rough_metal.x * layer.params.y;
+        s.metallic += weight * rough_metal.y * layer.params.z;
+        s.occlusion += weight * occlusion;
+    }
+
+    s.normal = normalize(normal + slope - normal * dot(slope, normal));
+    return s;
+}
+
+// Its color alone, for what only needs an idea of it : the realtime GI's rays. `lod` : the textures'.
+float3 terrain_albedo(Instance instance, float3 p, float3 normal, float4 weights, float lod)
+{
+    float3 projection = terrain_projection(normal);
+    float3 a = abs(normal);
+    int axis = a.x > a.y && a.x > a.z ? 0 : a.y > a.z ? 1 : 2;
+    float stains = terrain_stains(p, projection);
+    float3 albedo = float3(0.0, 0.0, 0.0);
+
+    for (uint l = 0u; l < TERRAIN_LAYERS; l++)
+    {
+        if (weights[l] < 0.004)
+        {
+            continue;
+        }
+
+        TerrainLayer layer = g_buffers[NonUniformResourceIndex(instance.textures2.z)].Load<TerrainLayer>(l * 64u);
+        float3 color = layer.color.rgb * lerp(1.0, stains, layer.params.w) * (1.0 - layer.params.z);
+
+        if (layer.textures.x != NO_TEXTURE)
+        {
+            color *= g_textures[NonUniformResourceIndex(layer.textures.x)].SampleLevel(g_sampler_anisotropic, terrain_uv(p, axis) * layer.params.x, lod).rgb;
+        }
+
+        albedo += weights[l] * color;
+    }
+
+    return albedo;
+}
+
 // The material, applied to a surface seen along V (from the surface toward the eye).
 Surface evaluate_surface(Instance instance, SurfaceInput input, float3 V)
 {
@@ -1027,6 +1217,13 @@ Surface evaluate_surface(Instance instance, SurfaceInput input, float3 V)
     s.position = input.position;
     s.geometric_normal = normalize(input.geometric_normal);
     float3 normal = normalize(input.normal);
+
+    // A terrain's skirt, seen through a crack : as the surface it goes down from, which isn't in the ground's shadow.
+    if ((instance.geometry.w & TERRAIN_FLAG) != 0u && input.uv.x > 0.0)
+    {
+        s.geometric_normal = normal;
+        s.position += normal * input.uv.x * length(float3(instance.model[0].y, instance.model[1].y, instance.model[2].y));
+    }
 
     // Single-sided geometry seen from behind : shade its other side.
     if (dot(s.geometric_normal, V) < 0.0)
@@ -1037,6 +1234,30 @@ Surface evaluate_surface(Instance instance, SurfaceInput input, float3 V)
     if (dot(normal, s.geometric_normal) < 0.0)
     {
         normal = -normal;
+    }
+
+    s.baked = float3(-1.0, 0.0, 0.0);
+    s.baked_sun = -1.0;
+
+    if (instance.lightmap.z != 0u)
+    {
+        float4 lightmap = sample_lightmap(instance, input.lightmap_uv, input.lightmap_rect);
+        s.baked = lightmap.rgb;
+        s.baked_sun = instance.lightmap.w != 0u ? saturate(lightmap.a) : -1.0; // sharpened : it may be past them
+    }
+
+    if ((instance.geometry.w & TERRAIN_FLAG) != 0u)
+    {
+        TerrainSurface terrain = terrain_evaluate(instance, to_object(instance, s.position), to_object_direction(instance, input.position_ddx),
+            to_object_direction(instance, input.position_ddy), to_object_normal(instance, normal), input.vertex_color);
+
+        s.albedo = terrain.albedo;
+        s.metallic = terrain.metallic;
+        s.roughness = clamp(terrain.roughness, 0.045, 1.0);
+        s.occlusion = terrain.occlusion;
+        s.emissive = float3(0.0, 0.0, 0.0);
+        s.normal = normal_to_world(instance, terrain.normal);
+        return s;
     }
 
     SamplerState material_sampler = g_sampler_anisotropic;
@@ -1095,17 +1316,6 @@ Surface evaluate_surface(Instance instance, SurfaceInput input, float3 V)
     }
 
     s.roughness = clamp(s.roughness, 0.045, 1.0);
-
-    s.baked = float3(-1.0, 0.0, 0.0);
-    s.baked_sun = -1.0;
-
-    if (instance.lightmap.z != 0u)
-    {
-        float4 lightmap = sample_lightmap(instance, input.lightmap_uv, input.lightmap_rect);
-        s.baked = lightmap.rgb;
-        s.baked_sun = instance.lightmap.w != 0u ? saturate(lightmap.a) : -1.0; // sharpened : it may be past them
-    }
-
     return s;
 }
 

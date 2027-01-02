@@ -127,6 +127,40 @@ int editor_object_bounds(const SceneObject* object, float out[6])
         return 1;
     }
 
+    const Terrain* terrain = object->terrain[0] ? asset_get_terrain(object->terrain) : NULL;
+
+    if (terrain)
+    {
+        terrain_bounds(terrain, out);
+        float ground[6] = { out[3], out[4], out[5], out[0], out[1], out[2] };
+
+        // Where there's some ground, rather than the whole volume.
+        for (int i = 0; i < terrain_chunk_count(terrain); i++)
+        {
+            float chunk[6];
+
+            if (!terrain->data[i].distances)
+            {
+                continue;
+            }
+
+            terrain_chunk_bounds(terrain, i, chunk);
+
+            for (int axis = 0; axis < 3; axis++)
+            {
+                ground[axis] = SDL_min(ground[axis], chunk[axis]);
+                ground[axis + 3] = SDL_max(ground[axis + 3], chunk[axis + 3]);
+            }
+        }
+
+        if (ground[0] < ground[3])
+        {
+            SDL_memcpy(out, ground, sizeof(ground));
+        }
+
+        return 1;
+    }
+
     if (object->tilemap[0] || object->sprite[0] || object->is_2d)
     {
         flat_bounds(object, out);
@@ -215,6 +249,24 @@ int editor_raycast(Vec3 origin, Vec3 direction, int filter, float* out_t, int* o
                 best_t = t;
                 best = i;
                 best_face = k < own_count ? face : -1;
+            }
+
+            continue;
+        }
+
+        const Terrain* terrain = object->terrain[0] ? asset_get_terrain(object->terrain) : NULL;
+
+        if (terrain)
+        {
+            float length = vec3_length(d);
+            float distance = 0.0f;
+
+            if (length > 1e-9f && terrain_raycast(terrain, o, vec3_scale(d, 1.0f / length), SDL_min(best_t, 1.0f) * length, &distance, NULL) &&
+                distance / length < best_t)
+            {
+                best_t = distance / length;
+                best = i;
+                best_face = -1;
             }
 
             continue;

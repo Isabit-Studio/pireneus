@@ -7,6 +7,9 @@ add_library(pireneus_authoring STATIC
     authoring/project/project.c
     authoring/scene/scene_file.c
     authoring/script/script_project.c
+    authoring/terrain/terrain_bake.c
+    authoring/terrain/terrain_file.c
+    authoring/terrain/terrain_generate.c
     authoring/tiled/tiled_map_file.c
     authoring/assets/asset_database.c
     authoring/assets/asset_thumbnails.c
@@ -61,6 +64,7 @@ add_executable(pireneus-editor
     app/asset_editor.cpp
     app/level_editor.cpp
     app/tilemap_editor.cpp
+    app/terrain_editor.cpp
     app/lighting.cpp
     app/build_game.cpp
     app/script_component.cpp

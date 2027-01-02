@@ -40,7 +40,9 @@ void scene_view_compute(SceneView* out, const SceneCamera* camera, WorldPos orig
     out->far_plane = camera->orthographic ? 200.0f : camera->view_distance > 0.0f ? camera->view_distance : SCENE_VIEW_DISTANCE;
     // Further for the longer views : the depth buffer's precision is that of their ratio.
     out->near_plane = camera->orthographic ? 0.1f : 0.05f * SDL_max(1.0f, out->far_plane / SCENE_VIEW_DISTANCE);
-    out->view = mat4_look_at(out->eye, out->target, vec3(0.0f, 1.0f, 0.0f));
+
+    Vec3 up = vec3_dot(camera->up, camera->up) > 0.0f ? camera->up : vec3(0.0f, 1.0f, 0.0f);
+    out->view = mat4_look_at(out->eye, out->target, up);
 
     Mat4 projection = camera->orthographic
         ? mat4_orthographic(-half_height * aspect, half_height * aspect, -half_height, half_height, out->near_plane, out->far_plane)

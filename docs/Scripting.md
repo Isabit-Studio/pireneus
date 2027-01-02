@@ -11,7 +11,7 @@ it fits together. The [Scripting demo](Demo-Scenes#scripting) (`demos/Scripting`
 - [A first script](#a-first-script)
 - [Callbacks](#callbacks)
 - [Properties](#properties)
-- [What scripts can do](#what-scripts-can-do): objects, physics, animation, camera, audio, input
+- [What scripts can do](#what-scripts-can-do): objects, physics, terrain, animation, camera, audio, input
 - [The character controller](#the-character-controller)
 - [In the editor](#in-the-editor)
 - [Dynamic or static linking](#dynamic-or-static-linking)
@@ -157,6 +157,16 @@ if (engine->physics.cast(&query, eye, target, 0.0f, &hit))              // a ray
 - A **trigger** (a checkbox of the component) stops nothing: `contact` tells what goes in and out of it. At least one of
   both objects has to be dynamic or kinematic.
 - Scripts can also read and change velocities and gravity, and find what's in a volume (`overlap()`).
+- `gravity_at()` is what pulls a given point: a [planet](Terrain#planets)'s gravity around it, the world's elsewhere.
+
+### Terrain: `engine->terrain`
+
+```c
+TerrainBrush brush = { .mode = TERRAIN_BRUSH_DIG, .center = hit.point, .radius = 3.0f };
+engine->terrain.sculpt(hit.object, &brush);                                  // until the scene is stopped, or loaded again
+```
+
+It also casts rays at a [terrain](Terrain#in-scripts) alone, and tells how far the ground is and what it's made of.
 
 ### Animation: `engine->animation`
 

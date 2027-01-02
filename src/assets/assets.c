@@ -54,6 +54,11 @@ const TiledMap* assets_tilemap(const char* path)
     return source && path[0] ? source->tilemap(path) : NULL;
 }
 
+Terrain* assets_terrain(const char* path)
+{
+    return source && path[0] ? source->terrain(path) : NULL;
+}
+
 AudioClip* assets_audio(const char* path)
 {
     return source && path[0] ? source->audio(path) : NULL;

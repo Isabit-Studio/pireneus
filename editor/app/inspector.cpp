@@ -116,7 +116,7 @@ static bool draw_mesh(SceneObject* object)
 // An object that's nothing yet can become one.
 static bool has_model(const SceneObject* object)
 {
-    return !object->mesh && (object->model[0] || (!object->sprite[0] && !object->tilemap[0] && !object->is_2d &&
+    return !object->mesh && (object->model[0] || (!object->sprite[0] && !object->tilemap[0] && !object->terrain[0] && !object->is_2d &&
         object->light_type == SCENE_LIGHT_NONE && !object->reflection_probe && !object->probe_volume && !object->scene[0]));
 }
 
@@ -227,9 +227,14 @@ static bool has_tilemap(const SceneObject* object)
     return object->tilemap[0] != '\0';
 }
 
+static bool has_terrain(const SceneObject* object)
+{
+    return object->terrain[0] != '\0';
+}
+
 static bool has_material(const SceneObject* object)
 {
-    return object->override_material && !has_sprite(object) && !has_tilemap(object);
+    return object->override_material && !has_sprite(object) && !has_tilemap(object) && !has_terrain(object);
 }
 
 static void add_material(SceneObject* object)
@@ -724,6 +729,7 @@ static const Component components[] = {
     { "Animation", has_animation, draw_animation, NULL, NULL },
     { "Sprite", has_sprite, draw_sprite, NULL, NULL },
     { "Tilemap", has_tilemap, tilemap_component, NULL, NULL },
+    { "Terrain", has_terrain, terrain_component, NULL, NULL },
     { "Material", has_material, draw_material, add_material, remove_material },
     { "Rigid Body", has_own_body, draw_body, NULL, remove_body },
     { "Rigid Body", has_body, NULL, add_body, NULL }, // not with a script that makes one

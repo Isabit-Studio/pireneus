@@ -22,6 +22,7 @@ EditorPanel editor_panels[] = {
     { "Materials", editor_draw_materials_panel, true },
     { "Assets", editor_draw_asset_browser, true },
     { "Tilemap", editor_draw_tilemap_panel, false },
+    { "Terrain", editor_draw_terrain_panel, false },
     { "2D Views", editor_draw_2d_views, false },
     { "Project Settings", editor_draw_project_settings, false },
 #ifndef PIRENEUS_UWP
@@ -89,7 +90,7 @@ static void handle_shortcuts(void)
     // The level editor's keys are sampled every frame (positional ones track their previous state),
     // and act only when no text is typed, nothing's flying, and the game isn't playing.
     bool typing = ImGui::GetIO().WantTextInput;
-    level_shortcuts(!typing && !editor_camera_flying() && !editor_is_playing() && !tilemap_editing());
+    level_shortcuts(!typing && !editor_camera_flying() && !editor_is_playing() && !tilemap_editing() && !terrain_editing());
 
     if (typing)
     {
@@ -99,6 +100,11 @@ static void handle_shortcuts(void)
     if (tilemap_editing() && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
     {
         tilemap_set_editing(false);
+    }
+
+    if (terrain_editing() && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+    {
+        terrain_set_editing(false);
     }
 
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_P))
@@ -121,7 +127,7 @@ static void handle_shortcuts(void)
 
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z))
     {
-        if (!tilemap_undo(false))
+        if (!tilemap_undo(false) && !terrain_undo(false))
         {
             editor_undo();
         }
@@ -129,7 +135,7 @@ static void handle_shortcuts(void)
 
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) || ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z))
     {
-        if (!tilemap_undo(true))
+        if (!tilemap_undo(true) && !terrain_undo(true))
         {
             editor_redo();
         }
@@ -173,6 +179,7 @@ void editor_update(void)
     editor_update_play_mode();
     editor_update_view();
     tilemap_editor_update();
+    terrain_editor_update();
     editor_draw_viewport();
 
     for (int i = 0; i < editor_panel_count; i++)
@@ -268,6 +275,7 @@ void editor_close(void)
     scene_animation_clear();
     editor_clear_history();
     tilemap_editor_reset();
+    terrain_editor_reset();
 
     editor_scene.count = 0;
     editor_world_clear();

@@ -233,6 +233,12 @@ int scene_save(const Scene* scene, const char* path)
             write_text(&w, ", \"tile_size\": %g, \"depth\": %g }", o->tile_size, o->tilemap_depth);
         }
 
+        if (o->terrain[0])
+        {
+            write_text(&w, ", ");
+            write_string(&w, "terrain", o->terrain);
+        }
+
         if (o->animation[0])
         {
             write_text(&w, ", \"animation\": { ");
@@ -462,6 +468,7 @@ int scene_load(Scene* scene, const char* path)
         o->always_loaded = json_int(json_object_get(entry, "always_loaded"), 0);
         read_string(entry, "model", o->model, sizeof(o->model));
         read_string(entry, "sprite", o->sprite, sizeof(o->sprite));
+        read_string(entry, "terrain", o->terrain, sizeof(o->terrain));
         read_floats(json_object_get(entry, "sprite_size"), o->sprite_size, 2);
         read_floats(json_object_get(entry, "sprite_region"), o->sprite_region, 4);
         read_floats(json_object_get(entry, "tint"), o->base_color, 4);

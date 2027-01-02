@@ -112,6 +112,7 @@ void editor_play(void)
     SDL_snprintf(edited_path, sizeof(edited_path), "%s", editor_scene_path);
     level_editor_reset();
     tilemap_set_editing(false);
+    terrain_set_editing(false);
 
     editor_store_view(&editor_scene); // what the world is first loaded around ; it's only for this game : the scene is restored
 

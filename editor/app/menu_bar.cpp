@@ -267,6 +267,12 @@ void editor_draw_main_menu(void)
             ImGui::EndMenu();
         }
 
+        if (ImGui::BeginMenu("Terrain", !playing))
+        {
+            terrain_draw_menu();
+            ImGui::EndMenu();
+        }
+
         if (ImGui::BeginMenu("Scripts"))
         {
             scripts_draw_menu();

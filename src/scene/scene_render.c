@@ -7,6 +7,7 @@
 #include "renderer/render2d/render2d.h"
 #include "scene/scene_animation.h"
 #include "scene/scene_lighting.h"
+#include "scene/scene_terrain.h"
 #include "scene/scene_tilemap.h"
 
 #define GI_DISTANCE 40.0f // meters : realtime GI's reach in a partitioned scene, where the whole of it isn't known
@@ -36,6 +37,12 @@ typedef struct
     const TiledMap* map;     // NULL : a sprite
 } Draw2D;
 
+typedef struct
+{
+    int object;
+    const Terrain* terrain;
+} TerrainDraw;
+
 static const Scene* scene;
 static const ProjectSettings* settings;
 static SceneView view;
@@ -46,6 +53,8 @@ static int draw_count;
 static int draw_capacity;
 static Draw2D draws_2d[SCENE_MAX_OBJECTS];
 static int draw_2d_count;
+static TerrainDraw terrains[SCENE_MAX_OBJECTS];
+static int terrain_count;
 static Render3DLight lights[SCENE_MAX_OBJECTS];
 static int light_objects[SCENE_MAX_OBJECTS];
 static int light_count;
@@ -284,6 +293,17 @@ static void add_sprite(int index)
     }
 }
 
+static void add_terrain(int index)
+{
+    const Terrain* terrain = assets_terrain(scene->objects[index].terrain);
+
+    if (terrain)
+    {
+        terrains[terrain_count].object = index;
+        terrains[terrain_count++].terrain = terrain;
+    }
+}
+
 static void add_object(int index, unsigned flags)
 {
     const SceneObject* object = &scene->objects[index];
@@ -315,6 +335,10 @@ static void add_object(int index, unsigned flags)
     {
         add_model(index);
     }
+    else if (object->terrain[0])
+    {
+        add_terrain(index);
+    }
     else if (object->tilemap[0])
     {
         add_tilemap(index);
@@ -339,6 +363,7 @@ static void build(unsigned flags)
 {
     draw_count = 0;
     draw_2d_count = 0;
+    terrain_count = 0;
     light_count = 0;
     moving_count = 0;
     SDL_memset(is_drawn, 0, (size_t)drawn_end);
@@ -400,6 +425,17 @@ static void update(unsigned flags)
     }
 
     light_count = kept;
+    kept = 0;
+
+    for (int i = 0; i < terrain_count; i++)
+    {
+        if (!is_touched[terrains[i].object])
+        {
+            terrains[kept++] = terrains[i];
+        }
+    }
+
+    terrain_count = kept;
     kept = 0;
 
     for (int i = 0; i < moving_count; i++)
@@ -528,6 +564,13 @@ void scene_render_prepare(const Scene* new_scene, const ProjectSettings* new_set
     }
 
     matrices_origin = view.origin;
+    // Their chunks change while the scene is played, whether anything else does or not.
+    for (int i = 0; i < terrain_count && settings->render_path != RENDER_PATH_2D; i++)
+    {
+        scene_terrain_update(terrains[i].terrain);
+    }
+
+    scene_terrain_end_update();
     prepare_2d();
 }
 
@@ -660,6 +703,12 @@ static int draw_3d(const Render3DCamera* camera, int width, int height, int capt
     // Realtime GI sees all around, if it's over the whole scene : its rays meet what's behind the camera.
     add_draws(camera, quality.shadow_distance, view.orthographic || (quality.gi_enabled && camera->gi_distance <= 0.0f));
 
+    for (int i = 0; i < terrain_count; i++)
+    {
+        int object = terrains[i].object;
+        scene_terrain_add(&scene->objects[object], object, terrains[i].terrain, &matrices[object], camera->eye);
+    }
+
     for (int i = 0; i < light_count; i++)
     {
         const Mat4* matrix = &matrices[light_objects[i]];
@@ -733,7 +782,7 @@ void scene_render_clear(void)
     built = 0;
     scene = NULL;
     environment = NULL;
-    draw_count = draw_2d_count = light_count = moving_count = 0;
+    draw_count = draw_2d_count = light_count = terrain_count = moving_count = 0;
     SDL_memset(is_drawn, 0, (size_t)drawn_end);
     drawn_end = 0;
     forget_touched();
@@ -743,6 +792,7 @@ void scene_render_clear(void)
 void scene_render_shutdown(void)
 {
     scene_render_clear();
+    scene_terrain_clear();
     SDL_free(draws);
     draws = NULL;
     draw_capacity = 0;

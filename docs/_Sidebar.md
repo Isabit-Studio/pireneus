@@ -27,6 +27,7 @@
 - [Editor](Editor)
 - [Level editing](Level-Editing)
 - [Tilemaps](Tilemaps)
+- [Terrain](Terrain)
 - [Standalone games](Standalone-Games)
 
 **Contributing**

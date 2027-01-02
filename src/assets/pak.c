@@ -10,6 +10,7 @@
 #include "scene/scene_animation.h"
 #include "scene/scene_lighting.h"
 #include "scene/scene_render.h"
+#include "terrain/terrain.h"
 #include "tiled/tiled_map_internal.h"
 #include "debug.h"
 
@@ -357,6 +358,13 @@ static void* create_value(const PakEntry* entry, void* data)
     case PAK_TILEMAP:
         return create_tilemap(data);
 
+    case PAK_TERRAIN:
+    {
+        Terrain* terrain = terrain_deserialize(data, (size_t)entry->size);
+        SDL_free(data);
+        return terrain;
+    }
+
     case PAK_AUDIO:
         return entry->info[0] == PAK_AUDIO_PCM16 ? audio_create_pcm16(data, (size_t)entry->size, (int)entry->info[1], (int)entry->info[2]) :
             audio_load_memory(data, (size_t)entry->size);
@@ -420,6 +428,10 @@ static void release_value(const PakEntry* entry, void* value)
 
     case PAK_TILEMAP:
         tiled_map_destroy(value);
+        break;
+
+    case PAK_TERRAIN:
+        terrain_destroy(value);
         break;
 
     case PAK_AUDIO:
@@ -678,6 +690,11 @@ static const TiledMap* pak_tilemap(const char* path)
     return find(PAK_TILEMAP, path);
 }
 
+static Terrain* pak_terrain(const char* path)
+{
+    return find(PAK_TERRAIN, path);
+}
+
 static AudioClip* pak_audio(const char* path)
 {
     return find(PAK_AUDIO, path);
@@ -714,6 +731,7 @@ static const AssetSource source = {
     pak_material,
     pak_physics_material,
     pak_tilemap,
+    pak_terrain,
     pak_audio,
     pak_collision,
     pak_release_collision

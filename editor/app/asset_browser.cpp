@@ -340,6 +340,7 @@ static const char* type_icon(AssetType type)
     case ASSET_SKYBOX: return ICON_EARTH;
     case ASSET_SCENE: return ICON_SHAPES;
     case ASSET_TILEMAP: return ICON_GRID;
+    case ASSET_TERRAIN: return ICON_MOUNTAIN;
     case ASSET_MATERIAL: return ICON_PAINT;
     case ASSET_PHYSICS_MATERIAL: return ICON_MAGNET;
     default: return ICON_FILE;
@@ -465,6 +466,10 @@ static void open_asset(const AssetEntry* entry)
 
     case ASSET_SCENE:
         editor_load_scene(entry->path);
+        break;
+
+    case ASSET_TERRAIN:
+        editor_add_terrain(entry->path);
         break;
 
     case ASSET_MATERIAL:

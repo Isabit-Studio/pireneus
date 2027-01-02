@@ -298,7 +298,7 @@ static void need_collision(CompiledScene* scene, const SceneObject* object, cons
     int collider = physics_collider(object);
 
     // Its scripts may give it a body.
-    if ((object->body_type == SCENE_BODY_NONE && scene_object_script_count(object) == 0) || object->is_2d ||
+    if ((object->body_type == SCENE_BODY_NONE && scene_object_script_count(object) == 0) || object->is_2d || object->terrain[0] ||
         (collider != SCENE_COLLIDER_CONVEX && collider != SCENE_COLLIDER_MESH))
     {
         return;
@@ -390,6 +390,46 @@ static void need_tilemap(CompiledScene* scene, const char* path)
     stored.storage = NULL;
     SDL_memcpy(blob.data, &stored, sizeof(stored));
     pak_writer_add(writer, PAK_TILEMAP, path, blob.data, blob.size, NULL);
+}
+
+static void need_terrain(CompiledScene* scene, const char* path)
+{
+    depend(scene, PAK_TERRAIN, path);
+
+    if (pak_writer_has(writer, pak_key(PAK_TERRAIN, path)))
+    {
+        return;
+    }
+
+    const Terrain* terrain = asset_get_terrain(path);
+
+    if (!terrain)
+    {
+        warn("the terrain '%s' can't be read.", path);
+        return;
+    }
+
+    size_t size = 0;
+    void* stored = terrain_serialize(terrain, &size);
+
+    if (!stored)
+    {
+        warn("the terrain '%s' doesn't fit in memory.", path);
+        return;
+    }
+
+    uint64_t previous = own(scene, PAK_TERRAIN, path);
+
+    for (int i = 0; i < TERRAIN_LAYERS; i++)
+    {
+        if (terrain->layers[i].material[0])
+        {
+            need_surface(scene, terrain->layers[i].material);
+        }
+    }
+
+    scene->owner = previous;
+    pak_writer_add(writer, PAK_TERRAIN, path, stored, size, NULL);
 }
 
 // A short sound as its samples : nothing to decode when it's played. Anything longer as it is in its file.
@@ -663,6 +703,7 @@ static void need_asset(CompiledScene* compiled, const char* path, AssetType type
     case ASSET_MATERIAL: need_surface(compiled, path); break;
     case ASSET_PHYSICS_MATERIAL: need_physics_material(compiled, path); break;
     case ASSET_TILEMAP: need_tilemap(compiled, path); break;
+    case ASSET_TERRAIN: need_terrain(compiled, path); break;
     case ASSET_SKYBOX: need_skybox(compiled, path); break;
     case ASSET_SCENE: break;
     default: warn("'%s' isn't an asset the game can load : see add_file().", path); break;
@@ -702,6 +743,10 @@ static void gather_object(CompiledScene* compiled, SceneObject* object)
     else if (object->model[0])
     {
         need_model(compiled, object->model);
+    }
+    else if (object->terrain[0])
+    {
+        need_terrain(compiled, object->terrain);
     }
     else if (object->tilemap[0])
     {
@@ -822,6 +867,16 @@ static void object_extent(void* context, const SceneObject* object, float out_ha
         {
             bounds[axis] = model->data.bounds_min[axis];
             bounds[axis + 3] = model->data.bounds_max[axis];
+        }
+    }
+    else if (object->terrain[0])
+    {
+        const Terrain* terrain = asset_get_terrain(object->terrain);
+
+        if (terrain)
+        {
+            terrain_bounds(terrain, bounds);
+            has_bounds = 1;
         }
     }
     else if (object->tilemap[0])

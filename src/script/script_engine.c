@@ -447,6 +447,11 @@ static Vec3 world_gravity(int is_2d)
     return physics_gravity(play.physics, is_2d);
 }
 
+static Vec3 world_gravity_at(WorldPos point)
+{
+    return physics_gravity_at(play.physics, 0, point);
+}
+
 static void world_set_gravity(int is_2d, Vec3 gravity)
 {
     physics_set_gravity(play.physics, is_2d, gravity);
@@ -509,6 +514,155 @@ static uint32_t world_layers(ObjectId object)
     const SceneObject* found = find_object(object);
     const PhysicsBodyDef* body = found ? physics_body(play.physics, runtime_object_index(object)) : NULL;
     return found ? physics_layers(play.physics, body ? body->layer : found->layer) : 0;
+}
+
+// --- terrain ------------------------------------------------------------------------------------------
+
+// An object's terrain, and how to go to its space and back.
+typedef struct
+{
+    Terrain* terrain;
+    const SceneObject* object;
+    WorldPos origin;         // the object's position : the matrices are around it
+    Mat4 to_world;
+    Mat4 to_local;
+    float scale;             // the mean one : brushes stay round
+} PlacedTerrain;
+
+static int find_terrain(ObjectId id, PlacedTerrain* out)
+{
+    out->object = find_object(id);
+    out->terrain = out->object && out->object->terrain[0] ? assets_terrain(out->object->terrain) : NULL;
+
+    if (!out->terrain)
+    {
+        return 0;
+    }
+
+    const float* scale = out->object->scale;
+    out->origin = world_from_array(out->object->position);
+    out->to_world = scene_object_matrix(out->object, out->origin);
+    out->to_local = mat4_inverse(out->to_world);
+    out->scale = (SDL_fabsf(scale[0]) + SDL_fabsf(scale[1]) + SDL_fabsf(scale[2])) / 3.0f;
+    return out->scale > 0.0f;
+}
+
+static Vec3 transform(const Mat4* matrix, Vec3 v, float w)
+{
+    float out[4];
+    mat4_transform(*matrix, v.x, v.y, v.z, w, out);
+    return vec3(out[0], out[1], out[2]);
+}
+
+static Vec3 to_terrain(const PlacedTerrain* placed, WorldPos point)
+{
+    return transform(&placed->to_local, world_sub(point, placed->origin), 1.0f);
+}
+
+static int terrain_api_sculpt(ObjectId object, const TerrainBrush* brush)
+{
+    PlacedTerrain placed;
+
+    if (!find_terrain(object, &placed))
+    {
+        return 0;
+    }
+
+    TerrainPatch* patch = runtime_terrain_patch(placed.object->terrain);
+
+    if (!patch)
+    {
+        return 0; // it couldn't be put back
+    }
+
+    TerrainBrush local = *brush;
+    local.center = to_terrain(&placed, world_from_vec3(brush->center));
+    local.target = to_terrain(&placed, world_from_vec3(brush->target));
+    local.normal = transform(&placed.to_local, brush->normal, 0.0f);
+    local.radius = brush->radius / placed.scale;
+
+    if (brush->mode == TERRAIN_BRUSH_RAISE || brush->mode == TERRAIN_BRUSH_NOISE)
+    {
+        local.strength = brush->strength / placed.scale; // meters
+    }
+
+    return terrain_apply_brush(placed.terrain, &local, patch);
+}
+
+static float terrain_api_distance(ObjectId object, WorldPos point)
+{
+    PlacedTerrain placed;
+    return find_terrain(object, &placed) ? terrain_distance(placed.terrain, to_terrain(&placed, point)) * placed.scale : 0.0f;
+}
+
+static Vec3 terrain_api_up(ObjectId object, WorldPos point)
+{
+    PlacedTerrain placed;
+
+    if (!find_terrain(object, &placed))
+    {
+        return vec3(0.0f, 1.0f, 0.0f);
+    }
+
+    Vec3 up = terrain_up(placed.terrain, to_terrain(&placed, point));
+    return vec3_normalize(transform(&placed.to_world, up, 0.0f));
+}
+
+static int terrain_api_raycast(ObjectId object, WorldPos from, WorldPos to, ScriptHit* out)
+{
+    PlacedTerrain placed;
+    SDL_zerop(out);
+
+    if (!find_terrain(object, &placed))
+    {
+        return 0;
+    }
+
+    Vec3 origin = to_terrain(&placed, from);
+    Vec3 way = transform(&placed.to_local, world_sub(to, from), 0.0f);
+    float length = vec3_length(way);
+    float distance;
+    Vec3 normal;
+
+    if (length < 1e-6f || !terrain_raycast(placed.terrain, origin, vec3_scale(way, 1.0f / length), length, &distance, &normal))
+    {
+        return 0;
+    }
+
+    // Normals go the other way through the scale.
+    Mat4 to_normals = mat4_transpose(placed.to_local);
+    out->object = object;
+    out->point = world_add(from, vec3_scale(world_sub(to, from), distance / length));
+    out->normal = vec3_normalize(transform(&to_normals, normal, 0.0f));
+    out->distance = (float)world_distance(out->point, from);
+    return 1;
+}
+
+static int terrain_api_layer(ObjectId object, WorldPos point, float out_weights[TERRAIN_LAYERS])
+{
+    PlacedTerrain placed;
+    float weights[TERRAIN_LAYERS];
+    int best = -1;
+    SDL_zeroa(weights);
+
+    if (find_terrain(object, &placed))
+    {
+        Vec3 local = to_terrain(&placed, point);
+        terrain_surface_weights(placed.terrain, terrain_to_voxels(placed.terrain, local), terrain_normal(placed.terrain, local), weights);
+        best = 0;
+    }
+
+    for (int i = 0; i < TERRAIN_LAYERS; i++)
+    {
+        best = best >= 0 && weights[i] > weights[best] ? i : best;
+
+        if (out_weights)
+        {
+            out_weights[i] = weights[i];
+        }
+    }
+
+    return best;
 }
 
 // --- animation ----------------------------------------------------------------------------------------
@@ -912,10 +1066,18 @@ static const ScriptEngine table = {
         .add_angular_impulse = body_add_angular_impulse,
         .gravity = world_gravity,
         .set_gravity = world_set_gravity,
+        .gravity_at = world_gravity_at,
         .cast = world_cast,
         .overlap = world_overlap,
         .find_layer = world_find_layer,
         .layers = world_layers
+    },
+    .terrain = {
+        .sculpt = terrain_api_sculpt,
+        .distance = terrain_api_distance,
+        .up = terrain_api_up,
+        .raycast = terrain_api_raycast,
+        .layer = terrain_api_layer
     },
     .animation = {
         .play = animation_play,

@@ -16,6 +16,7 @@
 #include "renderer/render3d/environment.h"
 #include "renderer/render3d/render3d.h"
 #include "renderer/renderer.h"
+#include "terrain/terrain.h"
 #include "tiled/tiled_map.h"
 
 #ifdef __cplusplus
@@ -86,6 +87,7 @@ typedef struct
     const MaterialAsset* (*material)(const char* path);
     const PhysicsMaterial* (*physics_material)(const char* path);
     const TiledMap* (*tilemap)(const char* path);
+    Terrain* (*terrain)(const char* path);
     AudioClip* (*audio)(const char* path);
 
     // For a model, or a level mesh if `mesh` isn't 0. Released once no shape uses it.
@@ -104,6 +106,7 @@ const Environment* assets_sky(const float sun_direction[3]);
 const MaterialAsset* assets_material(const char* path);
 const PhysicsMaterial* assets_physics_material(const char* path);
 const TiledMap* assets_tilemap(const char* path);
+Terrain* assets_terrain(const char* path); // it can be changed in place (terrain_apply_brush()) : what's drawn follows
 AudioClip* assets_audio(const char* path);
 void* assets_collision(const char* model, uint32_t mesh, CollisionKind kind);
 void assets_release_collision(void* data, CollisionKind kind);

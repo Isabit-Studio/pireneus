@@ -10,7 +10,7 @@ cost one shadow ray, not dozens.
 
 | What | For | How |
 | --- | --- | --- |
-| **Lightmaps** | Static editable meshes and models | Charts packed into pages: an editable mesh's faces, a model's flat surfaces. Every texel gathers the direct light of the baked lights, and the indirect light of all the lights and of the sky (path tracing, several bounces). |
+| **Lightmaps** | Static editable meshes, models and [terrains](Terrain) | Charts packed into pages: an editable mesh's faces, a model's flat surfaces. Every texel gathers the direct light of the baked lights, and the indirect light of all the lights and of the sky (path tracing, several bounces). |
 | **Static sun shadows** | Everything static | How much of the sun's disk each texel and each probe sees past the static geometry, in the lightmaps' alpha and in the probes. The sun's shadow maps then only draw what moves. |
 | **Probe volume** | Everything without a lightmap: anything moving, or the whole scene | [Adaptive](#adaptive-probe-volume): bricks of 4 x 4 x 4 probes, denser where there's geometry. Each probe holds L1 spherical harmonics of irradiance, and the share of the sky that reaches it. |
 | **Occlusion culling** | Every static object | The space is cut into cells. For each cell, rays sample which static objects are potentially visible from it. |
@@ -66,6 +66,7 @@ The Bistro's interior (1 million triangles, 8 texels per meter, 256 samples, Ryz
 What gets baked:
 
 - Editable meshes and models, unless hidden, 2D, or moving (dynamic or kinematic bodies, characters).
+- [Terrains](Terrain#baked-lighting), a mesh per chunk.
 - Tool materials (nodraw, clip) neither block nor bounce light.
 - Material assets bounce their base color; bake again after changing one. On a mesh's faces, what they emit isn't
   baked, and their cutouts block light as if they were solid: put the material on the whole object for both.

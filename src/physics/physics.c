@@ -10,10 +10,12 @@
 #include "box3d/box3d.h"
 
 #include "assets/assets.h"
+#include "physics/physics_terrain.h"
 #include "scene/scene_tilemap.h"
 #include "debug.h"
 
 #define DEGREES (180.0f / SDL_PI_F)
+#define PHYSICS_MAX_PLANETS 32
 
 // What queries are filtered as : every shape accepts them, whatever layers it collides with.
 #define QUERY_CATEGORY (1ull << 63)
@@ -30,6 +32,8 @@ typedef struct
     double current_position[3];
     float previous_rotation[4]; // quaternions (x, y, z, w) ; 2D : only z and w
     float current_rotation[4];
+    TerrainShapes* terrain;     // NULL : it isn't one
+    int in_planet_gravity;      // the world's own doesn't apply to it, for now
 } PhysicsBody;
 
 typedef struct
@@ -44,7 +48,16 @@ typedef struct
 {
     int objects[2];
     int is_trigger;
+    int count;               // of their shapes touching : a terrain has one per chunk
 } Touching;
+
+// A terrain pulling what's around it.
+typedef struct
+{
+    WorldPos center;
+    float radius;            // as far as it goes
+    float gravity;
+} Planet;
 
 struct PhysicsWorld
 {
@@ -70,6 +83,9 @@ struct PhysicsWorld
     Touching* touching;
     int touching_count;
     int touching_capacity;
+
+    Planet planets[PHYSICS_MAX_PLANETS];
+    int planet_count;
 
     PhysicsContact* contacts; // not taken yet : from contact_first to contact_count
     int contact_first;
@@ -213,6 +229,16 @@ static ObjectExtent object_extent(const SceneObject* object)
             has_bounds = extent.has_geometry = 1;
         }
     }
+    else if (object->terrain[0])
+    {
+        const Terrain* terrain = assets_terrain(object->terrain);
+
+        if (terrain)
+        {
+            terrain_bounds(terrain, bounds);
+            has_bounds = 1;
+        }
+    }
     else if (object->tilemap[0])
     {
         const TiledMap* map = assets_tilemap(object->tilemap);
@@ -254,6 +280,12 @@ static int is_builtin(const char* model, const char* name)
 // What SCENE_COLLIDER_AUTO means for an object, as this type of body.
 static int resolve_collider(const SceneObject* object, int collider, int body_type, int is_trigger)
 {
+    // A terrain is only ever itself.
+    if (object->terrain[0])
+    {
+        return SCENE_COLLIDER_MESH;
+    }
+
     if (collider != SCENE_COLLIDER_AUTO)
     {
         return collider;
@@ -644,6 +676,14 @@ static void create_body_3d(PhysicsWorld* world, int index, PhysicsBody* body, co
     shape.enableContactEvents = true;
     shape.enableHitEvents = true;
 
+    if (object->terrain[0])
+    {
+        const Terrain* terrain = assets_terrain(object->terrain);
+        b3Vec3 scale = { object->scale[0], object->scale[1], object->scale[2] };
+        body->terrain = terrain ? terrain_shapes_create(terrain, body->body3, &shape, scale) : NULL;
+        return;
+    }
+
     add_shape_3d(world, body->body3, object, resolve_collider(object, from->collider, from->type, from->is_trigger), &shape);
 
     if (from->mass > 0.0f && from->type == SCENE_BODY_DYNAMIC)
@@ -689,6 +729,14 @@ int physics_set_body(PhysicsWorld* world, int index, const PhysicsBodyDef* def)
     body->is_2d = is_2d;
     body->def = wanted;
     body->def.layer = SDL_clamp(wanted.layer, 0, PROJECT_MAX_LAYERS - 1);
+    body->terrain = NULL;
+    body->in_planet_gravity = 0;
+
+    // Box3D's meshes only collide when they don't move.
+    if (object->terrain[0])
+    {
+        body->def.type = SCENE_BODY_STATIC;
+    }
 
     // In place of another, it goes on from where that one was : between two steps, the scene is somewhere behind.
     if (!replaces)
@@ -741,6 +789,8 @@ void physics_remove_body(PhysicsWorld* world, int object)
     else
     {
         b3DestroyBody(body->body3);
+        terrain_shapes_destroy(body->terrain);
+        body->terrain = NULL;
     }
 
     body->exists = 0;
@@ -1036,6 +1086,8 @@ void physics_set_gravity(PhysicsWorld* world, int is_2d, Vec3 gravity)
 
 // --- The world ----------------------------------------------------------------------------------
 
+static void find_planets(PhysicsWorld* world);
+
 PhysicsWorld* physics_create(Scene* scene, const ProjectSettings* settings)
 {
     PhysicsWorld* world = SDL_calloc(1, sizeof(PhysicsWorld));
@@ -1071,6 +1123,7 @@ PhysicsWorld* physics_create(Scene* scene, const ProjectSettings* settings)
         }
     }
 
+    find_planets(world);
     DEBUG_LOG("[physics] created : %d bodies\n", count);
 
     return world;
@@ -1091,6 +1144,11 @@ void physics_destroy(PhysicsWorld* world)
     if (world->has_2d)
     {
         b2DestroyWorld(world->world2);
+    }
+
+    for (int i = 0; i < SCENE_MAX_OBJECTS; i++)
+    {
+        terrain_shapes_destroy(world->bodies[i].terrain);
     }
 
     for (int i = 0; i < world->collision_count; i++)
@@ -1115,8 +1173,31 @@ static void add_contact(PhysicsWorld* world, const PhysicsContact* contact)
     }
 }
 
+static int find_touching(const PhysicsWorld* world, int a, int b, int is_trigger) // -1 : they aren't
+{
+    for (int i = 0; i < world->touching_count; i++)
+    {
+        const Touching* t = &world->touching[i];
+
+        if (t->is_trigger == is_trigger && ((t->objects[0] == a && t->objects[1] == b) || (t->objects[0] == b && t->objects[1] == a)))
+        {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
 static void begin_touching(PhysicsWorld* world, const PhysicsContact* contact)
 {
+    int known = find_touching(world, contact->objects[0], contact->objects[1], contact->is_trigger);
+
+    if (known >= 0)
+    {
+        world->touching[known].count++;
+        return;
+    }
+
     if (!grow((void**)&world->touching, world->touching_count, &world->touching_capacity, sizeof(Touching)))
     {
         return;
@@ -1126,6 +1207,7 @@ static void begin_touching(PhysicsWorld* world, const PhysicsContact* contact)
     touching->objects[0] = contact->objects[0];
     touching->objects[1] = contact->objects[1];
     touching->is_trigger = contact->is_trigger;
+    touching->count = 1;
     add_contact(world, contact);
 }
 
@@ -1161,15 +1243,11 @@ static void end_touching(PhysicsWorld* world, int index)
 // What a library says ended. Already known, if it ended because one of them was removed.
 static void find_and_end_touching(PhysicsWorld* world, int a, int b, int is_trigger)
 {
-    for (int i = 0; i < world->touching_count; i++)
-    {
-        const Touching* t = &world->touching[i];
+    int known = find_touching(world, a, b, is_trigger);
 
-        if (t->is_trigger == is_trigger && ((t->objects[0] == a && t->objects[1] == b) || (t->objects[0] == b && t->objects[1] == a)))
-        {
-            end_touching(world, i);
-            return;
-        }
+    if (known >= 0 && --world->touching[known].count <= 0)
+    {
+        end_touching(world, known);
     }
 }
 
@@ -1355,6 +1433,97 @@ static void read_contacts_2d(PhysicsWorld* world)
     }
 }
 
+// --- Terrains -----------------------------------------------------------------------------------
+
+static void end_shape_contact(void* context, b3ShapeId a, b3ShapeId b)
+{
+    find_and_end_touching(context, object_of_3d(a), object_of_3d(b), 0);
+}
+
+static void find_planets(PhysicsWorld* world)
+{
+    world->planet_count = 0;
+
+    for (int i = 0; i < world->scene->count && world->planet_count < PHYSICS_MAX_PLANETS; i++)
+    {
+        const SceneObject* object = &world->scene->objects[i];
+        const Terrain* terrain = object->terrain[0] && object->state == SCENE_OBJECT_ACTIVE ? assets_terrain(object->terrain) : NULL;
+
+        if (terrain && terrain->kind == TERRAIN_PLANET && terrain->gravity != 0.0f && terrain->gravity_radius > 0.0f)
+        {
+            float scale = SDL_max(SDL_fabsf(object->scale[0]), SDL_max(SDL_fabsf(object->scale[1]), SDL_fabsf(object->scale[2])));
+            Planet* planet = &world->planets[world->planet_count++];
+            planet->center = world_from_array(object->position);
+            planet->radius = terrain->gravity_radius * scale;
+            planet->gravity = terrain->gravity;
+        }
+    }
+}
+
+// The planet a point belongs to : the one it's the deepest in the gravity of. NULL : none.
+static const Planet* find_planet(const PhysicsWorld* world, WorldPos point)
+{
+    const Planet* best = NULL;
+    float best_ratio = 1.0f;
+
+    for (int i = 0; i < world->planet_count; i++)
+    {
+        float ratio = (float)world_distance(point, world->planets[i].center) / world->planets[i].radius;
+
+        if (ratio < best_ratio)
+        {
+            best_ratio = ratio;
+            best = &world->planets[i];
+        }
+    }
+
+    return best;
+}
+
+Vec3 physics_gravity_at(const PhysicsWorld* world, int is_2d, WorldPos point)
+{
+    const Planet* planet = world && !is_2d ? find_planet(world, point) : NULL;
+
+    if (!planet)
+    {
+        return physics_gravity(world, is_2d);
+    }
+
+    Vec3 down = world_sub(planet->center, point);
+    return vec3_dot(down, down) > 1e-8f ? vec3_scale(vec3_normalize(down), planet->gravity) : vec3(0.0f, 0.0f, 0.0f);
+}
+
+// Box3D has one gravity for the whole world : around a planet, it's replaced by a force.
+static void pull_to_planets(PhysicsWorld* world)
+{
+    for (int i = 0; i < world->scene->count; i++)
+    {
+        PhysicsBody* body = &world->bodies[i];
+
+        if (!body->exists || !body->enabled || body->is_2d || body->def.type != SCENE_BODY_DYNAMIC || (world->planet_count == 0 && !body->in_planet_gravity))
+        {
+            continue;
+        }
+
+        b3Pos center = b3Body_GetWorldCenterOfMass(body->body3);
+        WorldPos point = world_pos(center.x, center.y, center.z);
+        int inside = find_planet(world, point) != NULL;
+
+        if (inside != body->in_planet_gravity)
+        {
+            body->in_planet_gravity = inside;
+            b3Body_SetGravityScale(body->body3, inside ? 0.0f : body->def.gravity_scale);
+        }
+
+        // Asleep, it's lying on it.
+        if (inside && b3Body_IsAwake(body->body3))
+        {
+            Vec3 force = vec3_scale(physics_gravity_at(world, 0, point), b3Body_GetMass(body->body3) * body->def.gravity_scale);
+            b3Body_ApplyForceToCenter(body->body3, to_b3(force), false);
+        }
+    }
+}
+
 // --- Simulating ---------------------------------------------------------------------------------
 
 void physics_step(PhysicsWorld* world, float time_step)
@@ -1374,6 +1543,19 @@ void physics_step(PhysicsWorld* world, float time_step)
 
     if (world->has_3d)
     {
+        for (int i = 0; i < count; i++)
+        {
+            PhysicsBody* body = &world->bodies[i];
+            const Terrain* terrain = body->exists && body->terrain ? assets_terrain(world->scene->objects[i].terrain) : NULL;
+
+            if (terrain)
+            {
+                terrain_shapes_update(body->terrain, terrain, end_shape_contact, world);
+            }
+        }
+
+        find_planets(world);
+        pull_to_planets(world);
         b3World_Step(world->world3, time_step, world->settings->physics_substeps);
         read_contacts_3d(world);
     }

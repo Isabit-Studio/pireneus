@@ -108,6 +108,7 @@ set(PIRENEUS_SDK_LINK_OPTIONS ${options})
         platforms/platforms_scancodes.h
         scene/scene.h
         scene/scene_view.h
+        terrain/terrain.h
     )
     set(copies "")
 

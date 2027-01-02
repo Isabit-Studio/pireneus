@@ -18,6 +18,7 @@
 #include "render/environment_build.h"
 #include "render/pbr_texture.h"
 #include "scene/scene.h"
+#include "terrain/terrain_file.h"
 #include "tiled/tiled_map_file.h"
 #include "debug.h"
 
@@ -35,6 +36,7 @@ typedef enum
     CACHE_ENVIRONMENT,
     CACHE_AUDIO,
     CACHE_TILEMAP,
+    CACHE_TERRAIN,
     CACHE_MATERIAL_ASSET,
     CACHE_PHYSICS_MATERIAL
 } CacheKind;
@@ -64,7 +66,7 @@ static int has_sky;
 
 const char* asset_type_name(AssetType type)
 {
-    static const char* const names[ASSET_TYPE_COUNT] = { "Folder", "Texture", "Sprite", "3D Model", "Audio", "Skybox", "Scene", "Tilemap", "Material", "Physics Material", "File" };
+    static const char* const names[ASSET_TYPE_COUNT] = { "Folder", "Texture", "Sprite", "3D Model", "Audio", "Skybox", "Scene", "Tilemap", "Terrain", "Material", "Physics Material", "File" };
     return names[type];
 }
 
@@ -130,6 +132,11 @@ AssetType asset_type_for_file(const char* path)
         return ASSET_PHYSICS_MATERIAL;
     }
 
+    if (SDL_strcasecmp(e, &TERRAIN_EXTENSION[1]) == 0)
+    {
+        return ASSET_TERRAIN;
+    }
+
     if (SDL_strcasecmp(e, "json") == 0 || SDL_strcasecmp(e, "tmj") == 0)
     {
         return ASSET_TILEMAP;
@@ -149,6 +156,7 @@ const char* asset_default_folder(AssetType type)
     case ASSET_SKYBOX: return "Assets/Skyboxes";
     case ASSET_SCENE: return "Assets/Scenes";
     case ASSET_TILEMAP: return "Assets/Tilemaps";
+    case ASSET_TERRAIN: return "Assets/Terrains";
     case ASSET_MATERIAL: return "Assets/Materials";
     case ASSET_PHYSICS_MATERIAL: return "Assets/Materials";
     default: return "Assets";
@@ -304,6 +312,10 @@ static void release(CacheEntry* entry)
 
     case CACHE_TILEMAP:
         tiled_map_destroy(entry->data);
+        break;
+
+    case CACHE_TERRAIN:
+        terrain_destroy(entry->data);
         break;
 
     case CACHE_MATERIAL_ASSET:
@@ -972,6 +984,35 @@ void asset_set_tilemap(const char* path, TiledMap* map)
     cached->data = map;
 }
 
+Terrain* asset_get_terrain(const char* path)
+{
+    CacheEntry* cached = find_cached(path, CACHE_TERRAIN);
+
+    if (!cached)
+    {
+        char absolute[PROJECT_PATH_SIZE + ASSET_PATH_SIZE];
+        asset_absolute_path(path, absolute, sizeof(absolute));
+        cached = add_cached(path, CACHE_TERRAIN);
+        cached->data = terrain_load(absolute);
+    }
+
+    return cached->data;
+}
+
+Terrain* asset_swap_terrain(const char* path, Terrain* terrain)
+{
+    CacheEntry* cached = find_cached(path, CACHE_TERRAIN);
+
+    if (!cached)
+    {
+        cached = add_cached(path, CACHE_TERRAIN);
+    }
+
+    Terrain* before = cached->data;
+    cached->data = terrain;
+    return before;
+}
+
 // --- For the engine -----------------------------------------------------------------------------------
 
 static const ModelAsset* source_model(const char* path)
@@ -1013,6 +1054,7 @@ static const AssetSource source = {
     asset_get_material,
     asset_get_physics_material,
     source_tilemap,
+    asset_get_terrain,
     asset_get_audio,
     source_collision,
     collision_free

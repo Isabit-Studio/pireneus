@@ -5,6 +5,7 @@
 #include "project/project_settings.h"
 #include "renderer/render3d/render3d.h"
 #include "scene/scene.h"
+#include "terrain/terrain_mesh.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -43,6 +44,12 @@ int scene_lighting_bakeable(const SceneObject* object);
 // scene_lighting_visible() about it, -1 : always visible.
 int scene_lighting_options(const SceneObject* object, int vertex_count, int part, int alpha_tested, Render3DDrawOptions* out_options);
 int scene_lighting_visible(int id); // from the last begin()'s eye
+
+// The same for a mesh baked under a key of its own : a terrain's chunk (terrain/terrain_mesh.h). Its first `vertex_count`
+// vertices are those that were baked ; the `source_count` ones after them take their lightmap from those.
+int scene_lighting_has_mesh(const SceneObject* object, uint32_t key); // whether it's in the bake in use
+int scene_lighting_mesh_options(const SceneObject* object, uint32_t key, int vertex_count, const TerrainLightmapSource* sources,
+    int source_count, Render3DDrawOptions* out_options);
 
 int scene_lighting_light_baked_out(const SceneObject* object); // a light that's all in the bake
 

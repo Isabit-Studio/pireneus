@@ -14,6 +14,11 @@ static const char* object_icon(const SceneObject* object)
         return ICON_BRICK;
     }
 
+    if (object->terrain[0])
+    {
+        return ICON_MOUNTAIN;
+    }
+
     if (object->tilemap[0])
     {
         return ICON_LAYERS;

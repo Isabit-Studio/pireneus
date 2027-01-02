@@ -532,6 +532,57 @@ SceneObject* editor_add_tilemap(const char* map_path)
     return object;
 }
 
+SceneObject* editor_add_terrain(const char* terrain_path)
+{
+    const Terrain* terrain = asset_get_terrain(terrain_path);
+
+    if (!terrain)
+    {
+        editor_set_status("Could not load '%s'.", terrain_path);
+        return NULL;
+    }
+
+    const char* file = SDL_strrchr(terrain_path, '/');
+    char name[64];
+    SDL_snprintf(name, sizeof(name), "%s", file ? file + 1 : terrain_path);
+    char* dot = SDL_strrchr(name, '.');
+
+    if (dot)
+    {
+        *dot = '\0';
+    }
+
+    SceneObject* object = editor_add_object(name);
+
+    if (!object)
+    {
+        return NULL;
+    }
+
+    SDL_snprintf(object->terrain, sizeof(object->terrain), "%s", terrain_path);
+    object->body_type = SCENE_BODY_STATIC;
+    editor_drop_point(object->position);
+
+    // What floats is under what's already there, which stands on its top.
+    if (terrain->kind != TERRAIN_FLAT)
+    {
+        float bounds[6];
+        float distance = 0.0f;
+        terrain_bounds(terrain, bounds);
+
+        if (terrain_raycast(terrain, vec3(0.0f, bounds[4], 0.0f), vec3(0.0f, -1.0f, 0.0f), bounds[4] - bounds[1], &distance, NULL))
+        {
+            object->position[1] = distance - bounds[4];
+        }
+    }
+    else
+    {
+        object->position[0] = object->position[2] = 0.0f;
+    }
+
+    return object;
+}
+
 void editor_delete_selected(void)
 {
     editor_fix_selection();

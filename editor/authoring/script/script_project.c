@@ -284,6 +284,7 @@ AssetType script_asset_type(int script_asset)
     case SCRIPT_ASSET_SCENE: return ASSET_SCENE;
     case SCRIPT_ASSET_TILEMAP: return ASSET_TILEMAP;
     case SCRIPT_ASSET_SKYBOX: return ASSET_SKYBOX;
+    case SCRIPT_ASSET_TERRAIN: return ASSET_TERRAIN;
     default: return ASSET_OTHER;
     }
 }

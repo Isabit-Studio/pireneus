@@ -27,6 +27,7 @@
 #include "assets/builtin_materials.h"
 #include "platforms/platforms_input.h"
 #include "scene/scene_runtime.h"
+#include "scene/scene_terrain.h"
 
 // Positional key bindings (scancodes : physical positions, named after US QWERTY). Swap these to
 // rebind ; the UI hints show whatever these keys are labeled on the current layout.
@@ -40,6 +41,7 @@
 
 #define FLY_LOOK_SENSITIVITY 0.005f // radians per pixel
 #define FLY_FAST_MULTIPLIER 4.0f
+#define MAX_DISTANCE 10000.0f        // meters : around a whole planet
 
 bool editor_show_grid = true;
 bool editor_view_2d;
@@ -216,7 +218,7 @@ void editor_update_view(void)
 {
     ImVec2 display = ImGui::GetIO().DisplaySize;
     const float area[4] = { view_min.x, view_min.y, view_size.x, view_size.y };
-    SceneCamera scene_camera;
+    SceneCamera scene_camera = {};
 
     if (!editor_is_playing() || !scene_runtime_camera(&scene_camera))
     {
@@ -226,6 +228,7 @@ void editor_update_view(void)
         scene_camera.orthographic = editor_view_2d;
         scene_camera.half_height = camera.distance * 0.5f;
         scene_camera.view_distance = SDL_max(editor_scene.partition.view_distance, camera.distance * 4.0f);
+        scene_camera.view_distance = SDL_max(scene_camera.view_distance, scene_terrain_view_distance(&editor_scene, scene_camera.eye));
     }
 
     // The gizmo keeps where it is for as long as it's held : not then.
@@ -463,6 +466,16 @@ static void handle_viewport_drop(const SceneView* matrices)
         }
     }
 
+    // Or on a terrain, which is rarely at that height.
+    float ground_t = 0.0f;
+    int ground = editor_view_2d ? -1 : editor_raycast(a, direction, RAYCAST_ALL, &ground_t, NULL);
+    hit.y = editor_view_2d ? hit.y : 0.0f;
+
+    if (ground >= 0 && editor_scene.objects[ground].terrain[0])
+    {
+        hit = vec3_add(a, vec3_scale(direction, ground_t));
+    }
+
     const char* file_name = SDL_strrchr(path, '/');
     file_name = file_name ? file_name + 1 : path;
 
@@ -476,9 +489,14 @@ static void handle_viewport_drop(const SceneView* matrices)
         if (object)
         {
             object->position[0] = hit.x;
+            object->position[1] += hit.y;
             object->position[2] = hit.z;
         }
 
+        break;
+
+    case ASSET_TERRAIN:
+        editor_add_terrain(path);
         break;
 
     case ASSET_PHYSICS_MATERIAL:
@@ -899,8 +917,9 @@ void editor_draw_viewport(void)
     ImGuizmo::SetRect(0.0f, 0.0f, io.DisplaySize.x, io.DisplaySize.y);
     ImGuizmo::SetOrthographic(matrices->orthographic);
 
-    // Grid, selection, gizmos, tools : the level editor's, or the tilemap editor's. The camera gets the mouse when it's free.
-    bool free_mouse = tilemap_editing() ? tilemap_viewport(matrices, hovered) : level_viewport(matrices, hovered);
+    // Grid, selection, gizmos, tools : the level editor's, or the tilemap or terrain editor's. The camera gets the mouse when it's free.
+    bool free_mouse = tilemap_editing() ? tilemap_viewport(matrices, hovered) : terrain_editing() ? terrain_viewport(matrices, hovered) :
+        level_viewport(matrices, hovered);
 
     if (free_mouse || camera_drag == CAMERA_DRAG_FLY)
     {

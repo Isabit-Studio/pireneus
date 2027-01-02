@@ -78,12 +78,14 @@ add_library(pireneus STATIC
     src/assets/pak_stream.c
     src/audio/audio.c
     src/physics/physics.c
+    src/physics/physics_terrain.c
     src/project/project_settings.c
     src/scene/scene.c
     src/scene/scene_view.c
     src/scene/scene_render.c
     src/scene/scene_lighting.c
     src/scene/scene_tilemap.c
+    src/scene/scene_terrain.c
     src/scene/scene_runtime.c
     src/scene/scene_streaming.c
     src/scene/scene_animation.c
@@ -91,6 +93,8 @@ add_library(pireneus STATIC
     src/script/script_runtime.c
     src/script/script_engine.c
     src/script/builtin/character_controller.c
+    src/terrain/terrain.c
+    src/terrain/terrain_mesh.c
     src/world/world_partition.c
     src/tiled/tiled_map.c
     src/tiled/tiled_map_render.c

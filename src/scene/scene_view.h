@@ -39,6 +39,7 @@ typedef struct
     float half_height;      // orthographic : half the world height it shows
     float field_of_view;    // perspective : vertical, degrees ; 0 : SCENE_FIELD_OF_VIEW
     float view_distance;    // perspective : meters ; 0 : SCENE_VIEW_DISTANCE (scenes have theirs, ScenePartition)
+    Vec3 up;                // 0 : +Y. Around a planet, away from its center
 } SceneCamera;
 
 #define SCENE_FIELD_OF_VIEW 50.0f

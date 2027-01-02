@@ -153,10 +153,58 @@ void scene_lighting_begin(WorldPos origin, Vec3 eye, int with_reflections)
 
 int scene_lighting_bakeable(const SceneObject* object)
 {
-    return !object->instance && !object->hidden && object->state == SCENE_OBJECT_ACTIVE && scene_object_is_static(object) && (object->mesh || object->model[0]) && !object->is_2d;
+    return !object->instance && !object->hidden && object->state == SCENE_OBJECT_ACTIVE && scene_object_is_static(object) && (object->mesh || object->model[0] || object->terrain[0]) && !object->is_2d;
 }
 
-static const Render3DLightmap* find_lightmap(int id, int vertex_count, int part)
+// A UV per vertex : the baked ones, then those found from them. SDL_free() it, unless it's `uvs` itself.
+static const float* extend_uvs(const float* uvs, int vertex_count, const TerrainLightmapSource* sources, int source_count)
+{
+    float* all = source_count > 0 ? SDL_malloc(sizeof(float) * 2 * (size_t)(vertex_count + source_count)) : NULL;
+
+    if (!all)
+    {
+        return uvs;
+    }
+
+    SDL_memcpy(all, uvs, sizeof(float) * 2 * (size_t)vertex_count);
+
+    for (int i = 0; i < source_count; i++)
+    {
+        float* out = &all[(vertex_count + i) * 2];
+        out[0] = out[1] = 0.0f;
+
+        for (int c = 0; c < 3; c++)
+        {
+            const float* from = &uvs[sources[i].vertices[c] * 2];
+            out[0] += from[0] * sources[i].weights[c];
+            out[1] += from[1] * sources[i].weights[c];
+        }
+    }
+
+    return all;
+}
+
+// The same for their rectangles : a vertex is in the same chart as those it's between.
+static uint16_t* extend_rects(const uint16_t* rects, int vertex_count, const TerrainLightmapSource* sources, int source_count)
+{
+    uint16_t* all = SDL_malloc(sizeof(uint16_t) * 4 * (size_t)(vertex_count + source_count));
+
+    if (!all)
+    {
+        return NULL;
+    }
+
+    SDL_memcpy(all, rects, sizeof(uint16_t) * 4 * (size_t)vertex_count);
+
+    for (int i = 0; i < source_count; i++)
+    {
+        SDL_memcpy(&all[(vertex_count + i) * 4], &rects[sources[i].vertices[0] * 4], sizeof(uint16_t) * 4);
+    }
+
+    return all;
+}
+
+static const Render3DLightmap* find_lightmap(int id, int vertex_count, int part, const TerrainLightmapSource* sources, int source_count)
 {
     ObjectLightmap* lightmap = &lightmaps[id];
     const float* uvs = NULL;
@@ -171,9 +219,20 @@ static const Render3DLightmap* find_lightmap(int id, int vertex_count, int part)
 
     if (!lightmap->uvs)
     {
+        const float* all = extend_uvs(uvs, vertex_count, sources, source_count);
         const uint16_t* rects = bake_object_lightmap_rects(current.bake, id);
-        lightmap->uvs = gpu_create_buffer(uvs, sizeof(float) * 2 * (size_t)vertex_count);
-        lightmap->rects = rects ? gpu_create_buffer(rects, sizeof(uint16_t) * 4 * (size_t)vertex_count) : NULL;
+        uint16_t* all_rects = rects && all != uvs ? extend_rects(rects, vertex_count, sources, source_count) : NULL;
+        int count = all == uvs ? vertex_count : vertex_count + source_count;
+        rects = all == uvs ? rects : all_rects;
+        lightmap->uvs = gpu_create_buffer(all, sizeof(float) * 2 * (size_t)count);
+        lightmap->rects = rects ? gpu_create_buffer(rects, sizeof(uint16_t) * 4 * (size_t)count) : NULL;
+        SDL_free(all_rects);
+
+        if (all != uvs)
+        {
+            SDL_free((void*)all);
+        }
+
         lightmap->lightmaps = SDL_calloc((size_t)part_count, sizeof(Render3DLightmap));
 
         for (int p = 0; p < part_count; p++)
@@ -203,8 +262,35 @@ int scene_lighting_options(const SceneObject* object, int vertex_count, int part
 
     int id = bake_find_object(current.bake, bake_key(object->name));
 
-    out_options->lightmap = id >= 0 ? find_lightmap(id, vertex_count, part) : NULL;
+    out_options->lightmap = id >= 0 ? find_lightmap(id, vertex_count, part, NULL, 0) : NULL;
     out_options->static_shadows = !alpha_tested && bake_probes_cover_scene(current.bake); // what moves outside the volumes needs its shadow
+
+    return id;
+}
+
+int scene_lighting_has_mesh(const SceneObject* object, uint32_t key)
+{
+    return active && scene_lighting_bakeable(object) && bake_find_object(current.bake, key) >= 0;
+}
+
+int scene_lighting_mesh_options(const SceneObject* object, uint32_t key, int vertex_count, const TerrainLightmapSource* sources,
+    int source_count, Render3DDrawOptions* out_options)
+{
+    SDL_zerop(out_options);
+
+    if (!active || !scene_lighting_bakeable(object))
+    {
+        return -1;
+    }
+
+    int id = bake_find_object(current.bake, key);
+
+    // Not baked as it is now : its shadows aren't in the others' either.
+    if (id >= 0)
+    {
+        out_options->lightmap = find_lightmap(id, vertex_count, 0, sources, source_count);
+        out_options->static_shadows = bake_probes_cover_scene(current.bake);
+    }
 
     return id;
 }

@@ -51,6 +51,7 @@
 #include "platforms/platforms_scancodes.h"
 #include "scene/scene.h"
 #include "scene/scene_view.h"
+#include "terrain/terrain.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -94,7 +95,8 @@ typedef enum
     SCRIPT_ASSET_MATERIAL,
     SCRIPT_ASSET_SCENE,
     SCRIPT_ASSET_TILEMAP,
-    SCRIPT_ASSET_SKYBOX
+    SCRIPT_ASSET_SKYBOX,
+    SCRIPT_ASSET_TERRAIN
 } ScriptAssetType;
 
 typedef struct
@@ -341,6 +343,7 @@ typedef struct
 
     Vec3 (*gravity)(int is_2d);
     void (*set_gravity)(int is_2d, Vec3 gravity);
+    Vec3 (*gravity_at)(WorldPos point);     // 3D : a planet's (a terrain), around it ; elsewhere, gravity(0)
 
     // The first object on the way of a sphere (2D : a circle), or of a ray if its radius is 0. Triggers don't count.
     int (*cast)(const ScriptQuery* query, WorldPos from, WorldPos to, float radius, ScriptHit* out_hit);
@@ -350,6 +353,20 @@ typedef struct
     int (*find_layer)(const char* name);   // a collision layer of the project ; -1 : there's none
     uint32_t (*layers)(ObjectId object);   // the ones the object collides with, a bit each
 } ScriptPhysicsApi;
+
+// The ground of an object that has a terrain : a plain, a planet, a floating island. Points and directions are the
+// world's. Changing it is for as long as the scene is played : the next time, it's as it was made.
+typedef struct
+{
+    // Applies a brush once (TerrainBrush, in terrain/terrain.h) : digs, adds, paints... What's drawn and what collides
+    // follow. Returns whether anything changed.
+    int (*sculpt)(ObjectId object, const TerrainBrush* brush);
+
+    float (*distance)(ObjectId object, WorldPos point); // to the ground : negative inside, and no more than 15 voxels
+    Vec3 (*up)(ObjectId object, WorldPos point);     // away from a planet's center ; the object's +Y otherwise
+    int (*raycast)(ObjectId object, WorldPos from, WorldPos to, ScriptHit* out_hit); // its ground alone : physics.cast() meets everything
+    int (*layer)(ObjectId object, WorldPos point, float out_weights[TERRAIN_LAYERS]); // the one that shows the most there (TerrainLayerUse), for footsteps ; `out_weights` may be NULL. -1 : no terrain
+} ScriptTerrainApi;
 
 // The clips of models with a skeleton, or moving parts.
 typedef struct
@@ -457,6 +474,7 @@ typedef struct
     ScriptObjectApi object;
     ScriptScriptApi script;
     ScriptPhysicsApi physics;
+    ScriptTerrainApi terrain;
     ScriptAnimationApi animation;
     ScriptCameraApi camera;
     ScriptAudioApi audio;
@@ -483,7 +501,8 @@ typedef struct
 // The size of what both sides share.
 #define PIRENEUS_SCRIPT_LAYOUT \
     ((uint32_t)(sizeof(Scene) * 31u + sizeof(SceneObject) * 17u + sizeof(ScriptEngine) * 13u + sizeof(ScriptClass) * 7u + \
-        sizeof(ScriptProperty) * 5u + sizeof(ScriptBuild) * 3u + sizeof(PhysicsBodyDef) + sizeof(SceneCamera)))
+        sizeof(ScriptProperty) * 5u + sizeof(ScriptBuild) * 3u + sizeof(PhysicsBodyDef) + sizeof(SceneCamera) + \
+        sizeof(TerrainBrush)))
 
 typedef const ScriptLibrary* (*ScriptLibraryMain)(const ScriptEngine* engine);
 #define PIRENEUS_SCRIPT_MAIN_NAME "pireneus_scripts_main"

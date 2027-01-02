@@ -118,6 +118,7 @@ typedef struct
     char tilemap[SCENE_PATH_SIZE]; // a Tiled map (tiled/tiled_map.h)
     float tile_size;        // meters : a tile's height
     float tilemap_depth;    // meters between its layers, toward the camera : sprites can go in between
+    char terrain[SCENE_PATH_SIZE]; // a plain, a planet or a floating island (terrain/terrain.h)
 
     // The clip a model with a skeleton plays (scene/scene_animation.h) ; "" : none, the model as it is in its file.
     char animation[64];     // by its name in the file

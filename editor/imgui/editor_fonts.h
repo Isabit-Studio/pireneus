@@ -71,6 +71,7 @@
 #define ICON_INSET "\xee\x88\xa0"           // U+E220 shrink
 #define ICON_CODE "\xee\x88\x86"            // U+E206 code-xml
 #define ICON_MINUS "\xee\x84\x9c"           // U+E11C
+#define ICON_MOUNTAIN "\xee\x88\xb1"        // U+E231
 
 #define UI_FONT_SIZE 13.0f
 #define FONT_PATH "resources/fonts/lucide.ttf"

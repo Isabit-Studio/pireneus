@@ -7,6 +7,8 @@
 // The character is a real dynamic body (a capsule whose rotation is locked), not a kinematic shape moved by hand : it
 // falls, is pushed by what hits it, pushes what it walks into according to their masses, and rides moving platforms.
 // Walking only applies impulses on top of that.
+//
+// Around a planet (a terrain with its own gravity), it stands on it : its up, its camera's and where it goes all follow.
 
 #include "pireneus_script.h"
 
@@ -59,6 +61,8 @@ typedef struct
     float radius;         // of the capsule
     float half_segment;
     Vec3 center;          // of the capsule, relative to the object
+    Vec3 up;              // against gravity
+    Vec3 ahead;           // horizontal, where the camera looks when its yaw is 0
 } Character;
 
 static const ScriptProperty properties[] = {
@@ -107,6 +111,56 @@ static Vec3 along_plane(Vec3 v, Vec3 normal)
     return vec3_sub(v, vec3_scale(normal, vec3_dot(v, normal)));
 }
 
+static int is_upright(const Character* character)
+{
+    return character->up.y > 0.99999f;
+}
+
+// Where the camera looks, along the ground, and what's on its right.
+static void find_heading(const Character* character, Vec3* out_forward, Vec3* out_right)
+{
+    Vec3 side = vec3_cross(character->ahead, character->up);
+    float s = sinf(radians(character->yaw));
+    float c = cosf(radians(character->yaw));
+    *out_forward = vec3_sub(vec3_scale(character->ahead, c), vec3_scale(side, s));
+    *out_right = vec3_cross(*out_forward, character->up);
+}
+
+// Goes with the gravity of where it is : little by little, when it's a planet that it arrives on.
+static void find_up(ObjectId self, Character* character, float delta_time)
+{
+    Vec3 gravity = engine->physics.gravity_at(engine->object.position(self));
+
+    if (character->is_2d || vec3_length(gravity) < 1e-4f)
+    {
+        return;
+    }
+
+    Vec3 wanted = vec3_scale(vec3_normalize(gravity), -1.0f);
+    float amount = clamp(delta_time * 12.0f, 0.0f, 1.0f);
+    Vec3 up = vec3_add(character->up, vec3_scale(vec3_sub(wanted, character->up), amount));
+
+    // Close enough ; or right from the opposite, where there's no shorter way.
+    if (vec3_length(vec3_sub(wanted, character->up)) < 1e-4f || vec3_length(up) < 0.05f)
+    {
+        up = wanted;
+    }
+
+    character->up = vec3_normalize(up);
+    character->ahead = along_plane(character->ahead, character->up);
+    character->ahead = vec3_length(character->ahead) > 1e-3f ? vec3_normalize(character->ahead) :
+        vec3_normalize(vec3_cross(character->up, vec3(1.0f, 0.0f, 0.0f)));
+}
+
+// The Euler angles of an object whose +Y is `up`, and whose +Z goes toward `front`.
+static Vec3 standing_rotation(Vec3 up, Vec3 front)
+{
+    Vec3 z = vec3_normalize(along_plane(front, up));
+    Vec3 x = vec3_cross(up, z);
+    float y_angle = asinf(clamp(-x.z, -1.0f, 1.0f));
+    return vec3_scale(vec3(atan2f(up.z, z.z), y_angle, atan2f(x.y, x.x)), 180.0f / 3.14159265f);
+}
+
 static void set_camera(ObjectId self, const Character* character)
 {
     if (!character->camera)
@@ -126,8 +180,13 @@ static void set_camera(ObjectId self, const Character* character)
     }
     else
     {
-        camera.target = world_add(position, vec3(0.0f, character->camera_height, 0.0f));
-        camera.eye = engine->camera.orbit(camera.target, character->yaw, character->pitch, character->camera_distance);
+        // Behind it, and above.
+        Vec3 forward, right;
+        find_heading(character, &forward, &right);
+        Vec3 behind = vec3_sub(vec3_scale(character->up, sinf(radians(character->pitch))), vec3_scale(forward, cosf(radians(character->pitch))));
+        camera.target = world_add(position, vec3_scale(character->up, character->camera_height));
+        camera.eye = world_add(camera.target, vec3_scale(behind, character->camera_distance));
+        camera.up = character->up;
     }
 
     engine->camera.set(&camera);
@@ -146,6 +205,8 @@ static void start(ObjectId self, void* data)
     character->half_segment = half.y > character->radius ? half.y - character->radius : 0.0f;
     character->controlled = 1;
     character->pitch = 14.3f;
+    character->up = vec3(0.0f, 1.0f, 0.0f);
+    character->ahead = vec3(0.0f, 0.0f, -1.0f);
 
     PhysicsBodyDef body;
     engine->physics.default_body(self, &body); // for the object's collision layer
@@ -209,14 +270,35 @@ static void read_player(Character* character)
     character->pitch = clamp(character->pitch + motion_y * character->look_sensitivity, -MAX_PITCH, MAX_PITCH);
 
     // Relative to where the camera looks.
-    float s = sinf(radians(character->yaw));
-    float c = cosf(radians(character->yaw));
-    character->move = clamp_length(vec3(right * c - forward * s, 0.0f, -right * s - forward * c), 1.0f);
+    Vec3 to_front, to_right;
+    find_heading(character, &to_front, &to_right);
+    character->move = clamp_length(vec3_add(vec3_scale(to_front, forward), vec3_scale(to_right, right)), 1.0f);
 }
 
 // Faces where it goes : turning around +Y, or mirrored in 2D.
 static void turn(ObjectId self, const Character* character, float delta_time)
 {
+    // On a planet, it stands along its own up, whether it turns or not.
+    if (!character->is_2d && !is_upright(character))
+    {
+        float facing = character->front == FRONT_PLUS_Z ? 1.0f : -1.0f;
+        Vec3 front = along_plane(engine->object.direction(self, vec3(0.0f, 0.0f, 1.0f)), character->up);
+        front = vec3_length(front) > 1e-3f ? vec3_normalize(front) : character->ahead;
+
+        if (character->turn_speed > 0.0f && vec3_length(character->move) > 0.1f)
+        {
+            Vec3 goal = vec3_normalize(vec3_scale(along_plane(character->move, character->up), facing));
+            Vec3 side = vec3_cross(character->up, front);
+            float angle = atan2f(vec3_dot(goal, side), vec3_dot(goal, front));
+            float limit = radians(character->turn_speed) * delta_time;
+            angle = clamp(angle, -limit, limit);
+            front = vec3_add(vec3_scale(front, cosf(angle)), vec3_scale(side, sinf(angle)));
+        }
+
+        engine->object.set_rotation(self, standing_rotation(character->up, front));
+        return;
+    }
+
     if (character->turn_speed <= 0.0f || vec3_length(character->move) < 0.1f)
     {
         return;
@@ -257,6 +339,7 @@ static void animate(ObjectId self, const Character* character)
 static void update(ObjectId self, void* data, float delta_time)
 {
     Character* character = (Character*)data;
+    find_up(self, character, delta_time);
 
     if (character->controlled)
     {
@@ -277,13 +360,14 @@ static void update(ObjectId self, void* data, float delta_time)
 static void fixed_update(ObjectId self, void* data, float delta_time)
 {
     Character* character = (Character*)data;
-    Vec3 gravity = engine->physics.gravity(character->is_2d);
+    Vec3 gravity = character->is_2d ? engine->physics.gravity(1) : engine->physics.gravity_at(engine->object.position(self));
     Vec3 up = vec3_length(gravity) > 1e-4f ? vec3_scale(vec3_normalize(gravity), -1.0f) : vec3(0.0f, 1.0f, 0.0f);
+    Vec3 center = is_upright(character) ? character->center : engine->object.direction(self, character->center);
     Vec3 velocity = engine->physics.velocity(self);
     float mass = engine->physics.mass(self);
 
     // Is there walkable ground right under the capsule's lower sphere ?
-    WorldPos foot = world_add(engine->object.position(self), vec3_sub(character->center, vec3_scale(up, character->half_segment)));
+    WorldPos foot = world_add(engine->object.position(self), vec3_sub(center, vec3_scale(up, character->half_segment)));
     float reach = character->radius * 0.1f + (character->is_2d ? 0.08f : 0.12f);
     ScriptQuery query = { character->is_2d, engine->physics.layers(self), self };
     ScriptHit ground;

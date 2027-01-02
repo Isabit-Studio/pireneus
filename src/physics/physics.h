@@ -74,6 +74,7 @@ void physics_add_angular_impulse(PhysicsWorld* world, int object, Vec3 impulse);
 
 Vec3 physics_gravity(const PhysicsWorld* world, int is_2d);
 void physics_set_gravity(PhysicsWorld* world, int is_2d, Vec3 gravity);
+Vec3 physics_gravity_at(const PhysicsWorld* world, int is_2d, WorldPos point); // that of the planet it's around, if it is (terrain/terrain.h)
 
 // --- Queries -------------------------------------------------------------------------------------------
 

@@ -11,7 +11,7 @@ A project is a folder:
 My Game/
   project.pireneus     project settings (JSON)
   Assets/
-    Audio/  Materials/  Models/  Scenes/  Skyboxes/  Sprites/  Textures/  Tilemaps/
+    Audio/  Materials/  Models/  Scenes/  Skyboxes/  Sprites/  Terrains/  Textures/  Tilemaps/
 ```
 
 `Project` has three parts: `ProjectSettings` (`src/project/project_settings.h`), that the game keeps, and `BakeSettings`
@@ -67,6 +67,7 @@ Supported formats:
 | Skies | HDR (Radiance), EXR, 8-bit images | `hdr_image.c`, tinyexr |
 | Sounds | WAV, AIFF, MP3, FLAC, Ogg Vorbis | SDL_mixer |
 | Maps | Tiled JSON (see [Tilemaps](Tilemaps)) | `editor/authoring/tiled`, miniz |
+| Terrains | `.terrain`, made in the editor (see [Terrain](Terrain)) | `editor/authoring/terrain`, miniz |
 
 ### Materials (`src/assets/material.h`, `editor/authoring/assets/material_file`)
 
@@ -105,7 +106,7 @@ A scene (`Scene`) is plain data, saved as JSON (`Assets/Scenes/*.scene`). Its ob
 
 - a transform: position (64-bit, see [World partition](World-Partition#large-coordinates-srcmathworld_positionh)), Euler angles in degrees (R = Rz·Ry·Rx), scale;
 - another scene, placed there (see [World partition](World-Partition));
-- what is drawn: a model, an **editable mesh**, a sprite or a [tilemap](Tilemaps);
+- what is drawn: a model, an **editable mesh**, a sprite, a [tilemap](Tilemaps) or a [terrain](Terrain);
 - the [animation](Animation) a model plays: clip, speed, start, loop;
 - a material that can override the model's: a material asset, or its own values;
 - a light: point or spot, color, intensity, range, cone, shadows, and its mode (realtime, mixed, baked);
@@ -138,7 +139,7 @@ A model's path is relative to the project's root, like every asset. It can lead 
 
 ### Drawing a scene (`scene_render`)
 
-`scene_render_prepare()` gathers what a view of the scene shows (models, meshes, sprites, tilemaps, lights, baked
+`scene_render_prepare()` gathers what a view of the scene shows (models, meshes, sprites, tilemaps, terrains, lights, baked
 lighting), then `scene_render_draw()` draws it, with the render path of the settings. The editor's view, its reflection
 probe captures and the standalone games all use it.
 

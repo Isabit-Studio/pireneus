@@ -87,6 +87,8 @@ ForwardSurface forward_surface(Frame frame, Instance instance, ForwardVaryings i
     surface_input.uv_ddy = ddy(input.uv);
     surface_input.lightmap_uv = input.lightmap_uv;
     surface_input.lightmap_rect = input.lightmap_rect;
+    surface_input.position_ddx = ddx(input.world);
+    surface_input.position_ddy = ddy(input.world);
 
     float3 view_vector = frame.camera_position.xyz - input.world;
 
