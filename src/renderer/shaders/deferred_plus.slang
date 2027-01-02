@@ -95,44 +95,29 @@ struct Barycentrics
 };
 
 // The triangle's barycentrics at this pixel and their screen derivatives, perspective-correct : what the
-// rasterizer would have interpolated (after The Forge / Stachowiak's deferred material rendering).
+// rasterizer would have interpolated. From the edge functions in homogeneous coordinates (Olano & Greer, "Triangle
+// Scan Conversion using 2D Homogeneous Coordinates") : vertices are never projected, as those in the camera's
+// plane (w = 0) can't be.
 Barycentrics compute_barycentrics(float4 p0, float4 p1, float4 p2, float2 pixel_ndc, float2 resolution)
 {
     Barycentrics result;
 
-    float3 inv_w = 1.0 / float3(p0.w, p1.w, p2.w);
-    float2 ndc0 = p0.xy * inv_w.x;
-    float2 ndc1 = p1.xy * inv_w.y;
-    float2 ndc2 = p2.xy * inv_w.z;
+    // Relative to the pixel : small triangles far from the screen's center keep their precision.
+    float2 a = p0.xy - pixel_ndc * p0.w;
+    float2 b = p1.xy - pixel_ndc * p1.w;
+    float2 c = p2.xy - pixel_ndc * p2.w;
 
-    float2 a = ndc2 - ndc1;
-    float2 b = ndc0 - ndc1;
-    float inv_det = 1.0 / (a.x * b.y - a.y * b.x);
+    // Each is its barycentric times the same factor : their sum, which is linear on screen too.
+    float3 edges = float3(b.x * c.y - b.y * c.x, c.x * a.y - c.y * a.x, a.x * b.y - a.y * b.x);
+    float3 edges_ddx = float3(b.y * p2.w - c.y * p1.w, c.y * p0.w - a.y * p2.w, a.y * p1.w - b.y * p0.w) * (2.0 / resolution.x);
+    float3 edges_ddy = float3(c.x * p1.w - b.x * p2.w, a.x * p2.w - c.x * p0.w, b.x * p0.w - a.x * p1.w) * (-2.0 / resolution.y);
 
-    result.ddx = float3(ndc1.y - ndc2.y, ndc2.y - ndc0.y, ndc0.y - ndc1.y) * inv_det * inv_w;
-    result.ddy = float3(ndc2.x - ndc1.x, ndc0.x - ndc2.x, ndc1.x - ndc0.x) * inv_det * inv_w;
+    float3 right = edges + edges_ddx;
+    float3 below = edges + edges_ddy;
 
-    float ddx_sum = dot(result.ddx, float3(1.0, 1.0, 1.0));
-    float ddy_sum = dot(result.ddy, float3(1.0, 1.0, 1.0));
-
-    float2 delta = pixel_ndc - ndc0;
-    float interp_inv_w = inv_w.x + delta.x * ddx_sum + delta.y * ddy_sum;
-    float interp_w = 1.0 / interp_inv_w;
-
-    result.lambda.x = interp_w * (inv_w.x + delta.x * result.ddx.x + delta.y * result.ddy.x);
-    result.lambda.y = interp_w * (delta.x * result.ddx.y + delta.y * result.ddy.y);
-    result.lambda.z = interp_w * (delta.x * result.ddx.z + delta.y * result.ddy.z);
-
-    result.ddx *= 2.0 / resolution.x;
-    result.ddy *= -2.0 / resolution.y;
-    ddx_sum *= 2.0 / resolution.x;
-    ddy_sum *= -2.0 / resolution.y;
-
-    float interp_w_ddx = 1.0 / (interp_inv_w + ddx_sum);
-    float interp_w_ddy = 1.0 / (interp_inv_w + ddy_sum);
-
-    result.ddx = interp_w_ddx * (result.lambda * interp_inv_w + result.ddx) - result.lambda;
-    result.ddy = interp_w_ddy * (result.lambda * interp_inv_w + result.ddy) - result.lambda;
+    result.lambda = edges / (edges.x + edges.y + edges.z);
+    result.ddx = right / (right.x + right.y + right.z) - result.lambda;
+    result.ddy = below / (below.x + below.y + below.z) - result.lambda;
 
     return result;
 }
